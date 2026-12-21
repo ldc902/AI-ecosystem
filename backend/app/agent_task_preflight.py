@@ -416,41 +416,66 @@ async def run_all_agents_task_preflight(
     *,
     task: str | None = None,
     max_agents: int = MAX_ALL_AGENT_PREFLIGHTS,
+    offset: int = 0,
     llm_service: Any | None = None,
 ) -> dict[str, Any]:
-    """Run the same bounded, tool-free task-path check for enabled agents.
+    """Run bounded, sequential, tool-free task checks over enabled agents.
 
-    Runs sequentially to avoid multiplying local-model concurrency or provider
-    load. The hard cap keeps accidental batch invocations bounded.
+    Offset-based batches let operators cover populations larger than the
+    per-invocation cap without repeatedly testing the same first page.
     """
     if type(max_agents) is not int or not 1 <= max_agents <= MAX_ALL_AGENT_PREFLIGHTS:
         raise ValueError(
             f"max_agents must be an integer between 1 and {MAX_ALL_AGENT_PREFLIGHTS}"
         )
+    if type(offset) is not int or offset < 0:
+        raise ValueError("offset must be a non-negative integer")
 
     enabled_agent_ids = list((await session.scalars(
         select(Agent.id)
         .where(Agent.enabled.is_(True))
         .order_by(Agent.id.asc())
     )).all())
+    enabled_count = len(enabled_agent_ids)
     if not enabled_agent_ids:
         return {
             "status": "failed",
+            "batch_status": "failed",
             "code": "no_enabled_agent",
             "enabled_agent_count": 0,
             "selected_agent_count": 0,
             "passed_agent_count": 0,
             "partial_agent_count": 0,
             "failed_agent_count": 0,
+            "agents_before_offset": 0,
             "untested_agent_count": 0,
+            "agents_remaining_after_batch": 0,
+            "next_offset": None,
             "results": [],
             "message": "Create or enable an agent before running the task preflight.",
         }
+    if offset >= enabled_count:
+        return {
+            "status": "failed",
+            "batch_status": "failed",
+            "code": "agent_batch_offset_out_of_range",
+            "enabled_agent_count": enabled_count,
+            "selected_agent_count": 0,
+            "passed_agent_count": 0,
+            "partial_agent_count": 0,
+            "failed_agent_count": 0,
+            "agents_before_offset": offset,
+            "untested_agent_count": enabled_count,
+            "agents_remaining_after_batch": 0,
+            "next_offset": None,
+            "results": [],
+            "message": "The requested batch offset is beyond the enabled-agent list.",
+        }
 
-    selected_agent_ids = enabled_agent_ids[:max_agents]
+    selected_agent_ids = enabled_agent_ids[offset:offset + max_agents]
     results = []
-    # Keep one request path active at a time. Each agent still uses its own
-    # configured model/provider and the existing plan -> execute -> verify flow.
+    # Keep one request path active at a time. Each agent uses its own model and
+    # provider while avoiding parallel bursts against local inference services.
     for selected_agent_id in selected_agent_ids:
         results.append(await run_agent_task_preflight(
             session,
@@ -462,22 +487,48 @@ async def run_all_agents_task_preflight(
     passed_count = sum(result.get("status") == "passed" for result in results)
     partial_count = sum(result.get("status") == "partial" for result in results)
     failed_count = sum(result.get("status") == "failed" for result in results)
-    untested_count = len(enabled_agent_ids) - len(selected_agent_ids)
-    all_passed = (
-        passed_count == len(selected_agent_ids)
+    selected_count = len(selected_agent_ids)
+    remaining_count = max(0, enabled_count - offset - selected_count)
+    untested_count = enabled_count - selected_count
+    batch_all_passed = (
+        passed_count == selected_count
         and partial_count == 0
         and failed_count == 0
-        and untested_count == 0
     )
+    if batch_all_passed:
+        batch_status = "passed"
+    elif passed_count == 0 and partial_count == 0:
+        batch_status = "failed"
+    else:
+        batch_status = "partial"
+
+    full_population_covered = offset == 0 and selected_count == enabled_count
+    all_passed = full_population_covered and batch_all_passed
     if all_passed:
         aggregate_status = "passed"
-    elif passed_count == 0 and partial_count == 0:
-        aggregate_status = "failed"
-    else:
+    elif passed_count > 0 or partial_count > 0:
         aggregate_status = "partial"
+    else:
+        aggregate_status = "failed"
+
+    total_usage = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+    total_latency_ms = 0
+    for result in results:
+        usage = result.get("usage")
+        if isinstance(usage, dict):
+            for key in total_usage:
+                try:
+                    total_usage[key] += max(0, int(usage.get(key) or 0))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+        try:
+            total_latency_ms += max(0, int(result.get("total_latency_ms") or 0))
+        except (TypeError, ValueError, OverflowError):
+            continue
 
     return {
         "status": aggregate_status,
+        "batch_status": batch_status,
         "code": (
             "all_agent_task_preflights_succeeded"
             if all_passed
@@ -487,32 +538,45 @@ async def run_all_agents_task_preflight(
         ),
         "tool_free": True,
         "sequential_execution": True,
-        "enabled_agent_count": len(enabled_agent_ids),
-        "selected_agent_count": len(selected_agent_ids),
+        "enabled_agent_count": enabled_count,
+        "selected_agent_count": selected_count,
         "passed_agent_count": passed_count,
         "partial_agent_count": partial_count,
         "failed_agent_count": failed_count,
+        "agents_before_offset": offset,
         "untested_agent_count": untested_count,
+        "agents_remaining_after_batch": remaining_count,
+        "next_offset": offset + selected_count if remaining_count else None,
         "max_agents": max_agents,
+        "total_latency_ms": total_latency_ms,
+        "usage": total_usage,
         "results": results,
         "message": (
             "Every enabled agent completed the tool-free plan, generation, and verification path."
             if all_passed
             else (
-                "The batch is incomplete. Inspect each agent result; untested agents, "
-                "fallback plans, failed stages, or incomplete verification prevent a full pass."
+                f"This batch {batch_status}; {untested_count} enabled agents were not included "
+                "in this invocation. Use next_offset to continue through the stable agent list."
             )
         ),
     }
 
 
-async def _run_cli(agent_id: str | None, task: str | None, *, all_agents: bool = False, max_agents: int = MAX_ALL_AGENT_PREFLIGHTS) -> int:
+async def _run_cli(
+    agent_id: str | None,
+    task: str | None,
+    *,
+    all_agents: bool = False,
+    max_agents: int = MAX_ALL_AGENT_PREFLIGHTS,
+    offset: int = 0,
+) -> int:
     async with SessionLocal() as session:
         if all_agents:
             result = await run_all_agents_task_preflight(
                 session,
                 task=task,
                 max_agents=max_agents,
+                offset=offset,
             )
         else:
             result = await run_agent_task_preflight(
@@ -536,13 +600,19 @@ def main() -> int:
     selection.add_argument(
         "--all-agents",
         action="store_true",
-        help="Run the same bounded task-path check sequentially for enabled agents.",
+        help="Run a bounded task-path check for a stable batch of enabled agents.",
     )
     parser.add_argument(
         "--max-agents",
         type=int,
         default=MAX_ALL_AGENT_PREFLIGHTS,
         help=f"Maximum agents tested with --all-agents (1–{MAX_ALL_AGENT_PREFLIGHTS}; default: {MAX_ALL_AGENT_PREFLIGHTS}).",
+    )
+    parser.add_argument(
+        "--offset",
+        type=int,
+        default=0,
+        help="Zero-based offset into the stable enabled-agent list; use next_offset from the previous batch result.",
     )
     parser.add_argument(
         "--task",
@@ -554,13 +624,18 @@ def main() -> int:
         parser.error(
             f"--max-agents must be between 1 and {MAX_ALL_AGENT_PREFLIGHTS}"
         )
+    if args.offset < 0:
+        parser.error("--offset must be a non-negative integer")
     if not args.all_agents and args.max_agents != MAX_ALL_AGENT_PREFLIGHTS:
         parser.error("--max-agents can be used only with --all-agents")
+    if not args.all_agents and args.offset != 0:
+        parser.error("--offset can be used only with --all-agents")
     return asyncio.run(_run_cli(
         args.agent_id,
         args.task,
         all_agents=args.all_agents,
         max_agents=args.max_agents,
+        offset=args.offset,
     ))
 
 

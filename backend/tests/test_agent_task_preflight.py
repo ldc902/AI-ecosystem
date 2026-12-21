@@ -435,3 +435,96 @@ def test_all_agent_task_preflight_reports_empty_configuration_and_bounds_batch_s
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_all_agent_task_preflight_offset_continues_after_the_first_batch(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        called = []
+
+        async def run_one(session, *, agent_id=None, task=None, llm_service=None):
+            called.append(agent_id)
+            return {
+                "status": "passed",
+                "agent_id": agent_id,
+                "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15},
+                "total_latency_ms": 120,
+            }
+
+        monkeypatch.setattr(agent_task_preflight, "run_agent_task_preflight", run_one)
+        async with sessions() as session:
+            for agent_id in ("agent-a", "agent-b", "agent-c"):
+                agent = _agent()
+                agent.id = agent_id
+                agent.name = agent_id
+                session.add(agent)
+            await session.commit()
+
+            first_batch = await agent_task_preflight.run_all_agents_task_preflight(
+                session,
+                max_agents=2,
+            )
+            second_batch = await agent_task_preflight.run_all_agents_task_preflight(
+                session,
+                max_agents=2,
+                offset=first_batch["next_offset"],
+            )
+
+            assert first_batch["status"] == "partial"
+            assert first_batch["batch_status"] == "passed"
+            assert first_batch["agents_remaining_after_batch"] == 1
+            assert first_batch["next_offset"] == 2
+            assert first_batch["untested_agent_count"] == 1
+
+            assert second_batch["status"] == "partial"
+            assert second_batch["batch_status"] == "passed"
+            assert second_batch["agents_before_offset"] == 2
+            assert second_batch["selected_agent_count"] == 1
+            assert second_batch["agents_remaining_after_batch"] == 0
+            assert second_batch["next_offset"] is None
+            assert second_batch["untested_agent_count"] == 2
+            assert second_batch["usage"] == {
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "total_tokens": 15,
+            }
+            assert second_batch["total_latency_ms"] == 120
+            assert called == ["agent-a", "agent-b", "agent-c"]
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_all_agent_task_preflight_rejects_negative_or_out_of_range_offsets():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            for invalid_offset in (-1, True, "1"):
+                try:
+                    await agent_task_preflight.run_all_agents_task_preflight(
+                        session,
+                        offset=invalid_offset,
+                    )
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError("Invalid offset must be rejected")
+
+            agent = _agent()
+            session.add(agent)
+            await session.commit()
+            result = await agent_task_preflight.run_all_agents_task_preflight(
+                session,
+                offset=1,
+            )
+            assert result["status"] == "failed"
+            assert result["code"] == "agent_batch_offset_out_of_range"
+            assert result["selected_agent_count"] == 0
+        await engine.dispose()
+
+    asyncio.run(scenario())
