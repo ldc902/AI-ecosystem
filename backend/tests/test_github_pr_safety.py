@@ -289,8 +289,16 @@ def test_orchestrator_does_not_call_github_merge_when_latest_ci_fails(monkeypatc
                 session,
                 RunCreate(agent_ids=[agent.id]),
             )
-            assert run.status == "completed"
+            # The safety gate correctly prevented the merge, but the user's
+            # requested merge remains unfinished. Keep the run partial rather
+            # than reporting a blocked side effect as completed work.
+            assert run.status == "partial"
             assert "not merged" in run.result.lower()
+            step = await session.scalar(
+                select(AgentExecution).where(AgentExecution.run_id == run.id)
+            )
+            assert step is not None
+            assert step.status == "partial"
             assert inspections == [("test-token", "acme/widget", 17)]
             assert check_requests == [("test-token", "acme/widget", "a" * 40)]
             assert merge_requests == []
