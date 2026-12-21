@@ -2,9 +2,9 @@
 
 A self-hosted, multi-agent workspace for creating general-purpose agents, connecting them into directed workflows, delegating bounded work to child agents, and running supervised or unsupervised operations. It includes persistent agent/workflow memory, a connected-tools catalog, scoped repositories, and evidence-gated income and payout workflows.
 
-## Current project status — `eco44`
+## Current project status — `eco45`
 
-**Updated: 2026-12-21.** The current `eco44` implementation status, owner-requirement coverage, verification evidence, and production gaps are maintained in [docs/eco44-progress.md](docs/eco44-progress.md). Superseded progress snapshots have been removed; the mandatory owner directive remains preserved.
+**Updated: 2026-12-21.** The current `eco45` implementation status, owner-requirement coverage, verification evidence, monetization blockers, and production gaps are maintained in [docs/eco45-progress.md](docs/eco45-progress.md). Superseded progress snapshots have been removed; the mandatory owner directive remains preserved.
 
 ### Implemented core
 
