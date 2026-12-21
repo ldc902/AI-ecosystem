@@ -189,6 +189,7 @@ from app.products import (
     validate_product_files,
     validate_product_name,
 )
+from app.run_deliverables import router as run_deliverables_router
 
 
 DEFAULT_PROVIDERS = [
@@ -948,6 +949,7 @@ app = FastAPI(
     version="0.2.0",
     lifespan=lifespan,
 )
+app.include_router(run_deliverables_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins,
