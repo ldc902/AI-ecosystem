@@ -142,6 +142,7 @@ from app.agent_core import (
     update_ecosystem_budget,
 )
 from app.agent_runtime_snapshot import build_agent_runtime_snapshot
+from app.kernel_readiness import build_kernel_readiness_report, current_alembic_heads
 from app.income_discovery_runtime import (
     INCOME_STATES,
     build_income_opportunity_assessment,
@@ -188,6 +189,7 @@ from app.products import (
     validate_product_files,
     validate_product_name,
 )
+from app.run_deliverables import router as run_deliverables_router
 
 
 DEFAULT_PROVIDERS = [
@@ -947,6 +949,7 @@ app = FastAPI(
     version="0.2.0",
     lifespan=lifespan,
 )
+app.include_router(run_deliverables_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins,
@@ -1422,6 +1425,142 @@ async def require_provider_for_model(model: str, session: AsyncSession) -> None:
             status_code=400,
             detail=f"Provider prefix '{provider_prefix}' is not configured. Add the provider before saving this agent.",
         )
+
+
+@app.get("/api/v1/readiness")
+async def kernel_readiness(session: AsyncSession = Depends(get_session)):
+    """Report database/schema readiness and safe configuration counts for operators."""
+    try:
+        await session.execute(text("SELECT 1"))
+    except SQLAlchemyError as exc:
+        raise HTTPException(status_code=503, detail="Database is unavailable.") from exc
+
+    try:
+        current_revisions = sorted(set(
+            str(value)
+            for value in (await session.scalars(
+                text("SELECT version_num FROM alembic_version")
+            )).all()
+        ))
+    except SQLAlchemyError:
+        await session.rollback()
+        current_revisions = []
+
+    head_revisions = current_alembic_heads()
+    schema_current = bool(head_revisions) and current_revisions == head_revisions
+
+    enabled_agents = None
+    configured_model_providers = None
+    agents_with_configured_model_provider = None
+    unreadable_provider_credentials = None
+    connected_tools = None
+    private_repositories = None
+    agents_with_private_repositories = None
+    shared_repositories = None
+    workflow_mode = None
+    auto_spawn_enabled = None
+
+    if schema_current:
+        enabled_agent_models = list((await session.scalars(
+            select(Agent.model).where(Agent.enabled.is_(True))
+        )).all())
+        enabled_agents = len(enabled_agent_models)
+        # The orchestrator preloads agent model providers plus shared service
+        # providers (OpenAI, fal.ai, Resend and GitHub) for ordinary workflows.
+        # Mirror that complete set: an unreadable optional adapter credential can
+        # still abort provider loading before the agent starts.
+        service_provider_types = {"openai", "fal", "fal_ai", "falai", "resend", "github"}
+        runtime_provider_types = service_provider_types.union(
+            str(model or "").split("/", 1)[0]
+            for model in enabled_agent_models
+            if str(model or "").split("/", 1)[0]
+        )
+        provider_rows = list((await session.scalars(
+            select(Provider).where(
+                Provider.enabled.is_(True),
+                Provider.provider_type.in_(runtime_provider_types),
+            )
+        )).all())
+        service_only_provider_types = {"github", "fal", "fal_ai", "falai", "resend"}
+        configured_provider_types: set[str] = set()
+        unreadable_provider_credentials = 0
+        for provider_row in provider_rows:
+            decrypted_key = None
+            if provider_row.api_key_encrypted:
+                try:
+                    decrypted_key = decrypt_secret(provider_row.api_key_encrypted)
+                except (RuntimeError, TypeError, ValueError, UnicodeError):
+                    # Invalid ciphertext or a mismatched ENCRYPTION_KEY must not
+                    # turn a diagnostic endpoint into a 500 or leak credential data.
+                    unreadable_provider_credentials += 1
+                    continue
+
+            if provider_row.provider_type in service_only_provider_types:
+                continue
+            if provider_row.provider_type == "ollama":
+                # Ollama requires its API base but the runtime permits no API key.
+                if str(provider_row.api_base or "").strip():
+                    configured_provider_types.add(str(provider_row.provider_type))
+            elif decrypted_key:
+                configured_provider_types.add(str(provider_row.provider_type))
+
+        configured_model_providers = len(configured_provider_types)
+        agents_with_configured_model_provider = sum(
+            1
+            for model in enabled_agent_models
+            if str(model or "").split("/", 1)[0] in configured_provider_types
+        )
+        connected_tools = int(await session.scalar(
+            select(func.count(IntegrationConnection.id)).where(
+                IntegrationConnection.enabled.is_(True),
+                IntegrationConnection.connection_status == "connected",
+            )
+        ) or 0)
+        repository_counts = (
+            await session.execute(
+                select(WorkspaceRepository.scope, func.count(WorkspaceRepository.id))
+                .group_by(WorkspaceRepository.scope)
+            )
+        ).all()
+        scope_counts = {str(scope): int(count) for scope, count in repository_counts}
+        private_repositories = scope_counts.get("agent", 0)
+        agents_with_private_repositories = int(await session.scalar(
+            select(func.count(WorkspaceRepository.id))
+            .join(Agent, WorkspaceRepository.owner_agent_id == Agent.id)
+            .where(
+                WorkspaceRepository.scope == "agent",
+                Agent.enabled.is_(True),
+            )
+        ) or 0)
+        shared_repositories = sum(
+            scope_counts.get(scope, 0)
+            for scope in ("group", "workspace", "user_shared", "ecosystem")
+        )
+        diagram = await session.get(WorkflowDiagram, "workspace")
+        workflow_mode = getattr(diagram, "operating_mode", None) or "unsupervised"
+        auto_spawn_enabled = (
+            bool(diagram.auto_spawn_enabled) if diagram is not None else True
+        )
+
+    report = build_kernel_readiness_report(
+        database_ok=True,
+        current_revisions=current_revisions,
+        head_revisions=head_revisions,
+        enabled_agents=enabled_agents,
+        configured_model_providers=configured_model_providers,
+        agents_with_configured_model_provider=agents_with_configured_model_provider,
+        unreadable_provider_credentials=unreadable_provider_credentials,
+        connected_tools=connected_tools,
+        private_repositories=private_repositories,
+        agents_with_private_repositories=agents_with_private_repositories,
+        shared_repositories=shared_repositories,
+        workflow_mode=workflow_mode,
+        auto_spawn_enabled=auto_spawn_enabled,
+    )
+    return JSONResponse(
+        status_code=200 if schema_current else 503,
+        content=report,
+    )
 
 
 @app.get("/api/v1/health")
@@ -4321,6 +4460,21 @@ async def create_workflow_session(
     session.add(item)
     await session.commit()
     await session.refresh(item)
+    return item
+
+
+@app.get(
+    "/api/v1/workflow-sessions/{session_id}",
+    response_model=WorkflowSessionOut,
+)
+async def get_workflow_session(
+    session_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    """Fetch one durable workflow session by its stable identifier."""
+    item = await session.get(WorkflowSession, session_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Workflow session not found.")
     return item
 
 

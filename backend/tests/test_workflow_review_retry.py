@@ -393,3 +393,77 @@ def test_invalid_reviewer_routing_never_guesses_and_revises_entire_workflow(monk
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+class MalformedOnceReviewerLLM:
+    def __init__(self):
+        self.work_calls = 0
+        self.review_calls = 0
+
+    async def complete(
+        self,
+        agent,
+        provider,
+        prompt,
+        context=None,
+        max_tokens=1200,
+        system_prompt_override=None,
+        web_evidence=None,
+        web_search_status=None,
+        usage_callback=None,
+    ):
+        if (agent.config or {}).get("ecosystem_system_agent") == "workflow_reviewer":
+            self.review_calls += 1
+            if self.review_calls == 1:
+                return "Review decision: APPROVE\nStrengths: Work completed."
+            return (
+                "Review decision: APPROVE\n"
+                "Strengths: The delivered result is clear and internally consistent.\n"
+                "Acceptance criteria assessment: The candidate satisfies each explicit requirement in the original task.\n"
+                "Evidence reviewed: The original user task, candidate output, and recorded work-step trace.\n"
+                "Findings and evidence gaps: No material gaps were found in the supplied execution evidence.\n"
+                "Required changes: None required; all material acceptance checks are satisfied.\n"
+                "User-facing caveats: The workspace owner retains final approval."
+            )
+        self.work_calls += 1
+        return "Verified agent deliverable."
+
+
+def test_supervised_review_repairs_incomplete_format_once_without_rerunning_work():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="review-format-repair-agent",
+            name="General-purpose specialist",
+            query="Prepare a clear and verifiable deliverable.",
+            model="stub/review-format-repair",
+            system_prompt="Complete the assigned task carefully.",
+            web_research_enabled=False,
+        )
+        llm = MalformedOnceReviewerLLM()
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+
+            completed = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[agent.id],
+                    connections=[],
+                    operating_mode="supervised",
+                ),
+            )
+
+            assert completed.status == "awaiting_user_approval"
+            assert llm.work_calls == 1
+            assert llm.review_calls == 2
+            assert "Review format gate" not in completed.result
+            assert completed.execution_state["supervisor_review"]["review_decision"] == "APPROVE"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())

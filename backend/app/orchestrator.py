@@ -57,6 +57,7 @@ from app.agent_planning import (
     _task_plan_has_required_sections,
     build_execution_capability_routes,
     build_fallback_task_plan,
+    enforce_income_task_acceptance_criteria,
     build_task_plan_record,
     enforce_verification_coverage,
     find_execution_work_unit,
@@ -65,6 +66,7 @@ from app.agent_planning import (
     record_work_unit_tool_result,
     finalize_work_unit_progress,
     render_work_unit_progress,
+    task_plan_token_budget,
 )
 from app.agent_runtime_snapshot import (
     apply_agent_runtime_snapshot,
@@ -76,7 +78,11 @@ from app.universal_agent import (
     build_universal_agent_contract,
     classify_capability_domains,
 )
-from app.income_opportunities import is_income_related_task
+from app.income_opportunities import (
+    build_income_discovery_contract,
+    build_income_research_query,
+    is_income_related_task,
+)
 from app.income_discovery_runtime import (
     build_income_evidence_context,
     normalize_income_leads_from_evidence,
@@ -191,6 +197,84 @@ AGENT_BUDGET_TOOL_DESCRIPTION = (
     "authorize an external payment."
 )
 
+
+def _build_execution_verification_record(
+    verification: object,
+    *,
+    status: str,
+    error_type: str | None = None,
+) -> dict[str, Any]:
+    """Persist a bounded, redacted, machine-readable verification result."""
+    payload = verification if isinstance(verification, dict) else {}
+    normalized_status = (
+        status if status in {"verified", "incomplete", "unavailable"} else "unavailable"
+    )
+    checks: list[dict[str, str]] = []
+    raw_checks = payload.get("checks")
+    if isinstance(raw_checks, list):
+        for item in raw_checks[:24]:
+            if not isinstance(item, dict):
+                continue
+            criterion = _redact_text(" ".join(str(item.get("criterion") or "").split()))[:500]
+            if not criterion:
+                continue
+            check_status = str(item.get("status") or "").strip().upper()
+            if check_status not in {"VERIFIED", "NOT_VERIFIED", "NOT_APPLICABLE"}:
+                check_status = "NOT_VERIFIED"
+            evidence = _redact_text(" ".join(str(item.get("evidence") or "").split()))[:1200]
+            checks.append({
+                "criterion": criterion,
+                "status": check_status,
+                "evidence": evidence,
+            })
+
+    raw_blockers = payload.get("blockers")
+    if isinstance(raw_blockers, str):
+        raw_blockers = [raw_blockers] if raw_blockers.strip() else []
+    blockers: list[str] = []
+    if isinstance(raw_blockers, list):
+        for item in raw_blockers[:24]:
+            blocker = _redact_text(" ".join(str(item or "").split()))[:500]
+            if blocker:
+                blockers.append(blocker)
+
+    summary = _redact_text(" ".join(str(payload.get("summary") or "").split()))[:1000]
+    record_verified = bool(
+        normalized_status == "verified"
+        and payload.get("verified") is True
+        and str(payload.get("decision") or "").strip().upper() == "VERIFIED"
+        and bool(checks)
+        and all(
+            item["status"] in {"VERIFIED", "NOT_APPLICABLE"} and bool(item["evidence"])
+            for item in checks
+        )
+        and not blockers
+    )
+    if normalized_status == "verified" and not record_verified:
+        normalized_status = "incomplete"
+    if not summary:
+        summary = {
+            "verified": "Every required acceptance criterion was verified.",
+            "incomplete": "The verification result is incomplete or does not contain sufficient evidence.",
+            "unavailable": "The verification stage did not run or was unavailable.",
+        }[normalized_status]
+
+    record: dict[str, Any] = {
+        "schema_version": 1,
+        "status": normalized_status,
+        "decision": (
+            "VERIFIED" if record_verified
+            else "INCOMPLETE" if normalized_status == "incomplete"
+            else "NOT_RUN"
+        ),
+        "verified": record_verified,
+        "summary": summary,
+        "checks": checks,
+        "blockers": blockers,
+    }
+    if error_type:
+        record["error_type"] = str(error_type)[:100]
+    return record
 
 
 def _attach_delegation_revision_audit(
@@ -2110,6 +2194,28 @@ def _build_minimal_workspace_pdf() -> str:
     return document.decode("ascii")
 
 
+READ_ONLY_TOOL_PREFLIGHT_ALLOWED_TOOL_NAMES = frozenset({"list_workspace_products"})
+
+
+def _filter_read_only_tool_preflight_tools(
+    available_tools: list[dict],
+) -> list[dict]:
+    """Expose only the agent-private, read-only workspace product listing."""
+    return [
+        definition
+        for definition in available_tools
+        if str((definition.get("function") or {}).get("name") or "")
+        in READ_ONLY_TOOL_PREFLIGHT_ALLOWED_TOOL_NAMES
+    ]
+
+
+def _assert_read_only_tool_preflight_allowed(tool_name: str) -> None:
+    if tool_name not in READ_ONLY_TOOL_PREFLIGHT_ALLOWED_TOOL_NAMES:
+        raise ValueError(
+            "Read-only tool preflight rejected a tool outside its single-tool allowlist."
+        )
+
+
 def _explicit_workspace_product_list_call(
     query: str,
     available_tools: list[dict],
@@ -2488,6 +2594,46 @@ def _github_pull_request_merge_block_reason(
     if combined_status == "pending" and (statuses or check_runs):
         return "GitHub's combined commit status is still pending."
     return None
+
+
+_UNSUCCESSFUL_TOOL_STATUSES = frozenset({
+    "failed",
+    "error",
+    "conflict",
+    "timeout",
+    "blocked",
+    "denied",
+    "rejected",
+    "not_dispatched",
+    "outcome_unknown",
+    "cancelled",
+    "unavailable",
+    "attempt_limit_reached",
+})
+
+
+def _tool_result_indicates_failure(result: object) -> bool:
+    """Recognize blocked and uncertain results as incomplete tool execution."""
+    payload = result if isinstance(result, dict) else {}
+    status = str(payload.get("status") or "").strip().casefold()
+    raw_status_code = payload.get("status_code")
+    try:
+        status_code = (
+            int(raw_status_code) if raw_status_code is not None else None
+        )
+    except (TypeError, ValueError, OverflowError):
+        status_code = None
+    http_status_failed = (
+        status_code is not None and not 200 <= status_code < 300
+    )
+    return bool(
+        payload.get("error")
+        or payload.get("isError")
+        or payload.get("blocked") is True
+        or status in _UNSUCCESSFUL_TOOL_STATUSES
+        or payload.get("success") is False
+        or http_status_failed
+    )
 
 
 def _tool_call_fingerprint(name: str, arguments: Any) -> str:
@@ -3404,10 +3550,30 @@ class AgentOrchestrator:
         queued_run_lease_token: str | None = None,
         worker_lease_token: str | None = None,
         preallocated_run_id: str | None = None,
+        tool_preflight_mode: bool = False,
+        model_tool_preflight_mode: bool = False,
     ) -> RunRecord:
         session = _ContextBoundProxy(session, "session")
         if not request.agent_ids:
             raise ValueError("Add at least one agent box to the workflow.")
+        read_only_tool_preflight = bool(tool_preflight_mode or model_tool_preflight_mode)
+        if read_only_tool_preflight:
+            if len(request.agent_ids) != 1:
+                raise ValueError("Read-only tool preflight requires exactly one agent.")
+            if request.allow_auto_spawn:
+                raise ValueError("Read-only tool preflight cannot create or delegate to child agents.")
+            if request.connections not in (None, []):
+                raise ValueError("Read-only tool preflight cannot execute a connected workflow.")
+            if request.operating_mode != "unsupervised":
+                raise ValueError("Read-only tool preflight requires unsupervised one-agent execution.")
+            if any((
+                resume_run_id,
+                queued_run_id,
+                queued_run_lease_token,
+                worker_lease_token,
+                preallocated_run_id,
+            )):
+                raise ValueError("Read-only tool preflight cannot resume or attach to another run.")
 
         query = (
             select(Agent)
@@ -3572,7 +3738,15 @@ class AgentOrchestrator:
             and _explicit_local_git_pdf_task(_task_text_for_agent(agents[0])) is not None
         )
 
-        if local_only_powershell_file_workflow or local_git_pdf_workflow:
+        if read_only_tool_preflight:
+            # The operator-supplied diagnostic prompt takes precedence over
+            # saved task hints on the agent profile. Load only the selected
+            # model provider; never load auxiliary provider credentials.
+            provider_types = {
+                agent.model.split("/", 1)[0]
+                for agent in agents
+            }
+        elif local_only_powershell_file_workflow or local_git_pdf_workflow:
             # This narrowly recognised task is executed deterministically below;
             # it needs no model provider or provider credentials.
             provider_types = set()
@@ -3731,14 +3905,16 @@ class AgentOrchestrator:
             else None
         )
 
-        github_oauth_integration = next(
-            (
-                item
-                for item in (await session.scalars(select(IntegrationConnection))).all()
-                if is_github_oauth_integration(item)
-            ),
-            None,
-        )
+        github_oauth_integration = None
+        if not read_only_tool_preflight:
+            github_oauth_integration = next(
+                (
+                    item
+                    for item in (await session.scalars(select(IntegrationConnection))).all()
+                    if is_github_oauth_integration(item)
+                ),
+                None,
+            )
         github_access_by_agent = {}
         github_operation_permissions = {}
         if github_oauth_integration is not None:
@@ -3772,10 +3948,13 @@ class AgentOrchestrator:
                 return f"GitHub {permission} permission for '{operation_id}' is disabled for this agent."
             return None
 
-        google_workspace_account = await session.get(WorkspaceOAuthAccount, "google")
+        google_workspace_account = (
+            None if read_only_tool_preflight
+            else await session.get(WorkspaceOAuthAccount, "google")
+        )
         google_workspace_oauth_integration = (
             await ensure_google_workspace_integration(session)
-            if google_workspace_account is not None
+            if google_workspace_account is not None and not read_only_tool_preflight
             else None
         )
         google_workspace_access_by_agent = {}
@@ -3815,7 +3994,7 @@ class AgentOrchestrator:
                 session,
                 provider_overrides=providers,
             )
-            if github_remote_enabled
+            if github_remote_enabled and not read_only_tool_preflight
             else []
         )
         provider_tool_integrations_by_id = {
@@ -4267,6 +4446,11 @@ class AgentOrchestrator:
                     allow_auto_spawn=request.allow_auto_spawn,
                 ),
             ))
+            if is_income_related_task(actual_prompt):
+                model_context.append((
+                    "Income objective and evidence-backed completion contract",
+                    build_income_discovery_contract(actual_prompt),
+                ))
             task_plan = str((resume_state or {}).get("task_plan") or "").strip()
             task_plan_source = str(
                 (resume_state or {}).get("task_plan_source")
@@ -4277,12 +4461,18 @@ class AgentOrchestrator:
                 if callable(planner):
                     try:
                         async with self._llm_semaphore:
+                            configured_plan_budget = min(
+                                1536, max(1024, int(agent.max_tokens or 1024))
+                            )
                             task_plan = await planner(
                                 agent=agent,
                                 provider=provider_for(agent),
                                 prompt=actual_prompt,
                                 context=model_context,
-                                max_tokens=min(1536, max(1024, int(agent.max_tokens or 1024))),
+                                max_tokens=task_plan_token_budget(
+                                    actual_prompt,
+                                    configured_plan_budget,
+                                ),
                                 usage_callback=usage_events.append,
                             )
                     except Exception as planning_error:
@@ -4310,6 +4500,13 @@ class AgentOrchestrator:
                 task_plan_source = "kernel_fallback"
                 research_notes.append("Used the deterministic kernel fallback because no usable model or checkpoint plan was available.")
             task_plan = str(task_plan).strip()[:7000]
+            pre_enrichment_plan = task_plan
+            task_plan = enforce_income_task_acceptance_criteria(actual_prompt, task_plan)
+            if task_plan != pre_enrichment_plan:
+                task_plan_source = "kernel_income_enriched"
+                research_notes.append(
+                    "The kernel added mandatory income-opportunity evidence criteria to the model plan before execution."
+                )
             execution_plan = build_task_plan_record(task_plan, source=task_plan_source)
             if execution_plan is None:
                 raise ValueError("The kernel could not create a validated pre-action execution plan.")
@@ -4391,6 +4588,13 @@ class AgentOrchestrator:
                 research_notes.append(
                     "Skipped web research and external-service discovery; the requested "
                     "folder and PDF are created and committed in the local workspace repository."
+                )
+            elif read_only_tool_preflight and resume_state is None:
+                web_search_status = (
+                    "Web research and external-service discovery were disabled by the read-only tool preflight."
+                )
+                research_notes.append(
+                    "Skipped all web research and external-service discovery for the operator-invoked read-only tool preflight."
                 )
             elif local_only_powershell_task and resume_state is None:
                 web_search_status = (
@@ -4498,6 +4702,12 @@ class AgentOrchestrator:
                                     break
     
                         query_text = " ".join(str(query_text or "").split())[:1800]
+                        if query_text and is_income_related_task(actual_prompt):
+                            query_text = build_income_research_query(
+                                actual_prompt,
+                                query_text,
+                                max_chars=1400,
+                            )
                         if not query_text or query_text.casefold() in {
                             item.casefold() for item in web_queries
                         }:
@@ -4598,12 +4808,16 @@ class AgentOrchestrator:
                 web_search_status = resume_state.get("web_search_status")
 
             try:
-                enabled_integrations = list((await session.scalars(
-                    select(IntegrationConnection).where(
-                        IntegrationConnection.enabled.is_(True),
-                        IntegrationConnection.connection_status == "connected",
-                    )
-                )).all())
+                enabled_integrations = (
+                    []
+                    if read_only_tool_preflight
+                    else list((await session.scalars(
+                        select(IntegrationConnection).where(
+                            IntegrationConnection.enabled.is_(True),
+                            IntegrationConnection.connection_status == "connected",
+                        )
+                    )).all())
+                )
                 for connected_integration in enabled_integrations:
                     await ensure_workspace_agent_accesses(session, connected_integration)
                 existing_accesses = list((await session.scalars(
@@ -6777,6 +6991,17 @@ class AgentOrchestrator:
                         "Restricted this explicitly local-only PowerShell task to "
                         "workspace product operations and the isolated PowerShell sandbox."
                     )
+                if read_only_tool_preflight:
+                    available_tools = _filter_read_only_tool_preflight_tools(available_tools)
+                    tool_lookup.clear()
+                    if not available_tools:
+                        raise RuntimeError(
+                            "The read-only workspace product listing tool is not available in this runtime."
+                        )
+                    research_notes.append(
+                        "Read-only tool preflight restricted the runtime to the agent-private "
+                        "list_workspace_products tool; all other tools and external integrations were withheld."
+                    )
 
                 tool_call_count = int((resume_state or {}).get("tool_call_count", 0))
                 generated_image_count = int((resume_state or {}).get("generated_image_count", 0))
@@ -6792,6 +7017,55 @@ class AgentOrchestrator:
                 pending_tool_calls_counted = int((resume_state or {}).get("pending_tool_calls_counted", 0))
                 tool_context = list(model_context)
                 capability_context_label = "Current executable capability inventory"
+
+                async def synthesize_tool_results_after_limit(reason: str) -> str:
+                    """Summarize confirmed tool history without exposing tools for another action."""
+                    recorded_tool_history = json.dumps(
+                        tool_history[-24:],
+                        ensure_ascii=False,
+                        default=str,
+                    )[:18000]
+                    finalization_context = list(tool_context)
+                    finalization_context.append((
+                        "Agent execution finalization after tool-turn limit",
+                        f"{reason} No more tools or external actions are available in this finalization pass. "
+                        "Use only the recorded tool-call arguments and returned tool results below, "
+                        "together with the original request and execution plan. Summarize what actually "
+                        "completed, identify unfinished work or missing evidence, and do not claim "
+                        "unverified success.\\n\\n"
+                        + recorded_tool_history,
+                    ))
+                    finalizer = getattr(self.llm, "complete", None)
+                    if not callable(finalizer):
+                        return ""
+                    try:
+                        async with self._llm_semaphore:
+                            final_output = await finalizer(
+                                agent=agent,
+                                provider=provider_for(agent),
+                                prompt=actual_prompt,
+                                context=finalization_context,
+                                max_tokens=agent.max_tokens,
+                                web_evidence=web_evidence or None,
+                                web_search_status=web_search_status,
+                                usage_callback=usage_events.append,
+                            )
+                        output = str(final_output or "").strip()
+                    except Exception as final_error:
+                        logger.warning(
+                            "Agent final synthesis after an execution limit failed "
+                            "run_id=%s agent_id=%s (%s)",
+                            run.id,
+                            agent.id,
+                            final_error.__class__.__name__,
+                        )
+                        return ""
+                    if output:
+                        research_notes.append(
+                            f"{reason} Completed tool results were passed to a tool-free final synthesis."
+                        )
+                    return output
+
 
                 def refresh_agent_capability_context() -> None:
                     inventory = _agent_capability_inventory(
@@ -7467,35 +7741,42 @@ class AgentOrchestrator:
                             "no LLM tool-selection or web-research turn was needed."
                         )
 
-                if resume_state is None and not pending_tool_calls:
-                    explicit_tool_request_text = " ".join(dict.fromkeys(
-                        part.strip()
-                        for part in (
-                            actual_prompt,
-                            str(agent.query or ""),
-                            str(agent.user_question or ""),
-                        )
-                        if part and part.strip()
-                    ))
-                    direct_tool_call = _explicit_workspace_product_list_call(
-                        explicit_tool_request_text,
-                        available_tools,
-                    )
-                    if direct_tool_call is None:
-                        direct_tool_call = _explicit_github_repository_diagnostic_call(
+                if resume_state is None and not pending_tool_calls and not model_tool_preflight_mode:
+                    if tool_preflight_mode:
+                        explicit_tool_request_text = actual_prompt
+                        direct_tool_call = _explicit_workspace_product_list_call(
                             explicit_tool_request_text,
                             available_tools,
                         )
-                    if direct_tool_call is None:
-                        direct_tool_call = _explicit_github_test_file_commit_call(
+                    else:
+                        explicit_tool_request_text = " ".join(dict.fromkeys(
+                            part.strip()
+                            for part in (
+                                actual_prompt,
+                                str(agent.query or ""),
+                                str(agent.user_question or ""),
+                            )
+                            if part and part.strip()
+                        ))
+                        direct_tool_call = _explicit_workspace_product_list_call(
                             explicit_tool_request_text,
                             available_tools,
                         )
-                    if direct_tool_call is None:
-                        direct_tool_call = _explicit_video_generation_call(
-                            explicit_user_task_text,
-                            available_tools,
-                        )
+                        if direct_tool_call is None:
+                            direct_tool_call = _explicit_github_repository_diagnostic_call(
+                                explicit_tool_request_text,
+                                available_tools,
+                            )
+                        if direct_tool_call is None:
+                            direct_tool_call = _explicit_github_test_file_commit_call(
+                                explicit_tool_request_text,
+                                available_tools,
+                            )
+                        if direct_tool_call is None:
+                            direct_tool_call = _explicit_video_generation_call(
+                                explicit_user_task_text,
+                                available_tools,
+                            )
                     # Bounded, unambiguous one-call requests should not depend on a
                     # small model choosing between similarly named tools. Native
                     # video generation still passes through the normal provider,
@@ -7645,6 +7926,8 @@ class AgentOrchestrator:
                                     }
                                 else:
                                     try:
+                                        if read_only_tool_preflight:
+                                            _assert_read_only_tool_preflight_allowed(tool_name)
                                         raw_arguments = call.get("arguments") or "{}"
                                         arguments = (
                                             json.loads(raw_arguments)
@@ -11501,23 +11784,8 @@ class AgentOrchestrator:
                                 result_payload = (
                                     tool_result if isinstance(tool_result, dict) else {}
                                 )
-                                result_status = str(
-                                    result_payload.get("status") or ""
-                                ).strip().lower()
-                                result_status_code = result_payload.get("status_code")
-                                try:
-                                    http_status_failed = (
-                                        result_status_code is not None
-                                        and not 200 <= int(result_status_code) < 300
-                                    )
-                                except (TypeError, ValueError):
-                                    http_status_failed = False
-                                result_failed = (
-                                    bool(result_payload.get("error"))
-                                    or bool(result_payload.get("isError"))
-                                    or result_status in {"failed", "error", "conflict", "timeout"}
-                                    or result_payload.get("success") is False
-                                    or http_status_failed
+                                result_failed = _tool_result_indicates_failure(
+                                    tool_result
                                 )
                                 if result_failed:
                                     tool_execution_failed = True
@@ -11691,17 +11959,28 @@ class AgentOrchestrator:
                                     output = direct_tool_result_content
                                 break
                             if tool_call_count >= 12:
-                                output = (
-                                    "I reached the limit of 12 external tool calls for this agent step. "
-                                    "Review the recorded actions and continue with a follow-up task if needed."
+                                output = await synthesize_tool_results_after_limit(
+                                    "The limit of 12 external tool calls for this agent step has been reached."
                                 )
+                                if not output:
+                                    output = (
+                                        "I reached the limit of 12 external tool calls for this agent step. "
+                                        "Completed tool actions and their results are recorded, but a final "
+                                        "synthesis could not be produced. Continue with a follow-up task."
+                                    )
                                 break
                         else:
                             if not output:
-                                output = (
-                                    "The agent reached the maximum of 8 tool-enabled model turns without "
-                                    "producing a final answer. No text-only fallback was attempted."
+                                output = await synthesize_tool_results_after_limit(
+                                    "The eight tool-enabled model turns have been used."
                                 )
+                                if not output:
+                                    output = (
+                                        "The agent reached the maximum of 8 tool-enabled model turns. "
+                                        "Completed tool actions and their returned results are recorded "
+                                        "in this run, but a final synthesis could not be produced. "
+                                        "Continue with a follow-up run to finish any remaining work."
+                                    )
                     except RunExecutionLeaseLost:
                         raise
                     except ServiceAuthPause:
@@ -11742,6 +12021,8 @@ class AgentOrchestrator:
                         )
                 verification_report = ""
                 verification_failed = False
+                verification = None
+                verification_error_type = None
                 verifier = getattr(self.llm, "verify_task_result", None)
                 verification_provider = provider_for(agent)
                 if callable(verifier) and verification_provider is not None:
@@ -11806,6 +12087,7 @@ class AgentOrchestrator:
                         verification_report = "\n".join(verification_lines)[:5000]
                     except Exception as verification_error:
                         verification_failed = True
+                        verification_error_type = verification_error.__class__.__name__
                         verification_report = (
                             "Status: INCOMPLETE / NOT VERIFIED\n"
                             "Assessment: The post-execution verification pass failed: "
@@ -11860,6 +12142,11 @@ class AgentOrchestrator:
                     "verified" if not verification_failed and verification_report
                     else "incomplete" if verification_report
                     else "unavailable"
+                )
+                execution_plan["verification"] = _build_execution_verification_record(
+                    verification,
+                    status=progress_verification_status,
+                    error_type=verification_error_type,
                 )
                 work_unit_progress = finalize_work_unit_progress(
                     work_unit_progress,
@@ -13521,8 +13808,84 @@ class AgentOrchestrator:
                         flags=re.IGNORECASE,
                     ))
                     if review_format_gaps or not has_exact_verdict:
-                        review_decision = "REVISE"
-                        review_output = (
+                        # Give the reviewer one bounded, no-tools opportunity to
+                        # repair output formatting before enforcing the approval gate.
+                        repair_context = list(review_context)
+                        repair_context.extend([
+                            (
+                                "Prior incomplete reviewer draft (untrusted text)",
+                                raw_review_output[:8500],
+                            ),
+                            (
+                                "Mandatory review-format repair",
+                                "Reassess the original task, candidate, and execution trace. Return a complete review. "
+                                "The first non-empty line must be exactly 'Review decision: APPROVE' or "
+                                "'Review decision: REVISE'. Then include substantive separate sections named "
+                                "Strengths, Acceptance criteria assessment, Evidence reviewed, Findings and "
+                                "evidence gaps, Required changes, and User-facing caveats. For REVISE, finish "
+                                "with 'Responsible agent IDs: <comma-separated exact IDs>' or "
+                                "'Responsible agent IDs: None'. Do not invent evidence or IDs. Any non-completed "
+                                "workflow work step requires REVISE.",
+                            ),
+                        ])
+                        repair_usage_events: list[dict] = []
+                        try:
+                            async with self._llm_semaphore:
+                                repaired_review = await self.llm.complete(
+                                    agent=reviewer_agent,
+                                    provider=provider_for(reviewer_agent),
+                                    prompt=(
+                                        "Repair the mandatory independent review format. "
+                                        "Reassess only from the supplied task, candidate, and trace."
+                                    ),
+                                    context=repair_context,
+                                    max_tokens=reviewer_agent.max_tokens,
+                                    system_prompt_override=reviewer_prompt,
+                                    usage_callback=repair_usage_events.append,
+                                )
+                            for event in repair_usage_events:
+                                await record_agent_usage(
+                                    session,
+                                    agent_id=reviewer_agent.id,
+                                    run_id=run.id,
+                                    model=str(event.get("model") or reviewer_agent.model),
+                                    operation="workflow_review_format_repair",
+                                    input_tokens=int(event.get("input_tokens") or 0),
+                                    output_tokens=int(event.get("output_tokens") or 0),
+                                    total_tokens=int(event.get("total_tokens") or 0),
+                                )
+                            repaired_text = str(repaired_review or "").strip()
+                            repaired_gaps = _workflow_review_format_gaps(repaired_text)
+                            repaired_first_line = next(
+                                (line.strip() for line in repaired_text.splitlines() if line.strip()),
+                                "",
+                            )
+                            repaired_has_verdict = bool(re.fullmatch(
+                                r"Review decision\s*:\s*(APPROVE|REVISE)",
+                                repaired_first_line,
+                                flags=re.IGNORECASE,
+                            ))
+                            if not repaired_gaps and repaired_has_verdict:
+                                raw_review_output = repaired_text
+                                review_output = repaired_text
+                                review_format_gaps = []
+                                has_exact_verdict = True
+                                review_decision = _parse_workflow_review_decision(repaired_text)
+                            else:
+                                raw_review_output = repaired_text or raw_review_output
+                                review_format_gaps = repaired_gaps
+                                has_exact_verdict = repaired_has_verdict
+                        except RunExecutionLeaseLost:
+                            raise
+                        except Exception as repair_error:
+                            logger.warning(
+                                "Independent reviewer format repair failed for run %s (%s)",
+                                run.id,
+                                repair_error.__class__.__name__,
+                            )
+                        if review_format_gaps or not has_exact_verdict:
+                            review_decision = "REVISE"
+                            review_output = (
                             "Review decision: REVISE\n"
                             "Review format gate: The independent reviewer did not provide a complete, "
                             "structured assessment. User approval is blocked.\n"

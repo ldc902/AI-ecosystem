@@ -150,16 +150,111 @@ def evaluate_income_opportunity(opportunity: Mapping[str, Any]) -> dict[str, Any
 
 
 def is_income_related_task(task: str) -> bool:
-    """Recognize English-language income goals without requiring business wording."""
+    """Recognize income goals while avoiding accidental media-title matches."""
     text = re.sub(r"\s+", " ", str(task or "")).casefold()
     explicit_intent = (
-        "earn money", "make money", "generate income", "income", "get paid",
-        "paid work", "monetiz", "revenue", "profit", "side hustle", "earn extra",
-        "extra income", "paid opportunity", "paid opportunit",
+        "earn money", "make money", "generate income", "increase income", "grow income",
+        "income opportunities", "income stream", "income source", "income generation",
+        "get paid", "paid work", "monetiz", "side hustle", "earn extra", "extra income",
+        "paid opportunity", "paid opportunit", "earnings opportunity",
+        "generate revenue", "increase revenue", "grow revenue", "revenue generation",
+        "generate profit", "increase profit", "grow profit",
     )
-    return bool(classify_income_activity_categories(text)) or any(
+    media_reference = bool(re.search(
+        r"\b(?:film|films|movie|movies|documentary|documentaries|book|books|dvd|poster|"
+        r"director|distributor|soundtrack|cast|watch|streaming)\b",
+        text,
+    ))
+    media_information_request = bool(re.search(
+        r"\b(?:summari[sz]e|summary|review|watch|stream|who directed|director|cast|"
+        r"distributor|soundtrack|plot|release year|poster|dvd|tell me about|information about)\b",
+        text,
+    ))
+    explicit_media_monetization = bool(re.search(
+        r"\b(?:make|earn)\s+money\s+(?:from|with|by)\b|\b(?:monetiz|sell|license|publish)\w*\b",
+        text,
+    ))
+    # Category extraction is intentionally broad for routing and discovery.
+    # It must not make every task mentioning a plugin, a service, or an
+    # investment look like a request to earn money.
+    income_activity_signals = (
+        "find a job", "find jobs", "looking for a job", "looking for jobs",
+        "need a job", "job search", "job listing", "job opening", "job opportunity",
+        "job opportunities", "remote job", "remote jobs", "apply for a job",
+        "apply for jobs", "employment opportunities", "find employment",
+        "salary", "wage", "remote work", "part-time", "full-time", "side hustle",
+        "freelance", "freelancer", "contract work", "client work", "consulting gig",
+        "paid task", "microtask", "bounty", "paid research", "user study",
+        "paid survey", "paid testing", "affiliate program", "affiliate marketing",
+        "affiliate revenue", "referral fee", "referral program", "royalty income",
+        "royalties", "resell", "resale", "ecommerce", "e-commerce", "online store",
+        "sell goods", "lead generation", "dividend income", "interest income",
+        "investment income", "rental income", "rent out", "paid tutoring",
+        "commission-based work", "commissioned project", "commissioned task",
+        "digital product to sell", "sell software", "sell an app", "saas business",
+    )
+    has_income_activity = any(
+        phrase in text for phrase in income_activity_signals
+    )
+    if (
+        media_reference
+        and media_information_request
+        and not explicit_media_monetization
+        and not has_income_activity
+    ):
+        return False
+    return has_income_activity or any(
         phrase in text for phrase in explicit_intent
     )
+
+
+def build_income_research_query(
+    task: str,
+    proposed_query: str | None = None,
+    *,
+    max_chars: int = 1400,
+) -> str:
+    """Anchor income searches to actionable opportunities instead of title matches."""
+    normalized_task = " ".join(str(task or "").split())
+    normalized_query = " ".join(str(proposed_query or "").split()) or normalized_task
+    if not normalized_query:
+        return ""
+
+    # A research model may latch onto an ambiguous documentary or book title.
+    # Keep media-related directions only when they describe actual paid work or
+    # monetization (jobs, licensing, sales, commissions, and similar activity).
+    media_query = bool(re.search(
+        r"\b(?:film|films|movie|movies|documentary|documentaries|book|books|dvd|poster|"
+        r"director|distributor|soundtrack|cast|awards?)\b",
+        normalized_query,
+        re.IGNORECASE,
+    ))
+    media_income_activity = bool(re.search(
+        r"\b(?:job|jobs|employment|salary|wage|paid|freelance|contract work|client work|"
+        r"bounty|affiliate|royalt\w*|licens\w*|sell|selling|monetiz\w*|marketplace|"
+        r"customer|commission|payout|make money from|earn money from)\b",
+        normalized_query,
+        re.IGNORECASE,
+    ))
+    if media_query and not media_income_activity:
+        normalized_query = normalized_task
+    if type(max_chars) is not int or max_chars < 800:
+        raise ValueError("max_chars must be an integer of at least 800.")
+    max_chars = min(max_chars, 1800)
+    guidance = (
+        "Find actionable, lawful, current ways to earn income: live remote jobs, freelance and "
+        "contract work, paid tasks and bounties, professional services, customers, digital products, "
+        "licensing, royalties, affiliate and commerce opportunities. Verify current availability, "
+        "applicant eligibility, required work and deliverables, compensation, fees and upfront costs, "
+        "payout methods, time to payment, effort, and material risks from reliable sources. Prioritize "
+        "practical income opportunities rather than entertainment or media-title matches unless the "
+        "user explicitly asks for media information."
+    )
+    prefix = f"User income goal: {normalized_task[:350]}. "
+    if normalized_query.casefold() != normalized_task.casefold():
+        prefix += f"Research direction: {normalized_query[:350]}. "
+    budget = max(0, max_chars - len(guidance))
+    return (prefix[:budget] + guidance)[:max_chars]
 
 
 def build_income_discovery_contract(task: str) -> str:

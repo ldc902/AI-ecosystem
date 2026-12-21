@@ -133,3 +133,49 @@ def test_opportunity_estimate_rejects_overflow_in_derived_metrics():
             "downside_risk": 0,
         })
 
+
+
+
+def test_income_intent_does_not_confuse_documentary_title_with_income_request():
+    assert is_income_related_task("Let's make money")
+    assert not is_income_related_task("Summarize the documentary Let's Make Money")
+    assert not is_income_related_task("Who directed the film Let's Make Money?")
+
+
+def test_income_intent_does_not_treat_general_product_or_investment_work_as_income_goal():
+    task = (
+        "Build a website and multiplayer game, connect an email plugin integration, "
+        "create launch videos, and evaluate the investment."
+    )
+    assert not is_income_related_task(task)
+    assert not is_income_related_task("Analyze the income statement and revenue dashboard.")
+    assert not is_income_related_task("Review the project's profit margin and investment.")
+    assert not is_income_related_task("Build a background job scheduler and queue.")
+    assert not is_income_related_task("Create a revenue growth dashboard.")
+    assert is_income_related_task("Find jobs in the film production industry.")
+    assert is_income_related_task("Review salary income from a film production job.")
+    assert is_income_related_task("Compare dividend income and rental income opportunities.")
+
+
+def test_income_research_query_anchors_short_goals_to_actionable_opportunities():
+    from app.income_opportunities import build_income_research_query
+
+    query = build_income_research_query("Let's make money", "Let's make money")
+    assert "User income goal: Let's make money" in query
+    assert "actionable, lawful, current ways to earn income" in query
+    assert "remote jobs" in query
+    assert "payout methods" in query
+    assert "rather than entertainment or media-title matches" in query
+
+    documentary_drift = build_income_research_query(
+        "Let's make money",
+        "Let's Make Money documentary awards, director and financial system",
+    )
+    assert "Research direction:" not in documentary_drift
+    assert "documentary awards" not in documentary_drift
+
+    relevant_film_jobs = build_income_research_query(
+        "Let's make money",
+        "Remote jobs in film production with salary and applicant eligibility",
+    )
+    assert "Research direction: Remote jobs in film production" in relevant_film_jobs

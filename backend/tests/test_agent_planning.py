@@ -2,7 +2,32 @@ from app.agent_planning import (
     TASK_PLAN_REQUIRED_SECTIONS,
     _task_plan_has_required_sections,
     build_fallback_task_plan,
+    task_plan_token_budget,
 )
+
+
+
+def test_task_plan_token_budget_reduces_short_queries_without_skipping_planning():
+    assert task_plan_token_budget("Hello", 1200) == 512
+    assert task_plan_token_budget("What is this project for?", 1200) == 512
+    assert task_plan_token_budget("Please create a short 5-second video.", 1200) == 768
+
+
+def test_task_plan_token_budget_preserves_full_capacity_for_complex_or_income_work():
+    multi_domain = (
+        "Build a website, connect payment integrations, create promotional videos, "
+        "and develop a customer acquisition strategy."
+    )
+    assert task_plan_token_budget(multi_domain, 1200) == 1200
+    assert task_plan_token_budget("Let's make money", 1200) == 1200
+    assert task_plan_token_budget("Design an unfamiliar system.\nThen implement and verify it.", 1200) == 1200
+    assert task_plan_token_budget("A highly detailed request " * 30, 1200) == 1200
+
+
+def test_task_plan_token_budget_respects_the_configured_ceiling():
+    assert task_plan_token_budget("Hello", 400) == 400
+    assert task_plan_token_budget("Create a simple image", 2048) == 768
+
 
 
 def test_fallback_plan_is_task_specific_and_contains_all_analysis_sections():
@@ -2167,3 +2192,60 @@ def test_kernel_fallback_routes_task_specific_domains_to_its_execution_work_unit
     domains = set(execution_units[0]["capability_domains"])
     assert {"engineering", "games", "integrations", "communications", "creation", "finance"} <= domains
     assert "games" not in record["work_units"][0]["capability_domains"]
+
+
+
+def test_income_goal_fallback_plan_has_income_specific_acceptance_criteria():
+    plan = build_fallback_task_plan("Let's make money")
+
+    assert _task_plan_has_required_sections(plan)
+    assert "income objective" in plan.lower()
+    assert "actionable income opportunities" in plan.lower()
+    assert "film, book, or other title" in plan.lower()
+    assert "time-to-payment" in plan.lower()
+    assert "amounts earned, approved, and actually received" in plan.lower()
+    assert "Do not spend, purchase, invest, trade" in plan
+
+
+
+def test_kernel_adds_income_acceptance_criteria_to_a_valid_but_generic_model_plan():
+    from app.agent_planning import (
+        INCOME_TASK_REQUIRED_ACCEPTANCE_CRITERIA,
+        enforce_income_task_acceptance_criteria,
+        extract_acceptance_criteria,
+    )
+
+    generic = build_fallback_task_plan("Write a short project proposal.")
+    generic = generic.replace(
+        "Acceptance criteria:\n"
+        "- Produce every explicit deliverable in the requested format and satisfy every stated constraint.\n"
+        "- Report unsupported items and evidence gaps rather than fabricating results or claiming incomplete work is complete.",
+        "Acceptance criteria:\n"
+        "- Produce a short project proposal.\n"
+        "- List the assumptions used in the proposal.",
+    )
+    assert "- Produce a short project proposal." in generic
+    assert "- List the assumptions used in the proposal." in generic
+    assert _task_plan_has_required_sections(generic)
+    enriched = enforce_income_task_acceptance_criteria("Let's make money", generic)
+
+    assert _task_plan_has_required_sections(enriched)
+    assert "Write a short project proposal" in enriched
+    extracted = extract_acceptance_criteria(enriched)
+    assert "Produce a short project proposal." in extracted
+    assert "List the assumptions used in the proposal." in extracted
+    assert all(item in extracted for item in INCOME_TASK_REQUIRED_ACCEPTANCE_CRITERIA)
+
+
+def test_kernel_does_not_add_income_acceptance_criteria_to_unrelated_work():
+    from app.agent_planning import enforce_income_task_acceptance_criteria
+
+    generic = build_fallback_task_plan(
+        "Build a website and multiplayer game, connect an email plugin integration, "
+        "create launch videos, and evaluate the investment."
+    )
+    assert enforce_income_task_acceptance_criteria(
+        "Build a website and multiplayer game, connect an email plugin integration, "
+        "create launch videos, and evaluate the investment.",
+        generic,
+    ) == generic

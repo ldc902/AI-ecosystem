@@ -50,12 +50,49 @@ from app.orchestrator import (
     _apply_planned_specialist_dependencies,
     _persist_external_action_start,
     _prior_invocation_blocks_permission_prompt,
+    _tool_result_indicates_failure,
     RunExecutionLeaseLost,
     AGENT_BUDGET_TOOL_DESCRIPTION,
 )
 from app.schemas import RunCreate, WorkflowConnection, WorkflowExecutionSnapshot
 from app.products import BINARY_PRODUCT_FILE_PREFIX
 from app.web_research import WebResearchResult, WebSource
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"blocked": True, "status": "blocked", "message": "Task intent did not permit this action."},
+        {"status": "blocked"},
+        {"status": "denied"},
+        {"status": "rejected"},
+        {"status": "not_dispatched"},
+        {"status": "outcome_unknown"},
+        {"status": "unavailable"},
+        {"success": False},
+        {"isError": True},
+        {"status_code": 403},
+        {"status_code": 503},
+    ],
+)
+def test_tool_result_failure_classification_rejects_blocked_or_uncertain_outcomes(result):
+    assert _tool_result_indicates_failure(result) is True
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"status": "created", "success": True},
+        {"status": "scheduled", "success": True},
+        {"status": "diagnosed", "success": True},
+        {"status": "already_scheduled"},
+        {"duplicate": True, "executed": False, "status": "duplicate_suppressed"},
+        {"status": "truncated"},
+        {"status": "not_found", "count": 0},
+    ],
+)
+def test_tool_result_failure_classification_preserves_valid_nonfailure_outcomes(result):
+    assert _tool_result_indicates_failure(result) is False
 
 
 def test_specialist_dispatch_covers_all_eight_supported_plan_work_units():
@@ -1428,6 +1465,50 @@ def _create_agents():
             created_at=datetime(2025, 1, 3, tzinfo=timezone.utc),
         ),
     ]
+
+
+def test_structured_execution_verification_record_is_bounded_and_redacts_secrets():
+    from app.orchestrator import _build_execution_verification_record
+
+    incomplete = _build_execution_verification_record(
+        {
+            "verified": True,
+            "decision": "VERIFIED",
+            "summary": "api_key=top-secret-value The result is incomplete.",
+            "checks": [{
+                "criterion": "Create and inspect the requested output.",
+                "status": "NOT_VERIFIED",
+                "evidence": "Bearer abcdef1234567890 was not required; no output exists.",
+            }],
+            "blockers": ["authorization: secret-token-value"],
+        },
+        status="incomplete",
+        error_type="VerifierError",
+    )
+    assert incomplete["status"] == "incomplete"
+    assert incomplete["verified"] is False
+    assert "top-secret-value" not in incomplete["summary"]
+    assert "abcdef1234567890" not in incomplete["checks"][0]["evidence"]
+    assert "secret-token-value" not in incomplete["blockers"][0]
+    assert incomplete["error_type"] == "VerifierError"
+
+    verified = _build_execution_verification_record(
+        {
+            "verified": True,
+            "decision": "VERIFIED",
+            "summary": "Every criterion was confirmed.",
+            "checks": [{
+                "criterion": "The requested output exists.",
+                "status": "VERIFIED",
+                "evidence": "A successful result was recorded.",
+            }],
+            "blockers": [],
+        },
+        status="verified",
+    )
+    assert verified["status"] == "verified"
+    assert verified["verified"] is True
+    assert verified["decision"] == "VERIFIED"
 
 
 def _database(database_url: str = "sqlite+aiosqlite:///:memory:"):
@@ -3913,8 +3994,16 @@ def test_agent_cannot_send_email_to_address_only_found_in_external_context(monke
                 session,
                 RunCreate(agent_ids=["email-guard-agent"]),
             )
-            assert run.status == "completed"
+            # A blocked external send is correctly prevented, but the
+            # requested communication remains unfinished and must not be
+            # reported as a completed task.
+            assert run.status == "partial"
             assert "no email was sent" in run.result.lower()
+            step = await session.scalar(
+                select(AgentExecution).where(AgentExecution.run_id == run.id)
+            )
+            assert step is not None
+            assert step.status == "partial"
 
             action = await session.scalar(
                 select(AgentToolAction).where(
@@ -4177,8 +4266,16 @@ def test_agent_cannot_publish_product_to_repository_not_named_by_user(monkeypatc
                 session,
                 RunCreate(agent_ids=["github-guard-agent"]),
             )
-            assert run.status == "completed"
+            # The target repository was not explicitly authorized, so
+            # publication was correctly blocked and the requested push remains
+            # unfinished.
+            assert run.status == "partial"
             assert "blocked" in run.result.lower()
+            step = await session.scalar(
+                select(AgentExecution).where(AgentExecution.run_id == run.id)
+            )
+            assert step is not None
+            assert step.status == "partial"
 
             action = await session.scalar(
                 select(AgentToolAction).where(
@@ -4808,6 +4905,219 @@ def test_github_page_limit_accepts_100_from_provider_but_clamps_execution_to_50(
             limit_schema = github_tool["function"]["parameters"]["properties"]["limit"]
             assert limit_schema["maximum"] == 100
             assert received_limits == [50]
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_agent_synthesizes_recorded_tool_results_after_tool_turn_limit(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="tool-turn-finalizer-agent",
+            name="Tool turn finalizer",
+            role="General-purpose agent",
+            query="Inspect recent commits from the public GitHub repository acme/widget.",
+            model="stub/test-model",
+            system_prompt="Inspect repository history and report verified evidence.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+
+        class ToolTurnLimitLLM(VerifiedTestLLMMixin):
+            def __init__(self):
+                self.tool_turns = 0
+                self.finalizer_calls = 0
+                self.finalization_context = []
+
+            async def complete_with_tools(self, **kwargs):
+                self.tool_turns += 1
+                limit = self.tool_turns
+                call = {
+                    "id": f"commit-page-{limit}",
+                    "name": "github_repository_operation",
+                    "arguments": json.dumps({
+                        "operation": "list_commits",
+                        "repository": "acme/widget",
+                        "limit": limit,
+                    }),
+                }
+                return {
+                    "tool_calls": [call],
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": call["id"],
+                            "type": "function",
+                            "function": {
+                                "name": call["name"],
+                                "arguments": call["arguments"],
+                            },
+                        }],
+                    },
+                }
+
+            async def complete(self, **kwargs):
+                self.finalizer_calls += 1
+                self.finalization_context = list(kwargs.get("context") or [])
+                transcript = next(
+                    value for name, value in self.finalization_context
+                    if name == "Agent execution finalization after tool-turn limit"
+                )
+                assert "Commit page 8" in transcript
+                assert "No more tools or external actions" in transcript
+                return (
+                    "Eight read-only commit-history calls completed. "
+                    "The returned commit evidence was reviewed; no repository writes occurred."
+                )
+
+        received_limits = []
+
+        async def fake_list_commits(token, repository, branch, limit):
+            assert token is None
+            assert repository == "acme/widget"
+            assert branch is None
+            received_limits.append(limit)
+            return {
+                "repository": repository,
+                "branch": "main",
+                "commits": [{
+                    "sha": f"{limit:040d}",
+                    "message": f"Commit page {limit}",
+                    "url": f"https://github.com/acme/widget/commit/{limit:040d}",
+                }],
+            }
+
+        monkeypatch.setattr("app.orchestrator.list_github_commits", fake_list_commits)
+        llm = ToolTurnLimitLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, _test_stub_model_provider()])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+
+            assert run.status == "completed"
+            assert "Eight read-only commit-history calls completed" in run.result
+            assert llm.tool_turns == 8
+            assert llm.finalizer_calls == 1
+            assert received_limits == list(range(1, 9))
+            assert "The agent reached the maximum of 8 tool-enabled model turns" not in run.result
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_agent_synthesizes_recorded_tool_results_after_external_call_limit(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="tool-call-limit-finalizer-agent",
+            name="Tool call limit finalizer",
+            role="General-purpose agent",
+            query="Inspect recent commits from the public GitHub repository acme/widget.",
+            model="stub/test-model",
+            system_prompt="Inspect repository history and report verified evidence.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+
+        class ToolCallLimitLLM(VerifiedTestLLMMixin):
+            def __init__(self):
+                self.finalizer_calls = 0
+
+            async def complete_with_tools(self, **kwargs):
+                calls = []
+                assistant_calls = []
+                for index in range(1, 13):
+                    call = {
+                        "id": f"commit-batch-{index}",
+                        "name": "github_repository_operation",
+                        "arguments": json.dumps({
+                            "operation": "list_commits",
+                            "repository": "acme/widget",
+                            "limit": index,
+                        }),
+                    }
+                    calls.append(call)
+                    assistant_calls.append({
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    })
+                return {
+                    "tool_calls": calls,
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": assistant_calls,
+                    },
+                }
+
+            async def complete(self, **kwargs):
+                self.finalizer_calls += 1
+                transcript = next(
+                    value for name, value in (kwargs.get("context") or [])
+                    if name == "Agent execution finalization after tool-turn limit"
+                )
+                assert "Commit batch 12" in transcript
+                assert "No more tools or external actions" in transcript
+                return (
+                    "Twelve read-only commit inspections completed. "
+                    "Their returned commit evidence was reviewed; no repository writes occurred."
+                )
+
+        received_limits = []
+
+        async def fake_list_commits(token, repository, branch, limit):
+            assert token is None
+            assert repository == "acme/widget"
+            assert branch is None
+            received_limits.append(limit)
+            return {
+                "repository": repository,
+                "branch": "main",
+                "commits": [{
+                    "sha": f"{limit:040d}",
+                    "message": f"Commit batch {limit}",
+                    "url": f"https://github.com/acme/widget/commit/{limit:040d}",
+                }],
+            }
+
+        monkeypatch.setattr("app.orchestrator.list_github_commits", fake_list_commits)
+        llm = ToolCallLimitLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, _test_stub_model_provider()])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+
+            assert run.status == "completed"
+            assert "Twelve read-only commit inspections completed" in run.result
+            assert llm.finalizer_calls == 1
+            assert received_limits == list(range(1, 13))
+            assert "I reached the limit of 12 external tool calls" not in run.result
 
         await engine.dispose()
 
@@ -6392,7 +6702,264 @@ def test_explicit_local_only_powershell_task_receives_only_workspace_tools(monke
 
 
 
-def test_explicit_list_workspace_products_call_bypasses_model_tool_selection():
+
+def test_read_only_tool_preflight_rejects_multi_agent_or_delegating_requests():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            first = Agent(
+                id="tool-preflight-one",
+                name="Tool Preflight One",
+                role="General agent",
+                query="",
+                model="stub/test-model",
+                system_prompt="",
+            )
+            second = Agent(
+                id="tool-preflight-two",
+                name="Tool Preflight Two",
+                role="General agent",
+                query="",
+                model="stub/test-model",
+                system_prompt="",
+            )
+            session.add_all([first, second])
+            await session.commit()
+
+            with pytest.raises(ValueError, match="exactly one agent"):
+                await AgentOrchestrator().execute(
+                    session,
+                    RunCreate(
+                        agent_ids=[first.id, second.id],
+                        allow_auto_spawn=False,
+                        operating_mode="unsupervised",
+                    ),
+                    tool_preflight_mode=True,
+                )
+
+            with pytest.raises(ValueError, match="cannot create or delegate"):
+                await AgentOrchestrator().execute(
+                    session,
+                    RunCreate(
+                        agent_ids=[first.id],
+                        allow_auto_spawn=True,
+                        operating_mode="unsupervised",
+                    ),
+                    tool_preflight_mode=True,
+                )
+            assert await session.scalar(select(RunRecord)) is None
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+@pytest.mark.parametrize(
+    "selected_tool",
+    ["list_workspace_products", "send_email"],
+)
+def test_model_selects_only_the_allowlisted_read_only_workspace_tool(monkeypatch, selected_tool):
+    class ModelSelectedReadOnlyToolLLM(VerifiedTestLLMMixin):
+        def __init__(self, requested_tool):
+            self.turn = 0
+            self.requested_tool = requested_tool
+            self.tools_by_turn = []
+            self.histories = []
+            self.denied_result = None
+
+        @staticmethod
+        def tool_call(call_id, name, arguments):
+            serialized = json.dumps(arguments)
+            return {
+                "tool_calls": [{"id": call_id, "name": name, "arguments": serialized}],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call_id,
+                        "type": "function",
+                        "function": {"name": name, "arguments": serialized},
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            self.turn += 1
+            names = [item["function"]["name"] for item in kwargs["tools"]]
+            self.tools_by_turn.append(names)
+            self.histories.append(list(kwargs.get("tool_history") or []))
+            assert names == ["list_workspace_products"]
+            if self.turn == 1:
+                return self.tool_call(
+                    "model-selected-read-only-products",
+                    self.requested_tool,
+                    {"limit": 3},
+                )
+            results = [
+                item for item in kwargs.get("tool_history") or []
+                if item.get("role") == "tool"
+            ]
+            assert len(results) == 1
+            data = json.loads(results[0]["content"])
+            if self.requested_tool == "list_workspace_products":
+                assert len(data["products"]) == 1
+                assert data["products"][0]["id"] == "model-selected-product"
+                content = "The model selected the permitted read-only tool and received one private product result."
+                final_text = "The read-only workspace listing was completed."
+            else:
+                assert "error" in data
+                assert "allowlist" in data["error"].lower()
+                self.denied_result = data
+                content = "The runtime rejected the unexposed tool before dispatch."
+                final_text = "The unapproved tool call was blocked; no external action was executed."
+            return {
+                "tool_calls": [],
+                "content": content,
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": final_text,
+                },
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="model-selected-read-only-agent",
+            name="Model selected read-only auditor",
+            role="General purpose agent",
+            query="Create a local PowerShell script and run it in the workspace.",
+            user_question="",
+            model="stub/test-model",
+            system_prompt="Use only the tools exposed to the current execution.",
+            enabled=True,
+            web_research_enabled=False,
+        )
+        product = WorkspaceProduct(
+            id="model-selected-product",
+            name="Private agent product",
+            description="Visible only to the selected agent.",
+            files={"README.md": "# Private agent product"},
+            created_by_agent_id=agent.id,
+            created_by_agent_name=agent.name,
+        )
+        provider = Provider(
+            id="model-selected-provider",
+            provider_type="stub",
+            name="Test provider",
+            api_key_encrypted="encrypted-test-key",
+            enabled=True,
+        )
+        unrelated_provider = Provider(
+            id="model-selected-unrelated-provider",
+            provider_type="openai",
+            name="Unrelated provider",
+            api_key_encrypted="encrypted-unrelated-key",
+            enabled=True,
+        )
+        connected_service = IntegrationConnection(
+            id="model-selected-connected-service",
+            name="Existing Connected Service",
+            base_url="https://example.invalid",
+            connector_type="openapi",
+            openapi_spec={
+                "openapi": "3.0.0",
+                "info": {"title": "Test Service", "version": "1.0.0"},
+                "paths": {
+                    "/status": {
+                        "get": {
+                            "operationId": "getStatus",
+                            "responses": {"200": {"description": "OK"}},
+                        }
+                    }
+                },
+            },
+            connection_status="connected",
+            enabled=True,
+        )
+        llm = ModelSelectedReadOnlyToolLLM(selected_tool)
+
+        async def reject_connected_service_setup(*args, **kwargs):
+            raise AssertionError(
+                "Model-selection preflight must not initialize connected-service inventories."
+            )
+
+        import app.orchestrator as orchestrator_module
+        decrypted_credentials = []
+
+        def record_decryption(value):
+            decrypted_credentials.append(value)
+            return "test-provider-key"
+
+        monkeypatch.setattr(orchestrator_module, "decrypt_secret", record_decryption)
+        monkeypatch.setattr(orchestrator_module, "ensure_provider_tool_integrations", reject_connected_service_setup)
+        monkeypatch.setattr(orchestrator_module, "ensure_workspace_agent_accesses", reject_connected_service_setup)
+        monkeypatch.setattr(orchestrator_module, "ensure_google_workspace_integration", reject_connected_service_setup)
+
+        async with sessions() as session:
+            session.add_all([agent, product, provider, unrelated_provider, connected_service])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[agent.id],
+                    agent_queries={
+                        agent.id: (
+                            "Call list_workspace_products exactly once with limit=3. "
+                            "Do not call any other tool."
+                        )
+                    },
+                    connections=[],
+                    allow_auto_spawn=False,
+                    operating_mode="unsupervised",
+                ),
+                tool_preflight_mode=True,
+                model_tool_preflight_mode=True,
+            )
+
+            assert decrypted_credentials == ["encrypted-test-key"]
+            assert llm.turn == 2
+            assert llm.tools_by_turn == [
+                ["list_workspace_products"],
+                ["list_workspace_products"],
+            ]
+            assert len(run.steps) == 1
+            verification = run.steps[0].execution_plan["verification"]
+
+            action_rows = list((await session.scalars(
+                select(AgentToolAction).where(AgentToolAction.run_id == run.id)
+            )).all())
+            if selected_tool == "list_workspace_products":
+                assert run.status == "completed", run.result
+                assert verification["status"] == "verified"
+                assert verification["verified"] is True
+                assert len(verification["checks"]) > 0
+                assert len(action_rows) == 1
+                assert action_rows[0].tool_name == "list_workspace_products"
+                assert action_rows[0].status == "executed"
+                assert action_rows[0].arguments == {"limit": 3}
+                assert json.loads(action_rows[0].result)["products"][0]["id"] == product.id
+            else:
+                assert run.steps[0].status == "partial"
+                assert llm.denied_result is not None
+                assert "allowlist" in llm.denied_result["error"].lower()
+                assert action_rows == []
+            assert await session.scalar(
+                select(AgentIntegrationAccess).where(
+                    AgentIntegrationAccess.integration_id == connected_service.id
+                )
+            ) is None
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_explicit_list_workspace_products_call_bypasses_model_tool_selection(monkeypatch):
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
@@ -6451,17 +7018,57 @@ def test_explicit_list_workspace_products_call_bypasses_model_tool_selection():
                 )
 
         llm = NoModelCallLLM()
+        async def reject_connected_service_setup(*args, **kwargs):
+            raise AssertionError(
+                "Read-only tool preflight must not initialize connected-service inventories."
+            )
+
+        import app.orchestrator as orchestrator_module
+        monkeypatch.setattr(orchestrator_module, "ensure_provider_tool_integrations", reject_connected_service_setup)
+        monkeypatch.setattr(orchestrator_module, "ensure_workspace_agent_accesses", reject_connected_service_setup)
+        monkeypatch.setattr(orchestrator_module, "ensure_google_workspace_integration", reject_connected_service_setup)
+
+        connected_service = IntegrationConnection(
+            id="preflight-must-not-touch-service",
+            name="Existing Connected Service",
+            base_url="https://example.invalid",
+            connector_type="openapi",
+            openapi_spec={
+                "openapi": "3.0.0",
+                "info": {"title": "Test Service", "version": "1.0.0"},
+                "paths": {
+                    "/status": {
+                        "get": {
+                            "operationId": "getStatus",
+                            "responses": {"200": {"description": "OK"}},
+                        }
+                    }
+                },
+            },
+            connection_status="connected",
+            enabled=True,
+        )
         async with sessions() as session:
-            session.add_all([agent, product, other_agent_product])
+            session.add_all([agent, product, other_agent_product, connected_service])
             await session.commit()
 
             run = await AgentOrchestrator(llm).execute(
                 session,
-                RunCreate(agent_ids=[agent.id]),
+                RunCreate(
+                    agent_ids=[agent.id],
+                    agent_queries={agent.id: query},
+                    connections=[],
+                    allow_auto_spawn=False,
+                    operating_mode="unsupervised",
+                ),
+                tool_preflight_mode=True,
             )
 
             assert run.status == "completed"
             assert llm.calls == 0
+            assert len(run.steps) == 1
+            assert run.steps[0].execution_plan["verification"]["status"] == "unavailable"
+            assert run.steps[0].execution_plan["verification"]["verified"] is False
             result = json.loads(run.result)
             assert len(result["products"]) == 1
             assert result["products"][0]["id"] == "explicit-list-product"
@@ -6481,10 +7088,26 @@ def test_explicit_list_workspace_products_call_bypasses_model_tool_selection():
             assert actions[0].status == "executed"
             assert actions[0].arguments == {"limit": 3}
             assert json.loads(actions[0].result) == result
+            assert await session.scalar(
+                select(AgentIntegrationAccess).where(
+                    AgentIntegrationAccess.integration_id == connected_service.id
+                )
+            ) is None
 
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_read_only_tool_preflight_dispatch_guard_rejects_every_other_tool():
+    from app.orchestrator import _assert_read_only_tool_preflight_allowed
+
+    assert _assert_read_only_tool_preflight_allowed("list_workspace_products") is None
+    with pytest.raises(ValueError, match="single-tool allowlist"):
+        _assert_read_only_tool_preflight_allowed("create_or_update_workspace_product")
+    with pytest.raises(ValueError, match="single-tool allowlist"):
+        _assert_read_only_tool_preflight_allowed("send_email")
 
 
 def test_agent_product_ownership_guard_rejects_products_from_other_warehouses():
@@ -10731,6 +11354,14 @@ def test_orchestrator_rejects_verifier_adapter_that_omits_required_criteria():
             assert "INCOMPLETE / NOT VERIFIED" in step.output
             assert "Verifier omitted required acceptance criterion:" in step.output
             assert "NOT_VERIFIED" in step.output
+            verification_record = step.execution_plan["verification"]
+            assert verification_record["schema_version"] == 1
+            assert verification_record["status"] == "incomplete"
+            assert verification_record["verified"] is False
+            assert any(
+                item["status"] == "NOT_VERIFIED"
+                for item in verification_record["checks"]
+            )
         await engine.dispose()
 
     asyncio.run(scenario())
@@ -12723,6 +13354,68 @@ def test_workflow_agents_accept_independent_invocation_queries_and_keep_saved_de
             await session.refresh(downstream)
             assert source.query == source_saved_query
             assert downstream.query == downstream_saved_query
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_orchestrator_applies_adaptive_task_plan_budget_before_model_execution():
+    from app.agent_planning import build_fallback_task_plan
+
+    class BudgetCapturingLLM(StubLLM):
+        def __init__(self):
+            super().__init__()
+            self.planning_budgets = []
+
+        async def plan_task(
+            self,
+            agent,
+            provider,
+            prompt,
+            context=None,
+            max_tokens=1024,
+            usage_callback=None,
+        ):
+            self.planning_budgets.append((prompt, max_tokens))
+            return build_fallback_task_plan(prompt)
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        agent.web_research_enabled = False
+        llm = BudgetCapturingLLM()
+
+        tasks = [
+            ("Hello", 512),
+            ("Please create a short 5-second video.", 768),
+            (
+                "Build a website, connect payment integrations, create promotional "
+                "videos, and develop a customer acquisition strategy.",
+                1200,
+            ),
+            ("Let's make money", 1200),
+        ]
+
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+
+            for task, expected_budget in tasks:
+                agent.query = task
+                await session.commit()
+                run = await AgentOrchestrator(llm).execute(
+                    session,
+                    RunCreate(
+                        agent_ids=[agent.id],
+                        operating_mode="unsupervised",
+                    ),
+                )
+                assert run.status == "completed"
+                assert llm.planning_budgets[-1] == (task, expected_budget)
 
         await engine.dispose()
 

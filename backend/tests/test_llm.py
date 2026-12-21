@@ -611,6 +611,142 @@ def test_qwen3_does_not_receive_irrelevant_tools_for_plain_questions(monkeypatch
     assert captured["think"] is False
 
 
+def test_qwen3_text_completion_disables_thinking_mode(monkeypatch):
+    captured = {}
+
+    async def fake_acompletion(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content="OK"),
+                )
+            ]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="agent-qwen3-text-completion",
+        name="Qwen3 text completion",
+        role="General-purpose agent",
+        model="ollama/qwen3:1.7b",
+        system_prompt="Answer clearly.",
+    )
+    provider = ProviderRuntime(
+        provider_type="ollama",
+        api_base="http://localhost:11434",
+        api_key=None,
+        enabled=True,
+    )
+
+    agent.common_agent_configuration = "Use concise and evidence-backed responses."
+    result = asyncio.run(
+        LLMService().complete(
+            agent=agent,
+            provider=provider,
+            prompt="Reply with exactly OK",
+            context=[],
+            max_tokens=32,
+            system_prompt_override="Use the exact smoke-test instruction.",
+        )
+    )
+
+    system_message = captured["messages"][0]["content"]
+    assert result == "OK"
+    assert captured["model"] == "ollama/qwen3:1.7b"
+    assert captured["max_tokens"] == 32
+    assert captured["think"] is False
+    assert "Use the exact smoke-test instruction." in system_message
+    assert "Answer clearly." not in system_message
+    assert "Use concise and evidence-backed responses." in system_message
+    assert "Every agent is general-purpose; specialty guides focus, never limits." in system_message
+    assert len(system_message) <= 4_800
+    assert len(system_message) < len(_system_content(agent, "Use the exact smoke-test instruction."))
+
+
+
+def test_qwen3_text_completion_preserves_phase_specific_mode_instructions(monkeypatch):
+    captured = {}
+
+    async def fake_acompletion(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="PLANNED"))]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="agent-qwen3-planning",
+        name="Qwen3 planner",
+        model="ollama/qwen3:1.7b",
+        system_prompt="The agent's own durable instruction.",
+    )
+    provider = ProviderRuntime(
+        provider_type="ollama",
+        api_base="http://localhost:11434",
+        api_key=None,
+        enabled=True,
+    )
+    mode = "MANDATORY PLANNING MODE: produce a task-specific plan only; do not execute tools."
+
+    result = asyncio.run(
+        LLMService()._request_text(
+            agent=agent,
+            provider=provider,
+            user_content="Plan a short report.",
+            max_tokens=128,
+            system_prompt_override=agent.system_prompt,
+            system_mode_instructions=mode,
+        )
+    )
+
+    system_message = captured["messages"][0]["content"]
+    assert result == "PLANNED"
+    assert "The agent's own durable instruction." in system_message
+    assert mode in system_message
+    assert "Every agent is general-purpose; specialty guides focus, never limits." in system_message
+    assert len(system_message) <= 4_800
+
+
+def test_non_qwen_text_completion_retains_full_autonomy_and_collaboration_policies(monkeypatch):
+    captured = {}
+
+    async def fake_acompletion(**kwargs):
+        captured.update(kwargs)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="FULL POLICY"))]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="agent-hosted-full-policy",
+        name="Hosted model agent",
+        model="stub/test-model",
+        system_prompt="Use the complete instruction set.",
+    )
+    provider = ProviderRuntime(
+        provider_type="stub",
+        api_base=None,
+        api_key="test-key",
+        enabled=True,
+    )
+
+    result = asyncio.run(
+        LLMService().complete(
+            agent=agent,
+            provider=provider,
+            prompt="Explain the task.",
+            context=[],
+            max_tokens=128,
+        )
+    )
+
+    system_message = captured["messages"][0]["content"]
+    assert result == "FULL POLICY"
+    assert AUTONOMOUS_AGENT_POLICY in system_message
+    assert "Git workflow for every agent:" in system_message
+
+
 def test_retrieved_web_evidence_is_delimited_and_citable():
     source = WebSource(
         source_id="researcher-S1",
@@ -1762,6 +1898,9 @@ def test_post_execution_verification_fails_closed_on_missing_checks_or_failed_ev
             "blockers": [],
         }),
         "The verifier did not return JSON.",
+        "The verifier still did not return JSON.",
+        "The verifier response was still not valid JSON.",
+        "The verifier still could not produce JSON.",
     ]
 
     async def fake_acompletion(**kwargs):
@@ -1915,3 +2054,170 @@ Verification and completion criteria: Confirm every required result.
     assert result["verified"] is False
     assert result["decision"] == "INCOMPLETE"
     assert "500 characters" in result["blockers"][0]
+
+
+
+def test_post_execution_verifier_repairs_invalid_json_once(monkeypatch):
+    responses = [
+        "The verifier response was not valid structured output.",
+        json.dumps({
+            "decision": "VERIFIED",
+            "summary": "The requested result is supported by the recorded evidence.",
+            "checks": [{
+                "criterion": "Report the verified calculation and its assumptions.",
+                "status": "VERIFIED",
+                "evidence": "The supplied candidate contains the calculation and the tool transcript contains its input values.",
+            }],
+            "blockers": [],
+        }),
+    ]
+    captured = []
+
+    async def fake_acompletion(**kwargs):
+        captured.append(kwargs)
+        content = responses.pop(0)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=content), finish_reason="stop")],
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="agent-verification-format-repair",
+        name="Verification agent",
+        model="stub/verification-model",
+        system_prompt="Verify the assigned deliverable carefully.",
+    )
+    provider = ProviderRuntime(
+        provider_type="stub",
+        api_base=None,
+        api_key="test-key",
+        enabled=True,
+    )
+    usage = []
+    plan = (
+        "Goal: Calculate and report the result.\n"
+        "Acceptance criteria: Report the verified calculation and its assumptions.\n"
+        "Known constraints and context: Use supplied inputs.\n"
+        "Unknowns and prerequisites: None material.\n"
+        "Ordered strategy: 1. Calculate the result. 2. Check the inputs.\n"
+        "Risks, permissions and approval gates: Do not invent evidence.\n"
+        "Verification and completion criteria: Confirm the calculation."
+    )
+    result = asyncio.run(
+        LLMService().verify_task_result(
+            agent=agent,
+            provider=provider,
+            prompt="Calculate and report the result.",
+            task_plan=plan,
+            candidate_output="The calculation is complete and the assumptions are listed.",
+            tool_history=[{
+                "role": "tool",
+                "tool_call_id": "calc-1",
+                "content": "Inputs and result were recorded.",
+            }],
+            usage_callback=usage.append,
+        )
+    )
+
+    assert result["verified"] is True
+    assert result["decision"] == "VERIFIED"
+    assert len(captured) == 2
+    assert [event["operation"] for event in usage] == [
+        "task_verification",
+        "task_verification_format_repair",
+    ]
+    assert "FORMAT/COMPLETENESS REPAIR REQUIRED" in captured[1]["messages"][1]["content"]
+    assert "tools" not in captured[1]
+
+
+def test_post_execution_verification_repairs_valid_json_that_omits_required_criteria(monkeypatch):
+    first_response = {
+        "decision": "VERIFIED",
+        "summary": "The first criterion was checked.",
+        "checks": [{
+            "criterion": "Identify two current income opportunities.",
+            "status": "VERIFIED",
+            "evidence": "The candidate compares two named opportunities with source links.",
+        }],
+        "blockers": [],
+    }
+    repaired_response = {
+        "decision": "VERIFIED",
+        "summary": "Both required income criteria have supporting evidence.",
+        "checks": [
+            {
+                "criterion": "Identify two current income opportunities.",
+                "status": "VERIFIED",
+                "evidence": "The candidate compares two named opportunities with source links.",
+            },
+            {
+                "criterion": "Compare eligibility, payout terms, costs, and risks.",
+                "status": "VERIFIED",
+                "evidence": "Each opportunity includes eligibility, fees, payout method, and risks.",
+            },
+        ],
+        "blockers": [],
+    }
+    responses = [json.dumps(first_response), json.dumps(repaired_response)]
+    calls = []
+
+    async def fake_acompletion(**kwargs):
+        calls.append(copy.deepcopy(kwargs))
+        content = responses.pop(0)
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content=content),
+                    finish_reason="stop",
+                )
+            ]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="agent-verification-missing-criterion-repair",
+        name="Income verifier",
+        model="stub/verification-model",
+        system_prompt="Verify the assigned deliverable carefully.",
+    )
+    provider = ProviderRuntime(
+        provider_type="stub",
+        api_base=None,
+        api_key="test-key",
+        enabled=True,
+    )
+    task_plan = """Goal: Compare current income opportunities.
+Acceptance criteria:
+- Identify two current income opportunities.
+- Compare eligibility, payout terms, costs, and risks.
+Known constraints and context: Use current source evidence.
+Unknowns and prerequisites: Applicant eligibility may require confirmation.
+Ordered strategy:
+1. Inspect current opportunity sources.
+2. Compare the opportunity terms.
+3. Report supported findings and unknowns.
+Risks, permissions and approval gates: Do not invent income or commit funds.
+Verification and completion criteria: Confirm both criteria against the candidate and sources.
+"""
+    result = asyncio.run(
+        LLMService().verify_task_result(
+            agent=agent,
+            provider=provider,
+            prompt="Find and compare income opportunities.",
+            task_plan=task_plan,
+            candidate_output=(
+                "Opportunity A and Opportunity B are listed with source links. "
+                "Both include applicant eligibility, payout terms, fees, and key risks."
+            ),
+        )
+    )
+
+    assert result["verified"] is True
+    assert result["decision"] == "VERIFIED"
+    assert len(result["checks"]) == 2
+    assert len(calls) == 2
+    repair_content = calls[1]["messages"][1]["content"]
+    assert "FORMAT/COMPLETENESS REPAIR REQUIRED" in repair_content
+    assert "Compare eligibility, payout terms, costs, and risks." in repair_content
+    assert "previous incomplete verifier output" in repair_content.lower()

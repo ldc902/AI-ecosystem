@@ -1,0 +1,545 @@
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from cryptography.fernet import Fernet
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app import main
+
+from app.kernel_readiness import build_kernel_readiness_report
+from app.models import Agent, Base, Provider, WorkflowDiagram, WorkspaceRepository
+
+
+def _report(**overrides):
+    values = {
+        "database_ok": True,
+        "current_revisions": ["0064_income_ledger_destination_status"],
+        "head_revisions": ["0064_income_ledger_destination_status"],
+        "enabled_agents": 3,
+        "configured_model_providers": 1,
+        "agents_with_configured_model_provider": 3,
+        "unreadable_provider_credentials": 0,
+        "connected_tools": 2,
+        "private_repositories": 3,
+        "agents_with_private_repositories": 3,
+        "shared_repositories": 1,
+        "workflow_mode": "supervised",
+        "auto_spawn_enabled": True,
+    }
+    values.update(overrides)
+    return build_kernel_readiness_report(**values)
+
+
+def test_kernel_readiness_requires_the_current_migration_head():
+    # The API skips subsystem queries while the schema is stale and therefore
+    # reports those checks as not_checked rather than presenting stale counts.
+    report = _report(
+        current_revisions=["0063_previous_revision"],
+        enabled_agents=None,
+        configured_model_providers=None,
+        agents_with_configured_model_provider=None,
+        unreadable_provider_credentials=None,
+        connected_tools=None,
+        private_repositories=None,
+        agents_with_private_repositories=None,
+        shared_repositories=None,
+        workflow_mode=None,
+        auto_spawn_enabled=None,
+    )
+
+    assert report["status"] == "not_ready"
+    assert report["execution_ready"] is False
+    assert report["checks"]["schema"]["status"] == "out_of_date"
+    assert report["checks"]["agent_kernel"]["status"] == "not_checked"
+    assert report["checks"]["model_providers"]["status"] == "not_checked"
+    assert report["checks"]["tools_repository"]["status"] == "not_checked"
+    assert any("migrations" in warning for warning in report["warnings"])
+
+
+def test_kernel_can_be_operationally_healthy_before_agents_are_configured():
+    report = _report(enabled_agents=0, configured_model_providers=0, connected_tools=0)
+
+    assert report["status"] == "ready"
+    assert report["execution_ready"] is False
+    assert report["checks"]["agent_kernel"]["status"] == "needs_configuration"
+    assert report["checks"]["model_providers"]["status"] == "needs_configuration"
+    assert report["checks"]["model_providers"]["credential_integrity_status"] == "valid"
+    assert report["checks"]["tools_repository"]["required_for_basic_execution"] is False
+
+
+def test_execution_readiness_requires_a_provider_matching_an_enabled_agent_model():
+    report = _report(
+        enabled_agents=3,
+        configured_model_providers=1,
+        agents_with_configured_model_provider=0,
+    )
+
+    assert report["status"] == "ready"
+    assert report["execution_ready"] is False
+    assert report["checks"]["model_providers"] == {
+        "status": "configured",
+        "configured_model_providers": 1,
+        "agents_with_configured_model_provider": 0,
+        "agents_without_configured_model_provider": 3,
+        "agent_model_compatibility_status": "none_compatible",
+        "unreadable_provider_credentials": 0,
+        "credential_integrity_status": "valid",
+    }
+    assert any(
+        "No enabled agent selects a model" in warning
+        for warning in report["warnings"]
+    )
+
+
+def test_partial_agent_model_coverage_is_reported_without_hiding_runnable_agents():
+    report = _report(
+        enabled_agents=3,
+        configured_model_providers=1,
+        agents_with_configured_model_provider=1,
+    )
+
+    assert report["execution_ready"] is True
+    assert report["checks"]["model_providers"]["agent_model_compatibility_status"] == "partial"
+    assert report["checks"]["model_providers"]["agents_without_configured_model_provider"] == 2
+    assert report["checks"]["model_providers"]["credential_integrity_status"] == "valid"
+    assert any(
+        "One or more enabled agents select a model" in warning
+        for warning in report["warnings"]
+    )
+
+
+def test_kernel_readiness_reports_all_core_subsystems_without_leaking_data():
+    report = _report()
+
+    assert report["status"] == "ready"
+    assert report["execution_ready"] is True
+    assert report["checks"]["schema"]["status"] == "current"
+    assert report["checks"]["agent_kernel"]["enabled_agents"] == 3
+    assert report["checks"]["model_providers"] == {
+        "status": "configured",
+        "configured_model_providers": 1,
+        "agents_with_configured_model_provider": 3,
+        "agents_without_configured_model_provider": 0,
+        "agent_model_compatibility_status": "complete",
+        "unreadable_provider_credentials": 0,
+        "credential_integrity_status": "valid",
+    }
+    assert report["checks"]["tools_repository"]["connected_integrations"] == 2
+    assert report["checks"]["data_repositories"] == {
+        "agent_private_repositories": 3,
+        "enabled_agents_with_private_repositories": 3,
+        "missing_enabled_agent_private_repositories": 0,
+        "agent_private_repository_coverage_status": "complete",
+        "shared_repositories": 1,
+    }
+    assert report["checks"]["workflow"] == {
+        "mode": "supervised",
+        "automatic_child_agent_creation_enabled": True,
+    }
+    serialized = str(report).lower()
+    assert "api_key" not in serialized
+    assert "system_prompt" not in serialized
+    assert "readiness-token" not in serialized
+    assert "encrypted-test-value" not in serialized
+
+
+def test_readiness_reports_provider_credentials_that_cannot_be_decrypted():
+    report = _report(unreadable_provider_credentials=2)
+
+    assert report["execution_ready"] is False
+    assert report["checks"]["model_providers"]["unreadable_provider_credentials"] == 2
+    assert report["checks"]["model_providers"]["credential_integrity_status"] == "unreadable"
+    assert any("cannot be decrypted" in warning for warning in report["warnings"])
+    serialized = json.dumps(report).lower()
+    assert "readiness-token" not in serialized
+    assert "api_key" not in serialized
+
+
+def test_execution_readiness_is_withheld_when_provider_credential_integrity_is_not_checked():
+    report = _report(unreadable_provider_credentials=None)
+
+    assert report["status"] == "ready"
+    assert report["execution_ready"] is False
+    assert report["checks"]["model_providers"]["credential_integrity_status"] == "not_checked"
+    assert any(
+        "credential integrity could not be checked" in warning.lower()
+        for warning in report["warnings"]
+    )
+
+
+def test_readiness_normalizes_unknown_workflow_modes_and_reports_missing_private_repos():
+    report = _report(
+        workflow_mode="unexpected-mode",
+        private_repositories=8,
+        agents_with_private_repositories=2,
+    )
+
+    assert report["checks"]["workflow"]["mode"] == "unknown"
+    assert report["checks"]["data_repositories"]["missing_enabled_agent_private_repositories"] == 1
+    assert report["checks"]["data_repositories"]["agent_private_repository_coverage_status"] == "incomplete"
+    assert any("enabled agents lack a private repository" in warning for warning in report["warnings"])
+
+
+def test_empty_migration_heads_never_mark_the_kernel_ready():
+    report = _report(current_revisions=[], head_revisions=[])
+
+    assert report["status"] == "not_ready"
+    assert report["execution_ready"] is False
+    assert report["checks"]["schema"]["status"] == "out_of_date"
+
+
+def test_multiple_migration_heads_are_compared_as_a_normalized_set():
+    report = _report(
+        current_revisions=["head-b", "head-a", "head-a"],
+        head_revisions=["head-a", "head-b"],
+    )
+
+    assert report["status"] == "ready"
+    assert report["checks"]["schema"] == {
+        "status": "current",
+        "current_revisions": ["head-a", "head-b"],
+        "head_revisions": ["head-a", "head-b"],
+    }
+
+
+def test_database_failure_is_not_reported_as_ready():
+    report = _report(database_ok=False)
+
+    assert report["status"] == "not_ready"
+    assert report["execution_ready"] is False
+    assert report["checks"]["database"]["status"] == "unavailable"
+
+
+def test_private_repository_coverage_uses_enabled_agent_owners_not_total_repository_count():
+    report = _report(
+        enabled_agents=4,
+        private_repositories=7,
+        agents_with_private_repositories=3,
+    )
+
+    repositories = report["checks"]["data_repositories"]
+    assert repositories["agent_private_repositories"] == 7
+    assert repositories["enabled_agents_with_private_repositories"] == 3
+    assert repositories["missing_enabled_agent_private_repositories"] == 1
+    assert repositories["agent_private_repository_coverage_status"] == "incomplete"
+    assert report["execution_ready"] is True
+
+
+
+def test_readiness_endpoint_reports_real_private_repository_coverage(monkeypatch):
+    revision = "0064_income_ledger_destination_status"
+    monkeypatch.setattr(main, "current_alembic_heads", lambda: [revision])
+    monkeypatch.setattr(main, "decrypt_secret", lambda _ciphertext: "readiness-token")
+    session = SimpleNamespace(
+        execute=AsyncMock(side_effect=[
+            None,
+            SimpleNamespace(all=lambda: [("agent", 4), ("group", 2), ("ecosystem", 1)]),
+        ]),
+        scalars=AsyncMock(side_effect=[
+            SimpleNamespace(all=lambda: [revision]),
+            SimpleNamespace(all=lambda: [
+                "openai/model-a", "ollama/model-b",
+                "stub/model-c", "unconfigured/model-d",
+            ]),
+            SimpleNamespace(all=lambda: [
+                SimpleNamespace(
+                    provider_type="openai",
+                    api_key_encrypted="opaque-ciphertext",
+                    api_base=None,
+                ),
+                SimpleNamespace(
+                    provider_type="ollama",
+                    api_key_encrypted=None,
+                    api_base="http://ollama:11434",
+                ),
+            ]),
+        ]),
+        scalar=AsyncMock(side_effect=[2, 3]),
+        get=AsyncMock(return_value=SimpleNamespace(
+            operating_mode="supervised",
+            auto_spawn_enabled=True,
+        )),
+    )
+
+    response = asyncio.run(main.kernel_readiness(session))
+    report = json.loads(response.body)
+
+    assert response.status_code == 200
+    assert report["status"] == "ready"
+    assert report["execution_ready"] is True
+    assert report["checks"]["agent_kernel"]["enabled_agents"] == 4
+    assert report["checks"]["model_providers"] == {
+        "status": "configured",
+        "configured_model_providers": 2,
+        "agents_with_configured_model_provider": 2,
+        "agents_without_configured_model_provider": 2,
+        "agent_model_compatibility_status": "partial",
+        "unreadable_provider_credentials": 0,
+        "credential_integrity_status": "valid",
+    }
+    assert report["checks"]["data_repositories"] == {
+        "agent_private_repositories": 4,
+        "enabled_agents_with_private_repositories": 3,
+        "missing_enabled_agent_private_repositories": 1,
+        "agent_private_repository_coverage_status": "incomplete",
+        "shared_repositories": 3,
+    }
+    assert any("enabled agents lack a private repository" in item for item in report["warnings"])
+    serialized = json.dumps(report).lower()
+    assert "api_key" not in serialized
+    assert "system_prompt" not in serialized
+    assert "readiness-token" not in serialized
+    assert "encrypted-test-value" not in serialized
+    assert "fal-readiness-token" not in serialized
+
+
+def test_readiness_endpoint_returns_service_unavailable_for_stale_schema(monkeypatch):
+    monkeypatch.setattr(main, "current_alembic_heads", lambda: ["current-head"])
+    session = SimpleNamespace(
+        execute=AsyncMock(return_value=None),
+        scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: ["old-head"])),
+        scalar=AsyncMock(),
+        get=AsyncMock(),
+    )
+
+    response = asyncio.run(main.kernel_readiness(session))
+    report = json.loads(response.body)
+
+    assert response.status_code == 503
+    assert report["status"] == "not_ready"
+    assert report["execution_ready"] is False
+    assert report["checks"]["schema"]["status"] == "out_of_date"
+    session.scalar.assert_not_awaited()
+    session.get.assert_not_awaited()
+
+
+def test_readiness_endpoint_returns_service_unavailable_when_database_is_down():
+    session = SimpleNamespace(
+        execute=AsyncMock(side_effect=SQLAlchemyError("database unavailable"))
+    )
+
+    with pytest.raises(main.HTTPException) as error:
+        asyncio.run(main.kernel_readiness(session))
+
+    assert error.value.status_code == 503
+    assert error.value.detail == "Database is unavailable."
+
+
+
+def test_readiness_endpoint_counts_enabled_private_owners_from_database(monkeypatch):
+    monkeypatch.setattr(
+        main.settings,
+        "encryption_key",
+        Fernet.generate_key().decode("utf-8"),
+    )
+
+    async def scenario():
+        revision = "0064_income_ledger_destination_status"
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+                await connection.execute(text(
+                    "CREATE TABLE alembic_version (version_num VARCHAR(128) NOT NULL)"
+                ))
+                await connection.execute(
+                    text("INSERT INTO alembic_version (version_num) VALUES (:revision)"),
+                    {"revision": revision},
+                )
+
+            async with sessions() as session:
+                session.add_all([
+                    Agent(
+                        id="enabled-agent-with-repository",
+                        name="Enabled agent with repository",
+                        model="openai/readiness",
+                        system_prompt="",
+                        enabled=True,
+                    ),
+                    Agent(
+                        id="enabled-agent-without-repository",
+                        name="Enabled agent without repository",
+                        model="stub/readiness",
+                        system_prompt="",
+                        enabled=True,
+                    ),
+                    Agent(
+                        id="enabled-agent-ollama-unconfigured",
+                        name="Enabled agent with an unconfigured Ollama provider",
+                        model="ollama/readiness",
+                        system_prompt="",
+                        enabled=True,
+                    ),
+                    Agent(
+                        id="disabled-agent-with-repository",
+                        name="Disabled agent with repository",
+                        model="openai/readiness",
+                        system_prompt="",
+                        enabled=False,
+                    ),
+                    Provider(
+                        id="readiness-provider",
+                        provider_type="openai",
+                        name="OpenAI",
+                        api_key_encrypted="encrypted-test-value",
+                        enabled=True,
+                    ),
+                    Provider(
+                        id="readiness-ollama-provider",
+                        provider_type="ollama",
+                        name="Ollama",
+                        # A saved but unreadable key fails runtime provider loading.
+                        api_key_encrypted="encrypted-test-value",
+                        api_base=None,
+                        enabled=True,
+                    ),
+                    Provider(
+                        id="readiness-fal-provider",
+                        provider_type="fal",
+                        name="Image and video service",
+                        api_key_encrypted="encrypted-test-value",
+                        enabled=True,
+                    ),
+                    WorkspaceRepository(
+                        id="private-enabled",
+                        name="Enabled agent private repository",
+                        scope="agent",
+                        owner_agent_id="enabled-agent-with-repository",
+                    ),
+                    WorkspaceRepository(
+                        id="private-disabled",
+                        name="Disabled agent private repository",
+                        scope="agent",
+                        owner_agent_id="disabled-agent-with-repository",
+                    ),
+                    WorkspaceRepository(
+                        id="shared-group",
+                        name="Group repository",
+                        scope="group",
+                    ),
+                    WorkspaceRepository(
+                        id="shared-ecosystem",
+                        name="Ecosystem repository",
+                        scope="ecosystem",
+                    ),
+                    WorkflowDiagram(
+                        id="workspace",
+                        operating_mode="supervised",
+                        auto_spawn_enabled=True,
+                    ),
+                ])
+                await session.commit()
+
+                monkeypatch.setattr(main, "current_alembic_heads", lambda: [revision])
+                first_response = await main.kernel_readiness(session)
+                first_report = json.loads(first_response.body)
+
+                # Repair OpenAI's encrypted credential, then configure Ollama
+                # with a base URL and no API key (both paths match runtime rules).
+                openai_provider = await session.get(Provider, "readiness-provider")
+                openai_provider.api_key_encrypted = main.encrypt_secret("readiness-token")
+                await session.commit()
+                openai_response = await main.kernel_readiness(session)
+                openai_report = json.loads(openai_response.body)
+
+                ollama_provider = await session.get(
+                    Provider, "readiness-ollama-provider"
+                )
+                ollama_provider.api_base = "http://ollama:11434"
+                ollama_provider.api_key_encrypted = None
+                await session.commit()
+                ollama_response = await main.kernel_readiness(session)
+                ollama_report = json.loads(ollama_response.body)
+
+                fal_provider = await session.get(Provider, "readiness-fal-provider")
+                fal_provider.api_key_encrypted = main.encrypt_secret("fal-readiness-token")
+                await session.commit()
+                final_response = await main.kernel_readiness(session)
+                final_report = json.loads(final_response.body)
+                return (
+                    first_response.status_code,
+                    first_report,
+                    openai_response.status_code,
+                    openai_report,
+                    ollama_response.status_code,
+                    ollama_report,
+                    final_response.status_code,
+                    final_report,
+                )
+        finally:
+            await engine.dispose()
+
+    (
+        first_status_code,
+        first_report,
+        openai_status_code,
+        openai_report,
+        ollama_status_code,
+        ollama_report,
+        final_status_code,
+        final_report,
+    ) = asyncio.run(scenario())
+
+    assert first_status_code == 200
+    assert first_report["execution_ready"] is False
+    assert first_report["checks"]["model_providers"] == {
+        "status": "needs_configuration",
+        "configured_model_providers": 0,
+        "agents_with_configured_model_provider": 0,
+        "agents_without_configured_model_provider": 3,
+        "agent_model_compatibility_status": "none_compatible",
+        "unreadable_provider_credentials": 3,
+        "credential_integrity_status": "unreadable",
+    }
+    assert any("cannot be decrypted" in item for item in first_report["warnings"])
+    assert "readiness-token" not in json.dumps(first_report)
+
+    assert openai_status_code == 200
+    assert openai_report["execution_ready"] is False
+    assert openai_report["checks"]["agent_kernel"]["enabled_agents"] == 3
+    assert openai_report["checks"]["model_providers"] == {
+        "status": "configured",
+        "configured_model_providers": 1,
+        "agents_with_configured_model_provider": 1,
+        "agents_without_configured_model_provider": 2,
+        "agent_model_compatibility_status": "partial",
+        "unreadable_provider_credentials": 2,
+        "credential_integrity_status": "unreadable",
+    }
+
+    assert ollama_status_code == 200
+    assert ollama_report["execution_ready"] is False
+    assert ollama_report["checks"]["model_providers"] == {
+        "status": "configured",
+        "configured_model_providers": 2,
+        "agents_with_configured_model_provider": 2,
+        "agents_without_configured_model_provider": 1,
+        "agent_model_compatibility_status": "partial",
+        "unreadable_provider_credentials": 1,
+        "credential_integrity_status": "unreadable",
+    }
+
+    assert final_status_code == 200
+    assert final_report["execution_ready"] is True
+    assert final_report["checks"]["model_providers"] == {
+        "status": "configured",
+        "configured_model_providers": 2,
+        "agents_with_configured_model_provider": 2,
+        "agents_without_configured_model_provider": 1,
+        "agent_model_compatibility_status": "partial",
+        "unreadable_provider_credentials": 0,
+        "credential_integrity_status": "valid",
+    }
+    assert final_report["checks"]["data_repositories"] == {
+        "agent_private_repositories": 2,
+        "enabled_agents_with_private_repositories": 1,
+        "missing_enabled_agent_private_repositories": 2,
+        "agent_private_repository_coverage_status": "incomplete",
+        "shared_repositories": 2,
+    }
