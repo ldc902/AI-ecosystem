@@ -406,13 +406,120 @@ async def run_agent_task_preflight(
     }
 
 
-async def _run_cli(agent_id: str | None, task: str | None) -> int:
-    async with SessionLocal() as session:
-        result = await run_agent_task_preflight(
-            session,
-            agent_id=agent_id,
-            task=task,
+
+
+MAX_ALL_AGENT_PREFLIGHTS = 10
+
+
+async def run_all_agents_task_preflight(
+    session: AsyncSession,
+    *,
+    task: str | None = None,
+    max_agents: int = MAX_ALL_AGENT_PREFLIGHTS,
+    llm_service: Any | None = None,
+) -> dict[str, Any]:
+    """Run the same bounded, tool-free task-path check for enabled agents.
+
+    Runs sequentially to avoid multiplying local-model concurrency or provider
+    load. The hard cap keeps accidental batch invocations bounded.
+    """
+    if type(max_agents) is not int or not 1 <= max_agents <= MAX_ALL_AGENT_PREFLIGHTS:
+        raise ValueError(
+            f"max_agents must be an integer between 1 and {MAX_ALL_AGENT_PREFLIGHTS}"
         )
+
+    enabled_agent_ids = list((await session.scalars(
+        select(Agent.id)
+        .where(Agent.enabled.is_(True))
+        .order_by(Agent.id.asc())
+    )).all())
+    if not enabled_agent_ids:
+        return {
+            "status": "failed",
+            "code": "no_enabled_agent",
+            "enabled_agent_count": 0,
+            "selected_agent_count": 0,
+            "passed_agent_count": 0,
+            "partial_agent_count": 0,
+            "failed_agent_count": 0,
+            "untested_agent_count": 0,
+            "results": [],
+            "message": "Create or enable an agent before running the task preflight.",
+        }
+
+    selected_agent_ids = enabled_agent_ids[:max_agents]
+    results = []
+    # Keep one request path active at a time. Each agent still uses its own
+    # configured model/provider and the existing plan -> execute -> verify flow.
+    for selected_agent_id in selected_agent_ids:
+        results.append(await run_agent_task_preflight(
+            session,
+            agent_id=selected_agent_id,
+            task=task,
+            llm_service=llm_service,
+        ))
+
+    passed_count = sum(result.get("status") == "passed" for result in results)
+    partial_count = sum(result.get("status") == "partial" for result in results)
+    failed_count = sum(result.get("status") == "failed" for result in results)
+    untested_count = len(enabled_agent_ids) - len(selected_agent_ids)
+    all_passed = (
+        passed_count == len(selected_agent_ids)
+        and partial_count == 0
+        and failed_count == 0
+        and untested_count == 0
+    )
+    if all_passed:
+        aggregate_status = "passed"
+    elif passed_count == 0 and partial_count == 0:
+        aggregate_status = "failed"
+    else:
+        aggregate_status = "partial"
+
+    return {
+        "status": aggregate_status,
+        "code": (
+            "all_agent_task_preflights_succeeded"
+            if all_passed
+            else "all_agent_task_preflights_partial"
+            if aggregate_status == "partial"
+            else "all_agent_task_preflights_failed"
+        ),
+        "tool_free": True,
+        "sequential_execution": True,
+        "enabled_agent_count": len(enabled_agent_ids),
+        "selected_agent_count": len(selected_agent_ids),
+        "passed_agent_count": passed_count,
+        "partial_agent_count": partial_count,
+        "failed_agent_count": failed_count,
+        "untested_agent_count": untested_count,
+        "max_agents": max_agents,
+        "results": results,
+        "message": (
+            "Every enabled agent completed the tool-free plan, generation, and verification path."
+            if all_passed
+            else (
+                "The batch is incomplete. Inspect each agent result; untested agents, "
+                "fallback plans, failed stages, or incomplete verification prevent a full pass."
+            )
+        ),
+    }
+
+
+async def _run_cli(agent_id: str | None, task: str | None, *, all_agents: bool = False, max_agents: int = MAX_ALL_AGENT_PREFLIGHTS) -> int:
+    async with SessionLocal() as session:
+        if all_agents:
+            result = await run_all_agents_task_preflight(
+                session,
+                task=task,
+                max_agents=max_agents,
+            )
+        else:
+            result = await run_agent_task_preflight(
+                session,
+                agent_id=agent_id,
+                task=task,
+            )
     print(json.dumps(result, indent=2, sort_keys=True, ensure_ascii=False))
     return 0 if result.get("status") == "passed" else 1
 
@@ -421,9 +528,21 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Run a tool-free agent task through planning, generation, and verification."
     )
-    parser.add_argument(
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument(
         "--agent-id",
         help="Enabled agent to test. Without this option, the first enabled agent with a matching enabled provider is selected.",
+    )
+    selection.add_argument(
+        "--all-agents",
+        action="store_true",
+        help="Run the same bounded task-path check sequentially for enabled agents.",
+    )
+    parser.add_argument(
+        "--max-agents",
+        type=int,
+        default=MAX_ALL_AGENT_PREFLIGHTS,
+        help=f"Maximum agents tested with --all-agents (1–{MAX_ALL_AGENT_PREFLIGHTS}; default: {MAX_ALL_AGENT_PREFLIGHTS}).",
     )
     parser.add_argument(
         "--task",
@@ -431,7 +550,18 @@ def main() -> int:
         help="Text task to execute without tools. Defaults to a bounded checklist task.",
     )
     args = parser.parse_args()
-    return asyncio.run(_run_cli(args.agent_id, args.task))
+    if not 1 <= args.max_agents <= MAX_ALL_AGENT_PREFLIGHTS:
+        parser.error(
+            f"--max-agents must be between 1 and {MAX_ALL_AGENT_PREFLIGHTS}"
+        )
+    if not args.all_agents and args.max_agents != MAX_ALL_AGENT_PREFLIGHTS:
+        parser.error("--max-agents can be used only with --all-agents")
+    return asyncio.run(_run_cli(
+        args.agent_id,
+        args.task,
+        all_agents=args.all_agents,
+        max_agents=args.max_agents,
+    ))
 
 
 if __name__ == "__main__":

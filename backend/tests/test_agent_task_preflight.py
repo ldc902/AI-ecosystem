@@ -322,3 +322,116 @@ def test_agent_task_preflight_does_not_expose_planner_or_verifier_exception_text
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_all_agent_task_preflight_runs_enabled_agents_in_stable_order(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        called = []
+
+        async def run_one(session, *, agent_id=None, task=None, llm_service=None):
+            called.append((agent_id, task))
+            return {"status": "passed", "agent_id": agent_id, "tool_free": True}
+
+        monkeypatch.setattr(agent_task_preflight, "run_agent_task_preflight", run_one)
+        async with sessions() as session:
+            first = _agent()
+            first.id = "agent-b"
+            first.name = "Agent B"
+            second = _agent()
+            second.id = "agent-a"
+            second.name = "Agent A"
+            disabled = _agent()
+            disabled.id = "agent-disabled"
+            disabled.name = "Disabled Agent"
+            disabled.enabled = False
+            session.add_all([first, second, disabled])
+            await session.commit()
+
+            result = await agent_task_preflight.run_all_agents_task_preflight(
+                session,
+                task="Create a short implementation checklist.",
+            )
+
+            assert result["status"] == "passed"
+            assert result["enabled_agent_count"] == 2
+            assert result["selected_agent_count"] == 2
+            assert result["passed_agent_count"] == 2
+            assert result["partial_agent_count"] == 0
+            assert result["failed_agent_count"] == 0
+            assert result["untested_agent_count"] == 0
+            assert called == [
+                ("agent-a", "Create a short implementation checklist."),
+                ("agent-b", "Create a short implementation checklist."),
+            ]
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_all_agent_task_preflight_is_partial_when_agents_fail_or_are_untested(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        called = []
+
+        async def run_one(session, *, agent_id=None, task=None, llm_service=None):
+            called.append(agent_id)
+            return {
+                "status": "passed" if agent_id == "agent-a" else "failed",
+                "agent_id": agent_id,
+            }
+
+        monkeypatch.setattr(agent_task_preflight, "run_agent_task_preflight", run_one)
+        async with sessions() as session:
+            for agent_id in ("agent-a", "agent-b", "agent-c"):
+                agent = _agent()
+                agent.id = agent_id
+                agent.name = agent_id
+                session.add(agent)
+            await session.commit()
+
+            result = await agent_task_preflight.run_all_agents_task_preflight(
+                session,
+                max_agents=2,
+            )
+
+            assert result["status"] == "partial"
+            assert result["enabled_agent_count"] == 3
+            assert result["selected_agent_count"] == 2
+            assert result["passed_agent_count"] == 1
+            assert result["failed_agent_count"] == 1
+            assert result["untested_agent_count"] == 1
+            assert called == ["agent-a", "agent-b"]
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_all_agent_task_preflight_reports_empty_configuration_and_bounds_batch_size():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            result = await agent_task_preflight.run_all_agents_task_preflight(session)
+            assert result["status"] == "failed"
+            assert result["code"] == "no_enabled_agent"
+            assert result["results"] == []
+
+            for invalid_limit in (0, 11, True, "2"):
+                try:
+                    await agent_task_preflight.run_all_agents_task_preflight(
+                        session,
+                        max_agents=invalid_limit,
+                    )
+                except ValueError:
+                    pass
+                else:
+                    raise AssertionError("Invalid max_agents must be rejected")
+        await engine.dispose()
+
+    asyncio.run(scenario())
