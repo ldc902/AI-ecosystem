@@ -9,8 +9,15 @@ from app.models import Agent, Base, Provider, WorkspaceAgentConfiguration
 
 
 class RecordingTaskLLM:
-    def __init__(self, *, plan_mode="valid", verification_mode="valid"):
+    def __init__(
+        self,
+        *,
+        plan_mode="valid",
+        execution_mode="valid",
+        verification_mode="valid",
+    ):
         self.plan_mode = plan_mode
+        self.execution_mode = execution_mode
         self.verification_mode = verification_mode
         self.calls = []
 
@@ -24,6 +31,10 @@ class RecordingTaskLLM:
 
     async def complete(self, **kwargs):
         self.calls.append(("complete", kwargs))
+        if self.execution_mode == "raise":
+            raise RuntimeError("execution provider error with sensitive details")
+        if self.execution_mode == "empty":
+            return ""
         return (
             "1. Confirm the task and acceptance criteria are recorded.\n"
             "2. Inspect the actual files and execution trace.\n"
@@ -201,6 +212,88 @@ def test_agent_task_preflight_fails_without_matching_provider():
             )
             assert result["status"] == "failed"
             assert result["code"] == "no_enabled_matching_provider"
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_agent_task_preflight_reports_safe_stage_errors_and_timings():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        llm = RecordingTaskLLM(plan_mode="raise", verification_mode="raise")
+        async with sessions() as session:
+            session.add_all([_agent(), _provider()])
+            await session.commit()
+            result = await agent_task_preflight.run_agent_task_preflight(
+                session,
+                agent_id="task-preflight-agent",
+                llm_service=llm,
+            )
+            assert result["status"] == "partial"
+            assert result["planning_issue"] == "provider_error"
+            assert result["stage_errors"] == {
+                "planning": "RuntimeError",
+                "verification": "RuntimeError",
+            }
+            assert set(result["stage_latencies_ms"]) == {
+                "planning_ms", "execution_ms", "verification_ms"
+            }
+            assert all(
+                type(value) is int and value >= 0
+                for value in result["stage_latencies_ms"].values()
+            )
+            assert "sensitive details" not in str(result)
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_task_preflight_reports_execution_failure_with_elapsed_time():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        llm = RecordingTaskLLM(execution_mode="raise")
+        async with sessions() as session:
+            session.add_all([_agent(), _provider()])
+            await session.commit()
+            result = await agent_task_preflight.run_agent_task_preflight(
+                session,
+                agent_id="task-preflight-agent",
+                llm_service=llm,
+            )
+            assert result["status"] == "failed"
+            assert result["execution_status"] == "failed"
+            assert result["verification_status"] == "not_run"
+            assert result["stage_errors"] == {"execution": "RuntimeError"}
+            assert "planning_ms" in result["stage_latencies_ms"]
+            assert "execution_ms" in result["stage_latencies_ms"]
+            assert result["total_latency_ms"] >= result["stage_latencies_ms"]["execution_ms"]
+            assert "sensitive details" not in str(result)
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_task_preflight_reports_invalid_plan_separately_from_provider_error():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        llm = RecordingTaskLLM(plan_mode="invalid")
+        async with sessions() as session:
+            session.add_all([_agent(), _provider()])
+            await session.commit()
+            result = await agent_task_preflight.run_agent_task_preflight(
+                session,
+                agent_id="task-preflight-agent",
+                llm_service=llm,
+            )
+            assert result["planning_issue"] == "invalid_or_incomplete_plan"
+            assert result["stage_errors"] == {}
         await engine.dispose()
 
     asyncio.run(scenario())
