@@ -158,8 +158,7 @@ def is_income_related_task(task: str) -> bool:
         "get paid", "paid work", "monetiz", "side hustle", "earn extra", "extra income",
         "paid opportunity", "paid opportunit", "earnings opportunity",
         "generate revenue", "increase revenue", "grow revenue", "revenue generation",
-        "revenue growth", "generate profit", "increase profit", "grow profit",
-        "profit opportunity",
+        "generate profit", "increase profit", "grow profit",
     )
     media_reference = bool(re.search(
         r"\b(?:film|films|movie|movies|documentary|documentaries|book|books|dvd|poster|"
@@ -179,14 +178,19 @@ def is_income_related_task(task: str) -> bool:
     # It must not make every task mentioning a plugin, a service, or an
     # investment look like a request to earn money.
     income_activity_signals = (
-        "job", "jobs", "employment", "salary", "wage", "remote work",
-        "part-time", "full-time", "side hustle", "freelance", "freelancer",
-        "contract work", "client work", "consulting gig", "paid task", "microtask",
-        "bounty", "paid research", "user study", "paid survey", "paid testing",
-        "affiliate", "referral fee", "referral program", "royalty", "royalties",
-        "resell", "resale", "ecommerce", "e-commerce", "online store", "sell goods",
-        "lead generation", "dividend income", "interest income", "investment income",
-        "rental income", "rent out", "paid tutoring", "commission",
+        "find a job", "find jobs", "looking for a job", "looking for jobs",
+        "need a job", "job search", "job listing", "job opening", "job opportunity",
+        "job opportunities", "remote job", "remote jobs", "apply for a job",
+        "apply for jobs", "employment opportunities", "find employment",
+        "salary", "wage", "remote work", "part-time", "full-time", "side hustle",
+        "freelance", "freelancer", "contract work", "client work", "consulting gig",
+        "paid task", "microtask", "bounty", "paid research", "user study",
+        "paid survey", "paid testing", "affiliate program", "affiliate marketing",
+        "affiliate revenue", "referral fee", "referral program", "royalty income",
+        "royalties", "resell", "resale", "ecommerce", "e-commerce", "online store",
+        "sell goods", "lead generation", "dividend income", "interest income",
+        "investment income", "rental income", "rent out", "paid tutoring",
+        "commission-based work", "commissioned project", "commissioned task",
         "digital product to sell", "sell software", "sell an app", "saas business",
     )
     has_income_activity = any(

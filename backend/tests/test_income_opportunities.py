@@ -150,6 +150,8 @@ def test_income_intent_does_not_treat_general_product_or_investment_work_as_inco
     assert not is_income_related_task(task)
     assert not is_income_related_task("Analyze the income statement and revenue dashboard.")
     assert not is_income_related_task("Review the project's profit margin and investment.")
+    assert not is_income_related_task("Build a background job scheduler and queue.")
+    assert not is_income_related_task("Create a revenue growth dashboard.")
     assert is_income_related_task("Find jobs in the film production industry.")
     assert is_income_related_task("Review salary income from a film production job.")
     assert is_income_related_task("Compare dividend income and rental income opportunities.")
