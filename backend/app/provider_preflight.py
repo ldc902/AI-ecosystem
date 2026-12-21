@@ -100,7 +100,7 @@ async def run_provider_preflight(
             ),
         }
 
-    provider_type = str(provider_row.provider_type or "").strip()
+    provider_type = str(provider_row.provider_type or "").strip().lower()
     is_ollama = provider_type.lower() == "ollama"
     api_key = None
     if provider_row.api_key_encrypted:
