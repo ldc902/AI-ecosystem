@@ -25,7 +25,7 @@ def build_kernel_readiness_report(
     current_revisions: list[str],
     head_revisions: list[str],
     enabled_agents: int | None,
-    enabled_model_providers: int | None,
+    configured_model_providers: int | None,
     connected_tools: int | None,
     private_repositories: int | None,
     shared_repositories: int | None,
@@ -53,7 +53,7 @@ def build_kernel_readiness_report(
         warnings.append("Database migrations are not at the current application head.")
     if schema_current and enabled_agents == 0:
         warnings.append("Create or enable at least one agent before executing workflows.")
-    if schema_current and enabled_model_providers == 0:
+    if schema_current and configured_model_providers == 0:
         warnings.append("Configure an enabled language-model provider before executing agents.")
     if schema_current and connected_tools == 0:
         warnings.append(
@@ -73,7 +73,7 @@ def build_kernel_readiness_report(
         database_ok
         and schema_current
         and (enabled_agents or 0) > 0
-        and (enabled_model_providers or 0) > 0
+        and (configured_model_providers or 0) > 0
     )
     return {
         "status": "ready" if database_ok and schema_current else "not_ready",
@@ -90,8 +90,8 @@ def build_kernel_readiness_report(
                 "enabled_agents": enabled_agents,
             },
             "model_providers": {
-                "status": component_status(enabled_model_providers),
-                "enabled_model_providers": enabled_model_providers,
+                "status": component_status(configured_model_providers),
+                "configured_model_providers": configured_model_providers,
             },
             "tools_repository": {
                 "status": component_status(connected_tools),

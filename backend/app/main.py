@@ -1448,7 +1448,7 @@ async def kernel_readiness(session: AsyncSession = Depends(get_session)):
     schema_current = bool(head_revisions) and current_revisions == head_revisions
 
     enabled_agents = None
-    enabled_model_providers = None
+    configured_model_providers = None
     connected_tools = None
     private_repositories = None
     shared_repositories = None
@@ -1460,10 +1460,17 @@ async def kernel_readiness(session: AsyncSession = Depends(get_session)):
             select(func.count(Agent.id)).where(Agent.enabled.is_(True))
         ) or 0)
         # GitHub, fal.ai and Resend are service-only connectors, not LLM providers.
-        enabled_model_providers = int(await session.scalar(
+        configured_model_providers = int(await session.scalar(
             select(func.count(Provider.id)).where(
                 Provider.enabled.is_(True),
                 Provider.provider_type.notin_(("github", "fal", "fal_ai", "falai", "resend")),
+                or_(
+                    Provider.api_key_encrypted.is_not(None),
+                    and_(
+                        Provider.provider_type == "ollama",
+                        Provider.api_base.is_not(None),
+                    ),
+                ),
             )
         ) or 0)
         connected_tools = int(await session.scalar(
@@ -1495,7 +1502,7 @@ async def kernel_readiness(session: AsyncSession = Depends(get_session)):
         current_revisions=current_revisions,
         head_revisions=head_revisions,
         enabled_agents=enabled_agents,
-        enabled_model_providers=enabled_model_providers,
+        configured_model_providers=configured_model_providers,
         connected_tools=connected_tools,
         private_repositories=private_repositories,
         shared_repositories=shared_repositories,

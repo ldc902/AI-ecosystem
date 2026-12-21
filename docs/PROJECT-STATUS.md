@@ -25,7 +25,7 @@
 ## Work completed on eco44
 
 1. Added an operational kernel-readiness service and `GET /api/v1/readiness`. It checks the live database connection and compares the applied Alembic revision set with the checkout's actual migration heads.
-2. The readiness response reports whether the service is healthy and whether agent execution is configured. It includes sanitized counts for enabled agents, enabled model providers, connected integrations, private/shared repositories, and workflow mode/auto-spawn state. It does not reveal secrets, prompts, URLs or repository contents.
+2. The readiness response reports whether the service is healthy and whether agent execution is configured. It includes sanitized counts for enabled agents, configured model providers, connected integrations, private/shared repositories, and workflow mode/auto-spawn state. It does not reveal secrets, prompts, URLs or repository contents.
 3. Added unit coverage for stale migrations, missing agent/provider configuration, full subsystem reporting, unknown workflow modes and database failure.
 4. Added a root quick-start README and an architecture/owner-requirement map. The owner directive was preserved.
 5. Added `eco44` to the CI push-branch matrix so future pushes on this branch receive the repository's full affected-component validation.

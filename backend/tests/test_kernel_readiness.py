@@ -7,7 +7,7 @@ def _report(**overrides):
         "current_revisions": ["0064_income_ledger_destination_status"],
         "head_revisions": ["0064_income_ledger_destination_status"],
         "enabled_agents": 3,
-        "enabled_model_providers": 1,
+        "configured_model_providers": 1,
         "connected_tools": 2,
         "private_repositories": 3,
         "shared_repositories": 1,
@@ -29,7 +29,7 @@ def test_kernel_readiness_requires_the_current_migration_head():
 
 
 def test_kernel_can_be_operationally_healthy_before_agents_are_configured():
-    report = _report(enabled_agents=0, enabled_model_providers=0, connected_tools=0)
+    report = _report(enabled_agents=0, configured_model_providers=0, connected_tools=0)
 
     assert report["status"] == "ready"
     assert report["execution_ready"] is False
@@ -45,7 +45,7 @@ def test_kernel_readiness_reports_all_core_subsystems_without_leaking_data():
     assert report["execution_ready"] is True
     assert report["checks"]["schema"]["status"] == "current"
     assert report["checks"]["agent_kernel"]["enabled_agents"] == 3
-    assert report["checks"]["model_providers"]["enabled_model_providers"] == 1
+    assert report["checks"]["model_providers"]["configured_model_providers"] == 1
     assert report["checks"]["tools_repository"]["connected_integrations"] == 2
     assert report["checks"]["data_repositories"] == {
         "agent_private_repositories": 3,
