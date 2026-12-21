@@ -4,11 +4,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import main
 
 from app.kernel_readiness import build_kernel_readiness_report
+from app.models import Agent, Base, Provider, WorkflowDiagram, WorkspaceRepository
 
 
 def _report(**overrides):
@@ -214,3 +217,103 @@ def test_readiness_endpoint_returns_service_unavailable_when_database_is_down():
 
     assert error.value.status_code == 503
     assert error.value.detail == "Database is unavailable."
+
+
+
+def test_readiness_endpoint_counts_enabled_private_owners_from_database(monkeypatch):
+    async def scenario():
+        revision = "0064_income_ledger_destination_status"
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+                await connection.execute(text(
+                    "CREATE TABLE alembic_version (version_num VARCHAR(128) NOT NULL)"
+                ))
+                await connection.execute(
+                    text("INSERT INTO alembic_version (version_num) VALUES (:revision)"),
+                    {"revision": revision},
+                )
+
+            async with sessions() as session:
+                session.add_all([
+                    Agent(
+                        id="enabled-agent-with-repository",
+                        name="Enabled agent with repository",
+                        model="stub/readiness",
+                        system_prompt="",
+                        enabled=True,
+                    ),
+                    Agent(
+                        id="enabled-agent-without-repository",
+                        name="Enabled agent without repository",
+                        model="stub/readiness",
+                        system_prompt="",
+                        enabled=True,
+                    ),
+                    Agent(
+                        id="disabled-agent-with-repository",
+                        name="Disabled agent with repository",
+                        model="stub/readiness",
+                        system_prompt="",
+                        enabled=False,
+                    ),
+                    Provider(
+                        id="readiness-provider",
+                        provider_type="openai",
+                        name="OpenAI",
+                        api_key_encrypted="encrypted-test-value",
+                        enabled=True,
+                    ),
+                    WorkspaceRepository(
+                        id="private-enabled",
+                        name="Enabled agent private repository",
+                        scope="agent",
+                        owner_agent_id="enabled-agent-with-repository",
+                    ),
+                    WorkspaceRepository(
+                        id="private-disabled",
+                        name="Disabled agent private repository",
+                        scope="agent",
+                        owner_agent_id="disabled-agent-with-repository",
+                    ),
+                    WorkspaceRepository(
+                        id="shared-group",
+                        name="Group repository",
+                        scope="group",
+                    ),
+                    WorkspaceRepository(
+                        id="shared-ecosystem",
+                        name="Ecosystem repository",
+                        scope="ecosystem",
+                    ),
+                    WorkflowDiagram(
+                        id="workspace",
+                        operating_mode="supervised",
+                        auto_spawn_enabled=True,
+                    ),
+                ])
+                await session.commit()
+
+                monkeypatch.setattr(main, "current_alembic_heads", lambda: [revision])
+                response = await main.kernel_readiness(session)
+                return response.status_code, json.loads(response.body)
+        finally:
+            await engine.dispose()
+
+    status_code, report = asyncio.run(scenario())
+
+    assert status_code == 200
+    assert report["status"] == "ready"
+    assert report["execution_ready"] is True
+    assert report["checks"]["agent_kernel"]["enabled_agents"] == 2
+    assert report["checks"]["model_providers"]["configured_model_providers"] == 1
+    assert report["checks"]["data_repositories"] == {
+        "agent_private_repositories": 2,
+        "enabled_agents_with_private_repositories": 1,
+        "missing_enabled_agent_private_repositories": 1,
+        "agent_private_repository_coverage_status": "incomplete",
+        "shared_repositories": 2,
+    }
+    assert any("enabled agents lack a private repository" in item for item in report["warnings"])

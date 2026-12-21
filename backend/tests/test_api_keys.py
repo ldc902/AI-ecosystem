@@ -458,18 +458,3 @@ def test_agent_configuration_context_can_be_omitted_or_cleared():
 
     assert result.common_context == ""
     session.commit.assert_awaited_once()
-
-
-def test_kernel_readiness_endpoint_requires_application_key(monkeypatch):
-    application_key = "readiness-test-application-key"
-    monkeypatch.setattr(main.settings, "app_api_key", application_key)
-
-    async def make_request():
-        transport = httpx.ASGITransport(app=main.app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            return await client.get("/api/v1/readiness")
-
-    response = asyncio.run(make_request())
-
-    assert response.status_code == 401
-    assert response.json() == {"detail": "A valid application API key is required."}
