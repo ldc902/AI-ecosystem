@@ -35,6 +35,13 @@ The repository already contains a substantial self-hosted multi-agent applicatio
 - Kept repository coverage as a diagnostic warning rather than an execution gate because the runtime can provision private repositories on agent creation/use. The readiness report does not invent authorization or alter agent capabilities.
 - Added focused readiness tests for full coverage, stale schema, unknown mode, and cases where repositories belonging to disabled agents would otherwise hide a gap.
 
+## Latest verified increment — 2026-12-21
+
+- Commit `ee47d1b18ed1581935f782182e14f6cb3d6af1c5` passed GitHub Actions backend tests and frontend typecheck/build/runtime smoke checks.
+- The readiness endpoint now has dedicated route-level tests for metadata-only private-repository coverage, stale-schema HTTP 503 behaviour, and database-unavailable HTTP 503 behaviour. Its application API-key requirement also has a regression test.
+- This increment validates the readiness API contract at the route-function and middleware boundaries; it does not claim production deployment or external-provider verification.
+- The next commit's CI result must be checked before treating the added tests as passing.
+
 ## Architecture in the current codebase
 
 - **Application/API:** FastAPI service, SQLAlchemy async persistence, Alembic migrations, and a Next.js frontend.

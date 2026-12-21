@@ -1,3 +1,13 @@
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from sqlalchemy.exc import SQLAlchemyError
+
+from app import main
+
 from app.kernel_readiness import build_kernel_readiness_report
 
 
@@ -135,3 +145,72 @@ def test_private_repository_coverage_uses_enabled_agent_owners_not_total_reposit
     assert repositories["missing_enabled_agent_private_repositories"] == 1
     assert repositories["agent_private_repository_coverage_status"] == "incomplete"
     assert report["execution_ready"] is True
+
+
+
+def test_readiness_endpoint_reports_real_private_repository_coverage(monkeypatch):
+    revision = "0064_income_ledger_destination_status"
+    monkeypatch.setattr(main, "current_alembic_heads", lambda: [revision])
+    session = SimpleNamespace(
+        execute=AsyncMock(side_effect=[
+            None,
+            SimpleNamespace(all=lambda: [("agent", 4), ("group", 2), ("ecosystem", 1)]),
+        ]),
+        scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: [revision])),
+        scalar=AsyncMock(side_effect=[4, 2, 3, 3]),
+        get=AsyncMock(return_value=SimpleNamespace(
+            operating_mode="supervised",
+            auto_spawn_enabled=True,
+        )),
+    )
+
+    response = asyncio.run(main.kernel_readiness(session))
+    report = json.loads(response.body)
+
+    assert response.status_code == 200
+    assert report["status"] == "ready"
+    assert report["execution_ready"] is True
+    assert report["checks"]["data_repositories"] == {
+        "agent_private_repositories": 4,
+        "enabled_agents_with_private_repositories": 3,
+        "missing_enabled_agent_private_repositories": 1,
+        "agent_private_repository_coverage_status": "incomplete",
+        "shared_repositories": 3,
+    }
+    assert any("enabled agents lack a private repository" in item for item in report["warnings"])
+    serialized = json.dumps(report).lower()
+    assert "credential" not in serialized
+    assert "api_key" not in serialized
+    assert "system_prompt" not in serialized
+
+
+def test_readiness_endpoint_returns_service_unavailable_for_stale_schema(monkeypatch):
+    monkeypatch.setattr(main, "current_alembic_heads", lambda: ["current-head"])
+    session = SimpleNamespace(
+        execute=AsyncMock(return_value=None),
+        scalars=AsyncMock(return_value=SimpleNamespace(all=lambda: ["old-head"])),
+        scalar=AsyncMock(),
+        get=AsyncMock(),
+    )
+
+    response = asyncio.run(main.kernel_readiness(session))
+    report = json.loads(response.body)
+
+    assert response.status_code == 503
+    assert report["status"] == "not_ready"
+    assert report["execution_ready"] is False
+    assert report["checks"]["schema"]["status"] == "out_of_date"
+    session.scalar.assert_not_awaited()
+    session.get.assert_not_awaited()
+
+
+def test_readiness_endpoint_returns_service_unavailable_when_database_is_down():
+    session = SimpleNamespace(
+        execute=AsyncMock(side_effect=SQLAlchemyError("database unavailable"))
+    )
+
+    with pytest.raises(main.HTTPException) as error:
+        asyncio.run(main.kernel_readiness(session))
+
+    assert error.value.status_code == 503
+    assert error.value.detail == "Database is unavailable."
