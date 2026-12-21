@@ -4867,6 +4867,113 @@ def test_github_page_limit_accepts_100_from_provider_but_clamps_execution_to_50(
     asyncio.run(scenario())
 
 
+
+def test_agent_synthesizes_recorded_tool_results_after_tool_turn_limit(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="tool-turn-finalizer-agent",
+            name="Tool turn finalizer",
+            role="General-purpose agent",
+            query="Inspect recent commits from the public GitHub repository acme/widget.",
+            model="stub/test-model",
+            system_prompt="Inspect repository history and report verified evidence.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+
+        class ToolTurnLimitLLM(VerifiedTestLLMMixin):
+            def __init__(self):
+                self.tool_turns = 0
+                self.finalizer_calls = 0
+                self.finalization_context = []
+
+            async def complete_with_tools(self, **kwargs):
+                self.tool_turns += 1
+                limit = self.tool_turns
+                call = {
+                    "id": f"commit-page-{limit}",
+                    "name": "github_repository_operation",
+                    "arguments": json.dumps({
+                        "operation": "list_commits",
+                        "repository": "acme/widget",
+                        "limit": limit,
+                    }),
+                }
+                return {
+                    "tool_calls": [call],
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [{
+                            "id": call["id"],
+                            "type": "function",
+                            "function": {
+                                "name": call["name"],
+                                "arguments": call["arguments"],
+                            },
+                        }],
+                    },
+                }
+
+            async def complete(self, **kwargs):
+                self.finalizer_calls += 1
+                self.finalization_context = list(kwargs.get("context") or [])
+                transcript = next(
+                    value for name, value in self.finalization_context
+                    if name == "Agent execution finalization after tool-turn limit"
+                )
+                assert "Commit page 8" in transcript
+                assert "No more tools or external actions" in transcript
+                return (
+                    "Eight read-only commit-history calls completed. "
+                    "The returned commit evidence was reviewed; no repository writes occurred."
+                )
+
+        received_limits = []
+
+        async def fake_list_commits(token, repository, branch, limit):
+            assert token is None
+            assert repository == "acme/widget"
+            assert branch is None
+            received_limits.append(limit)
+            return {
+                "repository": repository,
+                "branch": "main",
+                "commits": [{
+                    "sha": f"{limit:040d}",
+                    "message": f"Commit page {limit}",
+                    "url": f"https://github.com/acme/widget/commit/{limit:040d}",
+                }],
+            }
+
+        monkeypatch.setattr("app.orchestrator.list_github_commits", fake_list_commits)
+        llm = ToolTurnLimitLLM()
+
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+
+            assert run.status == "completed"
+            assert "Eight read-only commit-history calls completed" in run.result
+            assert llm.tool_turns == 8
+            assert llm.finalizer_calls == 1
+            assert received_limits == list(range(1, 9))
+            assert "The agent reached the maximum of 8 tool-enabled model turns" not in run.result
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_repeated_completed_tool_call_is_suppressed_and_agent_finalizes_without_tools(monkeypatch):
     async def scenario():
         engine, sessions = _database()
