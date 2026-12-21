@@ -1,0 +1,396 @@
+"""Safe tool-free task preflight for one configured agent.
+
+This operator-invoked diagnostic exercises the same LLMService planning,
+text-completion, and verification stages used by the agent runtime. It does
+not invoke tools, web search, integrations, external writes, or workflow
+orchestration, and it does not persist agent/workflow records.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import time
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.agent_planning import (
+    build_fallback_task_plan,
+    build_task_plan_record,
+    enforce_income_task_acceptance_criteria,
+    enforce_verification_coverage,
+    task_plan_token_budget,
+)
+from app.database import SessionLocal
+from app.llm import LLMService, ProviderRuntime
+from app.models import Agent, Provider
+from app.security import decrypt_secret
+
+
+DEFAULT_TASK = (
+    "Write a concise standalone checklist with exactly five numbered steps "
+    "for evaluating whether an AI agent has completed a software task safely. "
+    "Each step must name observable evidence. Return only the checklist."
+)
+MAX_TASK_CHARS = 12_000
+MAX_OUTPUT_CHARS = 12_000
+
+
+def _provider_prefix(model: str | None) -> str:
+    return str(model or "").strip().split("/", 1)[0]
+
+
+def _usage_totals(events: list[dict]) -> dict[str, int]:
+    totals = {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        for key in totals:
+            try:
+                totals[key] += max(0, int(event.get(key) or 0))
+            except (TypeError, ValueError, OverflowError):
+                continue
+    return totals
+
+
+async def run_agent_task_preflight(
+    session: AsyncSession,
+    *,
+    agent_id: str | None = None,
+    task: str | None = None,
+    llm_service: Any | None = None,
+) -> dict[str, Any]:
+    """Run plan -> text deliverable -> independent verification without tools."""
+    normalized_task = str(task or DEFAULT_TASK).strip()
+    if not normalized_task:
+        normalized_task = DEFAULT_TASK
+    if len(normalized_task) > MAX_TASK_CHARS:
+        return {
+            "status": "failed",
+            "code": "task_too_long",
+            "message": f"The diagnostic task must not exceed {MAX_TASK_CHARS} characters.",
+        }
+
+    normalized_agent_id = str(agent_id or "").strip() or None
+    if normalized_agent_id:
+        selected_agent = await session.scalar(
+            select(Agent).where(
+                Agent.id == normalized_agent_id,
+                Agent.enabled.is_(True),
+            )
+        )
+        agents = [selected_agent] if selected_agent is not None else []
+        if not agents:
+            return {
+                "status": "failed",
+                "code": "agent_not_found_or_disabled",
+                "message": "The requested agent does not exist or is disabled.",
+            }
+    else:
+        agents = list((await session.scalars(
+            select(Agent)
+            .where(Agent.enabled.is_(True))
+            .order_by(Agent.id.asc())
+        )).all())
+        if not agents:
+            return {
+                "status": "failed",
+                "code": "no_enabled_agent",
+                "message": "Create or enable an agent before running the task preflight.",
+            }
+
+    provider_rows = list((await session.scalars(
+        select(Provider).where(Provider.enabled.is_(True))
+    )).all())
+    providers_by_type = {
+        str(item.provider_type): item
+        for item in provider_rows
+    }
+    agent = None
+    provider_row = None
+    for candidate in agents:
+        matching_provider = providers_by_type.get(_provider_prefix(candidate.model))
+        if matching_provider is not None:
+            agent = candidate
+            provider_row = matching_provider
+            break
+
+    if agent is None or provider_row is None:
+        selected = agents[0]
+        return {
+            "status": "failed",
+            "code": "no_enabled_matching_provider",
+            "agent_id": selected.id,
+            "agent_name": selected.name,
+            "model": selected.model,
+            "provider_type": _provider_prefix(selected.model),
+            "message": (
+                "No enabled provider matches this agent's model prefix. "
+                "Configure the matching provider and retry."
+            ),
+        }
+
+    provider_type = str(provider_row.provider_type or "").strip().lower()
+    api_key = None
+    if provider_row.api_key_encrypted:
+        try:
+            api_key = decrypt_secret(provider_row.api_key_encrypted)
+        except Exception:
+            return {
+                "status": "failed",
+                "code": "provider_credential_unreadable",
+                "agent_id": agent.id,
+                "agent_name": agent.name,
+                "model": agent.model,
+                "provider_type": provider_type,
+                "message": (
+                    "The selected provider credential could not be decrypted. "
+                    "Check ENCRYPTION_KEY and re-save the provider credential."
+                ),
+            }
+
+    if provider_type == "ollama":
+        if not str(provider_row.api_base or "").strip():
+            return {
+                "status": "failed",
+                "code": "ollama_base_url_missing",
+                "agent_id": agent.id,
+                "agent_name": agent.name,
+                "model": agent.model,
+                "provider_type": provider_type,
+                "message": "Set the Ollama provider API base URL before running the task preflight.",
+            }
+    elif not api_key:
+        return {
+            "status": "failed",
+            "code": "provider_credential_missing",
+            "agent_id": agent.id,
+            "agent_name": agent.name,
+            "model": agent.model,
+            "provider_type": provider_type,
+            "message": "The selected provider has no decryptable API credential.",
+        }
+
+    provider = ProviderRuntime(
+        provider_type=provider_type,
+        api_base=provider_row.api_base,
+        api_key=api_key,
+        enabled=True,
+    )
+    service = llm_service or LLMService()
+    usage_events: list[dict] = []
+    started = time.perf_counter()
+    stage_latencies: dict[str, int] = {}
+
+    # Match the planner's normal runtime budget and mandatory kernel validation.
+    try:
+        configured_plan_budget = min(
+            1536, max(1024, int(agent.max_tokens or 1024))
+        )
+        phase_started = time.perf_counter()
+        model_plan = await service.plan_task(
+            agent=agent,
+            provider=provider,
+            prompt=normalized_task,
+            context=[],
+            max_tokens=task_plan_token_budget(
+                normalized_task,
+                configured_plan_budget,
+            ),
+            usage_callback=usage_events.append,
+        )
+        stage_latencies["planning_ms"] = round(
+            (time.perf_counter() - phase_started) * 1000
+        )
+    except Exception:
+        model_plan = ""
+
+    plan_source = "model"
+    task_plan = str(model_plan or "").strip()[:7000]
+    if not task_plan or build_task_plan_record(task_plan, source="model") is None:
+        task_plan = build_fallback_task_plan(normalized_task)
+        plan_source = "kernel_fallback"
+    task_plan = enforce_income_task_acceptance_criteria(normalized_task, task_plan)
+    execution_plan = build_task_plan_record(
+        task_plan,
+        source="kernel_fallback" if plan_source == "kernel_fallback" else "model",
+    )
+    if execution_plan is None:
+        return {
+            "status": "failed",
+            "code": "task_plan_invalid",
+            "agent_id": agent.id,
+            "agent_name": agent.name,
+            "model": agent.model,
+            "provider_type": provider_type,
+            "message": "The kernel could not construct a valid bounded execution plan.",
+        }
+
+    execution_context = [
+        (
+            "Mandatory pre-action analysis and execution plan",
+            task_plan,
+        ),
+        (
+            "Tool-free diagnostic boundary",
+            "This diagnostic intentionally exposes no tools, browser, integrations, "
+            "filesystem, or external-action capability. Complete the text deliverable "
+            "that can be produced from the task and plan alone. Do not claim an external "
+            "action, file creation, deployment, message, payment, or other state change.",
+        ),
+    ]
+
+    try:
+        phase_started = time.perf_counter()
+        candidate_output = await service.complete(
+            agent=agent,
+            provider=provider,
+            prompt=(
+                "Execute the assigned task now and produce the requested deliverable itself. "
+                "Do not repeat the plan. Use only capabilities available in this diagnostic."
+            ),
+            context=execution_context + [("Original task", normalized_task)],
+            max_tokens=min(1600, max(256, int(agent.max_tokens or 1200))),
+            usage_callback=usage_events.append,
+        )
+        stage_latencies["execution_ms"] = round(
+            (time.perf_counter() - phase_started) * 1000
+        )
+    except Exception:
+        return {
+            "status": "failed",
+            "code": "task_execution_failed",
+            "agent_id": agent.id,
+            "agent_name": agent.name,
+            "model": agent.model,
+            "provider_type": provider_type,
+            "plan_source": plan_source,
+            "task_plan": task_plan,
+            "stage_latencies_ms": stage_latencies,
+            "usage": _usage_totals(usage_events),
+            "message": (
+                "The model provider did not complete the task-generation phase. "
+                "No tools or external actions were available or attempted."
+            ),
+        }
+
+    output = str(candidate_output or "").strip()[:MAX_OUTPUT_CHARS]
+    if not output:
+        return {
+            "status": "failed",
+            "code": "empty_task_output",
+            "agent_id": agent.id,
+            "agent_name": agent.name,
+            "model": agent.model,
+            "provider_type": provider_type,
+            "plan_source": plan_source,
+            "task_plan": task_plan,
+            "stage_latencies_ms": stage_latencies,
+            "usage": _usage_totals(usage_events),
+            "message": "The provider returned no visible task deliverable.",
+        }
+
+    verification_status = "unavailable"
+    verification = {
+        "verified": False,
+        "decision": "INCOMPLETE",
+        "summary": "The independent verifier could not complete its assessment.",
+        "checks": [],
+        "blockers": ["The task verification phase failed or was unavailable."],
+    }
+    try:
+        phase_started = time.perf_counter()
+        raw_verification = await service.verify_task_result(
+            agent=agent,
+            provider=provider,
+            prompt=normalized_task,
+            task_plan=task_plan,
+            candidate_output=output,
+            tool_history=[],
+            web_evidence=None,
+            max_tokens=min(768, max(256, int(agent.max_tokens or 512))),
+            usage_callback=usage_events.append,
+        )
+        verification = enforce_verification_coverage(
+            task_plan,
+            raw_verification,
+        )
+        verification_status = (
+            "passed" if verification.get("verified") is True else "incomplete"
+        )
+        stage_latencies["verification_ms"] = round(
+            (time.perf_counter() - phase_started) * 1000
+        )
+    except Exception:
+        # Keep the candidate deliverable, but never let a failed verifier imply success.
+        verification = enforce_verification_coverage(task_plan, None)
+
+    all_stages_passed = (
+        plan_source == "model"
+        and bool(output)
+        and verification_status == "passed"
+        and verification.get("verified") is True
+    )
+    return {
+        "status": "passed" if all_stages_passed else "partial",
+        "code": "agent_task_preflight_succeeded" if all_stages_passed else "agent_task_preflight_partial",
+        "agent_id": agent.id,
+        "agent_name": agent.name,
+        "model": agent.model,
+        "provider_type": provider_type,
+        "task": normalized_task,
+        "tool_free": True,
+        "plan_source": plan_source,
+        "planning_status": "passed" if plan_source == "model" else "fallback",
+        "execution_status": "passed",
+        "verification_status": verification_status,
+        "stage_latencies_ms": stage_latencies,
+        "total_latency_ms": round((time.perf_counter() - started) * 1000),
+        "usage": _usage_totals(usage_events),
+        "task_plan": task_plan,
+        "candidate_output": output,
+        "verification": verification,
+        "message": (
+            "Planning, text generation, and independent kernel-enforced verification all passed. "
+            "This is a tool-free task-path check, not a test of connected tools or full workflow execution."
+            if all_stages_passed
+            else (
+                "The task-path check produced a partial result. Inspect the planning source and "
+                "verification blockers before treating this agent as task-ready."
+            )
+        ),
+    }
+
+
+async def _run_cli(agent_id: str | None, task: str | None) -> int:
+    async with SessionLocal() as session:
+        result = await run_agent_task_preflight(
+            session,
+            agent_id=agent_id,
+            task=task,
+        )
+    print(json.dumps(result, indent=2, sort_keys=True, ensure_ascii=False))
+    return 0 if result.get("status") == "passed" else 1
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Run a tool-free agent task through planning, generation, and verification."
+    )
+    parser.add_argument(
+        "--agent-id",
+        help="Enabled agent to test. Without this option, the first enabled agent with a matching enabled provider is selected.",
+    )
+    parser.add_argument(
+        "--task",
+        default=DEFAULT_TASK,
+        help="Text task to execute without tools. Defaults to a bounded checklist task.",
+    )
+    args = parser.parse_args()
+    return asyncio.run(_run_cli(args.agent_id, args.task))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
