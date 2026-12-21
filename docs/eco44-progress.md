@@ -4,7 +4,7 @@
 **Active branch:** `eco44`  
 **Base branch:** `main`  
 **Base revision:** `e477b07e61f01a6cfeea2e37b9cec3daf1464112`  
-**Revision at start of this update:** `9105a82c7e2e5d7cab4807c2912a5a11ac9fefed`
+**Revision when the consolidated eco44 progress record was established:** `9105a82c7e2e5d7cab4807c2912a5a11ac9fefed`
 
 This is the sole current progress record for `eco44`. The mandatory [owner directive](direct-instructions-from-the-owner.md) remains authoritative and unchanged. Historical implementation details are available in Git commit history; superseded progress narratives are not retained in this document.
 
@@ -33,6 +33,16 @@ The `eco44` branch includes:
 - Kernel readiness diagnostics at `GET /api/v1/readiness`, which report safe configuration and migration metadata rather than performing live model inference.
 - Explicit provider inference checks and bounded latency benchmarks through `app.provider_preflight`.
 - A tool-free task-path diagnostic through `app.agent_task_preflight`, which exercises plan, generate, and verify stages without invoking tools or persisting task output.
+
+## This update: lead-specific agent research and review
+
+The income dashboard now offers **Review with an agent** for each saved opportunity. It launches the existing general-purpose agent runtime in a dedicated persistent workflow session keyed to the lead, so follow-up research for that source retains its own context instead of mixing unrelated opportunities.
+
+The review asks the agent to inspect the original listing and official terms, validate dates and eligibility, identify restrictions on automated work, check payout rails and fees, distinguish source-confirmed economics from estimates and unknowns, assess whether the work can be completed lawfully by agents, and recommend reject/monitor/owner-assessment with an execution plan. The agent may delegate useful specialist checks through the existing bounded child-agent mechanism. A repeated click reopens an active run instead of starting duplicate model work.
+
+The review runs in supervised mode and its invocation-specific boundary is public research and analysis only. It cannot apply, contact, email, submit, create accounts, publish, purchase, sign, pay, trade, transfer funds, change the lead lifecycle, or report revenue. Its output is an agent research report, not an owner-verified assessment, qualification, approval, or payment record. The existing verified-economics and owner-confirmed pipeline remains authoritative.
+
+This closes the gap between discovery and assessment without adding a new database table or weakening external-action gates. It uses the existing durable workflow sessions, run history, general-purpose agent, and bounded delegation.
 
 ## This update: scalable all-agent task-path preflight
 
@@ -70,5 +80,8 @@ The project is not being represented as production-ready or as already generatin
 3. Validate connected integrations, OAuth scopes, private/shared repository isolation, multi-agent handoffs, child-agent limits, supervised review/revision, and checkpoint recovery on the deployment database.
 4. Exercise income-opportunity evidence, invoice reconciliation, provider sandbox flows, signed payout events, and a reconciled test payout before making money-flow claims.
 5. Complete production deployment controls, monitoring, backup/restore, tenant isolation, security, load, disaster-recovery, abuse, and cost testing.
+
+
+The previous code head `3d1699c4e2d9a4720a8206b38845b0658260f995` passed push validation `50744023632`, including frontend type-check, production build, and runtime smoke tests. Full pull-request validation `50744030721` was still running backend, isolated-browser, and sandbox suites when this progress update was prepared; this note does not mark those suites as passed.
 
 No capability-domain allowlist, agent-role restriction, tool permission, external-action approval rule, or money-movement authority was added by the batch preflight. The owner directive is preserved verbatim.

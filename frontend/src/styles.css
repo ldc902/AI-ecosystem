@@ -4720,6 +4720,18 @@ input:focus, textarea:focus, select:focus {
   text-transform: uppercase;
   letter-spacing: .35px;
 }
+.income-lead-review {
+  display: grid;
+  justify-items: start;
+  gap: 7px;
+  margin-top: 12px;
+}
+.income-lead-review p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.55;
+}
 .income-lead-footer {
   display: flex;
   justify-content: space-between;
