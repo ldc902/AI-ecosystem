@@ -48,7 +48,7 @@ def task_plan_token_budget(task: str, configured_max_tokens: int = 1024) -> int:
     word_count = len(re.findall(r"\b[\w'-]+\b", normalized))
     domains = classify_capability_domains(normalized)
 
-    if word_count <= 12 and len(normalized) <= 96 and len(domains) <= 1:
+    if word_count <= 12 and len(normalized) <= 96 and not domains:
         return min(ceiling, 512)
     if word_count <= 36 and len(normalized) <= 220 and len(domains) == 1:
         return min(ceiling, 768)
