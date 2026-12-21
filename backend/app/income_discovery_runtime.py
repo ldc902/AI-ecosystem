@@ -460,8 +460,12 @@ def build_income_opportunity_assessment(
         raise ValueError("Record at least 20 characters describing the source evidence reviewed.")
 
     currency = _clean_text(assessment.get("payout_currency"), 8).upper()
-    if currency and (len(currency) != 3 or not currency.isalpha()):
-        raise ValueError("Payout currency must be a three-letter currency code.")
+    crypto_asset = assessment.get("payout_asset_type") == "crypto"
+    if currency:
+        valid_fiat_code = len(currency) == 3 and currency.isalpha()
+        valid_crypto_code = crypto_asset and currency in {"BTC", "ETH", "USDC", "USDT", "SOL", "DAI", "USDE", "XRP"}
+        if not (valid_fiat_code or valid_crypto_code):
+            raise ValueError("Payout currency must be a three-letter fiat code or a recognized crypto asset code.")
 
     numeric_fields = (
         "gross_payout",
