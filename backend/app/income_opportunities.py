@@ -153,9 +153,13 @@ def is_income_related_task(task: str) -> bool:
     """Recognize income goals while avoiding accidental media-title matches."""
     text = re.sub(r"\s+", " ", str(task or "")).casefold()
     explicit_intent = (
-        "earn money", "make money", "generate income", "income", "get paid",
-        "paid work", "monetiz", "revenue", "profit", "side hustle", "earn extra",
-        "extra income", "paid opportunity", "paid opportunit",
+        "earn money", "make money", "generate income", "increase income", "grow income",
+        "income opportunities", "income stream", "income source", "income generation",
+        "get paid", "paid work", "monetiz", "side hustle", "earn extra", "extra income",
+        "paid opportunity", "paid opportunit", "earnings opportunity",
+        "generate revenue", "increase revenue", "grow revenue", "revenue generation",
+        "revenue growth", "generate profit", "increase profit", "grow profit",
+        "profit opportunity",
     )
     media_reference = bool(re.search(
         r"\b(?:film|films|movie|movies|documentary|documentaries|book|books|dvd|poster|"
@@ -171,9 +175,6 @@ def is_income_related_task(task: str) -> bool:
         r"\b(?:make|earn)\s+money\s+(?:from|with|by)\b|\b(?:monetiz|sell|license|publish)\w*\b",
         text,
     ))
-    if media_reference and media_information_request and not explicit_media_monetization:
-        return False
-
     # Category extraction is intentionally broad for routing and discovery.
     # It must not make every task mentioning a plugin, a service, or an
     # investment look like a request to earn money.
@@ -188,8 +189,18 @@ def is_income_related_task(task: str) -> bool:
         "rental income", "rent out", "paid tutoring", "commission",
         "digital product to sell", "sell software", "sell an app", "saas business",
     )
-    return any(phrase in text for phrase in explicit_intent) or any(
+    has_income_activity = any(
         phrase in text for phrase in income_activity_signals
+    )
+    if (
+        media_reference
+        and media_information_request
+        and not explicit_media_monetization
+        and not has_income_activity
+    ):
+        return False
+    return has_income_activity or any(
+        phrase in text for phrase in explicit_intent
     )
 
 
