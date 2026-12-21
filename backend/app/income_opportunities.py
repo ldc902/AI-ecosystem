@@ -339,11 +339,17 @@ def evaluate_payout_compatibility(assessment: Mapping[str, Any]) -> dict[str, An
         return result("incompatible", ["payout_method_not_in_owner_supported_routes"])
 
     upfront_cost = assessment.get("upfront_cost")
-    if isinstance(upfront_cost, bool) or not isinstance(upfront_cost, (int, float)):
-        return result("unknown", ["upfront_cost_not_verified"], normalized_method)
-    if not math.isfinite(float(upfront_cost)) or float(upfront_cost) < 0:
+    if isinstance(upfront_cost, bool):
         raise ValueError("upfront_cost must be a finite non-negative number.")
-    if float(upfront_cost) > 0:
+    if not isinstance(upfront_cost, (int, float)):
+        return result("unknown", ["upfront_cost_not_verified"], normalized_method)
+    try:
+        normalized_cost = float(upfront_cost)
+    except (OverflowError, TypeError, ValueError) as exc:
+        raise ValueError("upfront_cost must be a finite non-negative number.") from exc
+    if not math.isfinite(normalized_cost) or normalized_cost < 0:
+        raise ValueError("upfront_cost must be a finite non-negative number.")
+    if normalized_cost > 0:
         return result("incompatible", ["upfront_payment_required"], normalized_method)
 
     return result("compatible", ["source_verified_fiat_route", "zero_upfront_cost"], normalized_method)
