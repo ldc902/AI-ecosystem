@@ -34,6 +34,12 @@ The `eco44` branch includes:
 - Explicit provider inference checks and bounded latency benchmarks through `app.provider_preflight`.
 - A tool-free task-path diagnostic through `app.agent_task_preflight`, which exercises plan, generate, and verify stages without invoking tools or persisting task output.
 
+## This update: reusable opportunity review deliverables
+
+Completed agent-review reports can now be exported as Markdown files or copied to the clipboard directly from the income dashboard. Each export includes the opportunity title and original source URL, review run ID and status, review timestamp, final agent report, and recorded agent-step errors. In-progress runs remain non-exportable until a final report exists.
+
+This provides a portable, provenance-labelled work product for external review and later use without changing the opportunity's verified-economics, owner-qualification, submission, invoice, or cash-ledger states. Clipboard failures are surfaced in the card rather than silently treated as success.
+
 ## This update: persisted agent-review reports in the income dashboard
 The report loader now uses exact `GET /api/v1/workflow-sessions/{session_id}` lookup rather than scanning the newest 100 sessions, so older/archived review sessions remain discoverable. It also recognizes all persisted waiting states as active and will reopen those sessions instead of dispatching another overlapping review.
 
@@ -99,3 +105,6 @@ No capability-domain allowlist, agent-role restriction, tool permission, externa
 The prior code revision `857f162b32bf38fccaf6ea897c3cd174cdd08b84` initially exposed a duplicate TypeScript `Run` import in push type-check `50745388541`; the duplicate is removed in this revision. The corresponding full pull-request run `50745393601` is being checked separately.
 
 The lead-review implementation at `41ea22b234bb884f168caad6fbc5ca9b0d83d2cf` passed both push validation [50744700473](https://github.com/ldc902/AI-ecosystem/actions/runs/50744700473) and full pull-request validation [50744706941](https://github.com/ldc902/AI-ecosystem/actions/runs/50744706941), including frontend type-check/build/runtime/Docker smoke tests, backend tests, isolated browser smoke tests, and isolated sandbox image checks.
+
+
+The session-lookup fix at `2c68bcf0e0733f640702ae3549ad6a99c9922e93` passed push validation [50745633546](https://github.com/ldc902/AI-ecosystem/actions/runs/50745633546) and full pull-request validation [50745640746](https://github.com/ldc902/AI-ecosystem/actions/runs/50745640746), including frontend type-check/build/runtime smoke tests, backend tests, isolated browser checks, and sandbox checks.

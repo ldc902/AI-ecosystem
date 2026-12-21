@@ -4774,6 +4774,13 @@ input:focus, textarea:focus, select:focus {
   color: #d3a8a8;
   font-size: 10px;
 }
+.income-review-report-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  margin-top: 10px;
+}
 .income-lead-footer {
   display: flex;
   justify-content: space-between;

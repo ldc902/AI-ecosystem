@@ -2564,6 +2564,7 @@ function IncomePage ({
   const [reviewHistoryByLead, setReviewHistoryByLead] = useState<Record<string, Run[]>>({})
   const [reviewHistoryLoadingLeadId, setReviewHistoryLoadingLeadId] = useState<string | null>(null)
   const [reviewHistoryError, setReviewHistoryError] = useState<{ leadId: string; message: string } | null>(null)
+  const [reviewReportActionNotice, setReviewReportActionNotice] = useState<{ runId: string; message: string } | null>(null)
 
   const refresh = useCallback(async () => {
     setRefreshing(true)
@@ -2612,6 +2613,66 @@ function IncomePage ({
       })
     } finally {
       setReviewHistoryLoadingLeadId(null)
+    }
+  }
+
+  const buildIncomeReviewMarkdown = (lead: IncomeOpportunityLead, run: Run) => [
+    '# ' + lead.name,
+    '',
+    '- Source: ' + lead.source_url,
+    '- Run ID: ' + run.id,
+    '- Run status: ' + run.status,
+    '- Reviewed at: ' + new Date(run.created_at).toISOString(),
+    '',
+    '## Agent review report',
+    '',
+    run.result || 'No final report was produced.',
+    '',
+    '## Execution issues',
+    '',
+    ...(run.steps.filter(step => step.error).map(step =>
+      '- ' + step.agent_name + ': ' + step.error
+    ).length
+      ? run.steps.filter(step => step.error).map(step =>
+          '- ' + step.agent_name + ': ' + step.error
+        )
+      : ['None recorded.']),
+    ''
+  ].join('\n')
+
+  const downloadIncomeReviewReport = (lead: IncomeOpportunityLead, run: Run) => {
+    if (!run.result) return
+    const safeName = lead.name.toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60) || 'income-opportunity'
+    const blob = new Blob([buildIncomeReviewMarkdown(lead, run)], {
+      type: 'text/markdown;charset=utf-8'
+    })
+    const url = window.URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = safeName + '-agent-review-' + run.id.slice(0, 8) + '.md'
+    document.body.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+    window.setTimeout(() => window.URL.revokeObjectURL(url), 1000)
+    setReviewReportActionNotice({ runId: run.id, message: 'Markdown report exported.' })
+  }
+
+  const copyIncomeReviewReport = async (lead: IncomeOpportunityLead, run: Run) => {
+    if (!run.result) return
+    setReviewReportActionNotice(null)
+    try {
+      await navigator.clipboard.writeText(buildIncomeReviewMarkdown(lead, run))
+      setReviewReportActionNotice({ runId: run.id, message: 'Report copied to clipboard.' })
+    } catch (issue) {
+      setReviewReportActionNotice({
+        runId: run.id,
+        message: issue instanceof Error
+          ? 'Clipboard access failed: ' + issue.message
+          : 'Clipboard access failed.'
+      })
     }
   }
 
@@ -3100,6 +3161,29 @@ function IncomePage ({
                       {run.result
                         ? <pre>{run.result}</pre>
                         : <p className='muted-note'>No final report is available yet. Current run status: {run.status.replaceAll('_', ' ')}.</p>}
+                      {run.result && (
+                        <div className='income-review-report-actions'>
+                          <button
+                            className='button button-secondary button-small'
+                            type='button'
+                            onClick={() => downloadIncomeReviewReport(lead, run)}
+                          >
+                            <Download size={13} />
+                            Export Markdown
+                          </button>
+                          <button
+                            className='button button-secondary button-small'
+                            type='button'
+                            onClick={() => void copyIncomeReviewReport(lead, run)}
+                          >
+                            <Copy size={13} />
+                            Copy report
+                          </button>
+                          {reviewReportActionNotice?.runId === run.id && (
+                            <span className='muted-note'>{reviewReportActionNotice.message}</span>
+                          )}
+                        </div>
+                      )}
                       {run.steps.some(step => step.error) && (
                         <ul>
                           {run.steps.filter(step => step.error).map(step => (
