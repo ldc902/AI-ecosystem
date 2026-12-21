@@ -213,7 +213,7 @@ def test_provider_preflight_reports_missing_or_disabled_agent_and_provider():
             )
             assert result["code"] == "agent_not_found_or_disabled"
 
-            enabled = _agent()
+            enabled = _agent(agent_id="enabled-agent")
             session.add(enabled)
             await session.commit()
             result = await provider_preflight.run_provider_preflight(
