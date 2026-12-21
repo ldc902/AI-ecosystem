@@ -2194,11 +2194,13 @@ def test_kernel_adds_income_acceptance_criteria_to_a_valid_but_generic_model_pla
     generic = generic.replace(
         "Acceptance criteria:\n"
         "- Produce every explicit deliverable in the requested format and satisfy every stated constraint.\n"
-        "- Report unsupported items and evidence gaps rather than fabricating results or claiming incomplete work.",
+        "- Report unsupported items and evidence gaps rather than fabricating results or claiming incomplete work is complete.",
         "Acceptance criteria:\n"
         "- Produce a short project proposal.\n"
         "- List the assumptions used in the proposal.",
     )
+    assert "- Produce a short project proposal." in generic
+    assert "- List the assumptions used in the proposal." in generic
     assert _task_plan_has_required_sections(generic)
     enriched = enforce_income_task_acceptance_criteria("Let's make money", generic)
 
