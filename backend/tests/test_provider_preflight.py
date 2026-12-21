@@ -20,10 +20,10 @@ class RecordingLLM:
         return self.response
 
 
-def _agent(agent_id="preflight-agent", model="openai/gpt-test"):
+def _agent(agent_id="preflight-agent", model="openai/gpt-test", name="Preflight Agent"):
     return Agent(
         id=agent_id,
-        name="Preflight Agent",
+        name=name,
         role="",
         description="Provider preflight test agent",
         query="",

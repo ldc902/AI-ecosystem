@@ -56,7 +56,7 @@ The previous branch head `abb3a9e57d6b08607766777dcb708969fb16a347` passed full 
 
 The first validation of commit `25b3107` passed frontend, browser, and sandbox checks but failed one new regression test because its fixture omitted the enabled stub provider row. That prevented the independent verifier from running and correctly left the test run partial. Commit `ee6fd68` fixes the fixture; the validation of that correction is being checked. The current change extends the same tool-free synthesis to the separate twelve-call ceiling and adds a regression test for a twelve-call batch.
 
-The first CI run for `28a7614` passed migrations and all but one backend test (975 passed). The failure was fixture-only: the new multi-agent database fixture reused normalized display names that the agents table correctly requires to be unique. The fixture agents now use distinct names; provider preflight behavior was not reached in the failed test. This corrected revision is being revalidated.
+The first CI run for `28a7614` passed migrations and all but one backend test (975 passed). The failure was fixture-only: the new multi-agent database fixture reused normalized display names that the agents table correctly requires to be unique. The first repair assigned distinct names at the call sites but left the test helper's signature unchanged. This follow-up updates the helper to accept and persist each supplied name; the next run will validate the corrected fixtures as well as provider preflight behavior.
 
 ## Operational readiness
 
