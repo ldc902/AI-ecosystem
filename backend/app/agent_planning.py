@@ -1713,13 +1713,13 @@ def enforce_income_task_acceptance_criteria(task: str, plan: str | None) -> str:
     def section_heading(raw_line: str) -> str | None:
         candidate = raw_line.strip().replace("**", "").replace("__", "").strip()
         candidate = re.sub(
-            r"^(?:(?:#{1,6}\\s*)|(?:\\d+[.)]\\s*)|(?:[-*+]\\s+))+",
+            r"^(?:(?:#{1,6}\s*)|(?:\\d+[.)]\s*)|(?:[-*+]\s+))+",
             "",
             candidate,
         ).strip()
         for heading in _TASK_PLAN_SECTIONS:
             if re.match(
-                rf"^{re.escape(heading)}(?=\\s*:|\\s*$)\\s*:?",
+                rf"^{re.escape(heading)}(?=\s*:|\s*$)\s*:?",
                 candidate,
                 re.IGNORECASE,
             ):
@@ -1745,7 +1745,7 @@ def enforce_income_task_acceptance_criteria(task: str, plan: str | None) -> str:
         + [f"- {criterion}" for criterion in missing]
         + lines[acceptance_end:]
     )
-    enriched = "\\n".join(enriched_lines).strip()
+    enriched = "\n".join(enriched_lines).strip()
     if (
         len(enriched) > 7000
         or not _task_plan_has_required_sections(enriched)

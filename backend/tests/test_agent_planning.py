@@ -2192,11 +2192,11 @@ def test_kernel_adds_income_acceptance_criteria_to_a_valid_but_generic_model_pla
 
     generic = build_fallback_task_plan("Write a short project proposal.")
     generic = generic.replace(
-        "Acceptance criteria:\\n"
-        "- Produce every explicit deliverable in the requested format and satisfy every stated constraint.\\n"
+        "Acceptance criteria:\n"
+        "- Produce every explicit deliverable in the requested format and satisfy every stated constraint.\n"
         "- Report unsupported items and evidence gaps rather than fabricating results or claiming incomplete work.",
-        "Acceptance criteria:\\n"
-        "- Produce a short project proposal.\\n"
+        "Acceptance criteria:\n"
+        "- Produce a short project proposal.\n"
         "- List the assumptions used in the proposal.",
     )
     assert _task_plan_has_required_sections(generic)
