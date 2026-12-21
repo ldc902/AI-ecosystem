@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
-from app.income_opportunities import evaluate_income_opportunity
+from app.income_opportunities import evaluate_income_opportunity, evaluate_payout_compatibility
 
 
 INCOME_STATES = (
@@ -522,12 +522,22 @@ def build_income_opportunity_assessment(
         })
         assessment_status = "scored"
 
+    payout_compatibility = evaluate_payout_compatibility({
+        "source_verified": assessment.get("source_verified"),
+        "payout_method": assessment.get("payout_method"),
+        "payout_currency": currency,
+        "payout_asset_type": assessment.get("payout_asset_type"),
+        "requires_crypto_wallet": assessment.get("requires_crypto_wallet"),
+        "requires_network_gas": assessment.get("requires_network_gas"),
+        "upfront_cost": assessment.get("upfront_cost"),
+    })
     return {
         "version": 1,
         "assessment_status": assessment_status,
         "missing_fields": missing,
         "inputs": inputs,
         "score": score,
+        "payout_compatibility": payout_compatibility,
         "actual_income_verified": False,
         "score_is_not_authorization": True,
     }
