@@ -23,6 +23,7 @@ TASK_PLAN_OPTIONAL_SECTIONS = (
     "Work-unit dependencies",
     "Work-unit contracts",
 )
+MAX_TASK_PLAN_WORK_UNITS = 8
 _TASK_PLAN_SECTIONS = TASK_PLAN_REQUIRED_SECTIONS + TASK_PLAN_OPTIONAL_SECTIONS
 
 # Semantic routing is deliberately based on the descriptions of connected operations
@@ -187,10 +188,10 @@ def _connected_operation_domain_matches(
 
 
 def _has_sequential_strategy_steps(body: str) -> bool:
-    """Require two to five substantive, sequentially numbered execution steps."""
-    matches = list(re.finditer(r"(?<!\w)([1-5])[.)]\s+", body))
+    """Require two to eight substantive, sequentially numbered execution steps."""
+    matches = list(re.finditer(r"(?<!\w)(\d+)[.)]\s+", body))
     step_numbers = [int(match.group(1)) for match in matches]
-    if not 2 <= len(matches) <= 5:
+    if not 2 <= len(matches) <= MAX_TASK_PLAN_WORK_UNITS:
         return False
     if step_numbers != list(range(1, len(matches) + 1)):
         return False
@@ -480,7 +481,7 @@ def _parse_work_unit_contracts(
     "1: inputs=task brief | outputs=research memo | checks=three dated sources".
     Incomplete contracts are ignored as a set; they are never partially trusted.
     """
-    if not 1 <= work_unit_count <= 5:
+    if not 1 <= work_unit_count <= MAX_TASK_PLAN_WORK_UNITS:
         return {}
     raw_lines = section_lines.get("Work-unit contracts", [])
     if not raw_lines:
@@ -580,7 +581,7 @@ def _parse_work_unit_dependency_map(
     work_unit_count: int,
 ) -> dict[int, list[int]] | None:
     """Parse complete, conservative dependencies for numbered strategy steps."""
-    if not 1 <= work_unit_count <= 5:
+    if not 1 <= work_unit_count <= MAX_TASK_PLAN_WORK_UNITS:
         return None
     raw_lines = section_lines.get("Work-unit dependencies", [])
     if not raw_lines:
@@ -723,7 +724,7 @@ def build_task_plan_record(
         return "\n".join(section_lines.get(name, [])).strip()[:3000]
 
     strategy_body = section_text("Ordered strategy")
-    matches = list(re.finditer(r"(?<!\w)([1-5])[.)]\s+", strategy_body))
+    matches = list(re.finditer(r"(?<!\w)(\d+)[.)]\s+", strategy_body))
     strategy_steps: list[str] = []
     for index, match in enumerate(matches):
         end = matches[index + 1].start() if index + 1 < len(matches) else len(strategy_body)
@@ -767,29 +768,89 @@ def build_task_plan_record(
             "objective": step,
             "capability_domains": classify_capability_domains(step),
         }
-        for index, step in enumerate(strategy_steps[:5], start=1)
+        for index, step in enumerate(strategy_steps[:MAX_TASK_PLAN_WORK_UNITS], start=1)
     ]
-    task_domains = classify_capability_domains(goal)
-    if normalized_source == "kernel_fallback" and work_units and task_domains:
-        # The deterministic fallback uses a generic five-step strategy when no
-        # model planner is available. Preserve the task's actual capability
-        # domains on its execution work unit so tool routing still sees the
-        # user's requested engineering, finance, media, communications, etc.
-        execution_unit = next(
-            (
+    # Capability routing must cover the full requested outcome, not only the
+    # planner's wording for its numbered steps. A planner can correctly identify
+    # a broad goal yet omit one domain from its strategy labels; without this
+    # deterministic audit, the live tool router would never inspect tools for
+    # that omitted domain.
+    task_domains = classify_capability_domains(
+        " ".join([goal, *acceptance_criteria, *strategy_steps])
+    )
+    supplemented_domains: list[str] = []
+    coverage_unit_id: str | None = None
+    if task_domains and not work_units:
+        work_units.append({
+            "unit_id": "work-01",
+            "sequence": 1,
+            "objective": ("Execute the requested deliverables: " + goal)[:1200],
+            "capability_domains": [],
+        })
+    if work_units and task_domains:
+        covered_domains = {
+            str(domain).strip().casefold()
+            for unit in work_units
+            for domain in (unit.get("capability_domains") or [])
+            if isinstance(domain, str) and str(domain).strip()
+        }
+        supplemented_domains = [
+            domain for domain in task_domains if domain not in covered_domains
+        ]
+        if supplemented_domains:
+            # Attach any missed capability to the last actionable execution
+            # unit, rather than a research/verification-only unit. These are
+            # routing hints, not a specialist allowlist or permission grant.
+            fallback_execution_units = [
+                unit for unit in work_units
+                if "execute the smallest authorized sequence" in
+                str(unit.get("objective") or "").casefold()
+            ] if normalized_source == "kernel_fallback" else []
+            actionable_units = [
                 unit for unit in work_units
                 if re.search(
-                    r"\b(?:execute|implement|build|create|produce|deliver)\b",
+                    r"\b(?:execute|implement|build|create|produce|deliver|construct|research|analy[sz]e|evaluate|assess|plan|design|connect|integrate|configure|deploy|prepare|send|write|draft|publish|inspect|search|test|validate|run|measure|compare|review|edit|generate|update|install|manage|compose)\b",
                     str(unit.get("objective") or ""),
                     flags=re.IGNORECASE,
                 )
-            ),
-            work_units[-1],
-        )
-        execution_unit["capability_domains"] = list(dict.fromkeys([
-            *execution_unit.get("capability_domains", []),
-            *task_domains,
-        ]))
+            ]
+            # The deterministic fallback deliberately reserves one catch-all
+            # execution unit after its decomposition, prerequisite, and
+            # verification steps. Put task-wide capability coverage there
+            # instead of attaching it to one of the generic planning steps.
+            execution_unit = (
+                fallback_execution_units[-1]
+                if fallback_execution_units
+                else actionable_units[-1] if actionable_units else work_units[-1]
+            )
+            execution_unit["capability_domains"] = list(dict.fromkeys([
+                *execution_unit.get("capability_domains", []),
+                *supplemented_domains,
+            ]))
+            coverage_unit_id = str(execution_unit.get("unit_id") or "") or None
+
+    covered_domains = {
+        str(domain).strip().casefold()
+        for unit in work_units
+        for domain in (unit.get("capability_domains") or [])
+        if isinstance(domain, str) and str(domain).strip()
+    }
+    uncovered_domains = [
+        domain for domain in task_domains if domain not in covered_domains
+    ]
+    capability_coverage = {
+        "required_domains": task_domains,
+        "covered_domains": [domain for domain in task_domains if domain in covered_domains],
+        "uncovered_domains": uncovered_domains,
+        "supplemented_domains": supplemented_domains,
+        "supplemented_work_unit_id": coverage_unit_id,
+        "routing_only": True,
+        "policy": (
+            "Every required capability domain is represented on an executable work unit. "
+            "Domain labels guide discovery and routing only; they do not restrict agent scope "
+            "or grant tools, credentials, permissions, or approval."
+        ),
+    }
     work_unit_contracts = _parse_work_unit_contracts(
         section_lines,
         len(work_units),
@@ -816,7 +877,7 @@ def build_task_plan_record(
         work_units,
         dependency_map,
     )
-    required_domains = classify_capability_domains(" ".join([goal, *strategy_steps]))
+    required_domains = task_domains
 
     return {
         "version": 3,
@@ -829,8 +890,9 @@ def build_task_plan_record(
         "evaluation_source": evaluation_source,
         "known_constraints_and_context": section_text("Known constraints and context"),
         "unknowns_and_prerequisites": section_text("Unknowns and prerequisites"),
-        "ordered_strategy": strategy_steps[:5],
+        "ordered_strategy": strategy_steps[:MAX_TASK_PLAN_WORK_UNITS],
         "required_capability_domains": required_domains,
+        "capability_coverage": capability_coverage,
         "work_units": work_units,
         "work_execution_graph": work_execution_graph,
         "risks_permissions_and_approval_gates": section_text(
@@ -1195,6 +1257,7 @@ def build_execution_capability_routes(
     capability_domain_tool_group_hints: dict[str, list[str] | tuple[str, ...]],
     connected_tool_names: list[str] | set[str] | tuple[str, ...] = (),
     available_tool_descriptions: dict[str, str] | None = None,
+    task_text: str = "",
 ) -> dict:
     """Map every planned work unit to this agent's live, permission-filtered tools.
 
@@ -1236,7 +1299,7 @@ def build_execution_capability_routes(
         raw_units = []
 
     routed_units: list[dict] = []
-    for raw_unit in raw_units[:5]:
+    for raw_unit in raw_units[:MAX_TASK_PLAN_WORK_UNITS]:
         if not isinstance(raw_unit, dict):
             continue
         unit_id = " ".join(str(raw_unit.get("unit_id") or "").split())[:48]
@@ -1344,8 +1407,13 @@ def build_execution_capability_routes(
                 "Discover or connect a fit-for-purpose tool, API, or service; if none is available, provide the best safe partial deliverable and state the exact blocker."
             )
 
+        # A model-generated or fallback work-unit objective can be generic
+        # and omit the user's actual deliverable. Keep the original task in the
+        # ranking signal so a connected tool for an unfamiliar task can still
+        # surface as a useful candidate without requiring a catalogue label.
         selection_text = " ".join(
             value for value in (
+                str(task_text or "").strip(),
                 objective,
                 input_artifacts or "",
                 output_deliverables or "",
@@ -1491,7 +1559,7 @@ def render_execution_work_breakdown(
                 "preserve strategy order and resolve prerequisites before parallelizing work units."
             )
 
-    for item in units[:5]:
+    for item in units[:MAX_TASK_PLAN_WORK_UNITS]:
         if not isinstance(item, dict):
             continue
         unit_id = str(item.get("unit_id") or "work")
@@ -1542,7 +1610,7 @@ def render_execution_work_breakdown(
         lines.append(
             "Automatic child-agent creation is disabled for this run. Complete the work through this agent and the existing workflow participants without attempting to spawn children."
         )
-    return "\n".join(lines)[:6000]
+    return "\n".join(lines)[:9000]
 
 
 def _task_plan_has_required_sections(plan: str | None) -> bool:
@@ -1746,7 +1814,7 @@ def build_work_unit_progress(
             }
 
     units: list[dict] = []
-    for raw_unit in raw_units[:5]:
+    for raw_unit in raw_units[:MAX_TASK_PLAN_WORK_UNITS]:
         if not isinstance(raw_unit, dict):
             continue
         unit_id = " ".join(str(raw_unit.get("unit_id") or "").split())[:48]
@@ -2059,7 +2127,7 @@ def apply_delegation_acceptance_to_work_unit_progress(
     if not isinstance(plan_units, list):
         return current
 
-    for raw_unit in plan_units[:5]:
+    for raw_unit in plan_units[:MAX_TASK_PLAN_WORK_UNITS]:
         if not isinstance(raw_unit, dict):
             continue
         unit_id = " ".join(str(raw_unit.get("unit_id") or "").split())[:48]
@@ -2234,7 +2302,7 @@ def render_work_unit_progress(progress: dict | None) -> str:
         "A successful tool result is evidence of an operation, not proof that its deliverable is complete. "
         "Do not mark a unit complete until its acceptance checks have independent evidence.",
     ]
-    for unit in units[:5]:
+    for unit in units[:MAX_TASK_PLAN_WORK_UNITS]:
         if not isinstance(unit, dict):
             continue
         unit_id = str(unit.get("work_unit_id") or "")[:48]

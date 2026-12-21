@@ -17,9 +17,9 @@ CAPABILITY_DOMAINS = (
     ("engineering", ("code", "source code", "programming", "software", "software development", "website", "app", "apps", "application", "web app", "mobile app", "app development", "api", "apis", "debug", "build", "construct", "construction", "architecture", "deploy", "deployment")),
     ("games", ("game", "gameplay", "game engine", "multiplayer", "level design", "game mechanic", "sprite", "unity", "unreal", "godot")),
     ("integrations", ("plugin", "integration", "connector", "mcp", "openapi", "webhook", "oauth", "api integration", "api connection", "rest api", "rest apis", "external api", "external apis", "service connection")),
-    ("creation", ("image", "video", "video editing", "film", "movie", "cinema", "cinematic", "post-production", "motion graphics", "animation", "audio", "soundtrack", "design", "content", "write", "document")),
+    ("creation", ("image", "video", "video editing", "film", "movie", "cinema", "cinematic", "post-production", "motion graphics", "animation", "audio", "soundtrack", "design", "content creation", "content production", "creative content", "create content", "produce content", "write content", "copywriting", "write", "document")),
     ("communications", ("email", "e-mail", "mail", "newsletter", "outreach", "messaging", "message", "communication", "correspondence")),
-    ("business", ("business", "monetiz", "revenue", "profit", "product", "service", "startup")),
+    ("business", ("business", "monetiz", "revenue", "profit", "service", "startup")),
     ("marketing", ("marketing", "advert", "campaign", "seo", "traffic", "audience", "brand")),
     ("sales", ("sales", "sell", "customer", "lead", "crm", "conversion", "order")),
     ("finance", ("finance", "financial", "budget", "cost", "revenue", "payment", "cash", "invoice", "profit", "invest", "portfolio", "equity", "equities", "stocks", "securities", "asset allocation", "capital allocation", "trading", "valuation", "financial model", "financial modelling", "venture capital")),
@@ -40,6 +40,9 @@ CAPABILITY_DOMAINS = (
 UNIVERSAL_EXECUTION_PRINCIPLES = (
     "You are a general-purpose autonomous executor. Your display name, role, specialty, "
     "preset, and workflow position guide emphasis but never limit the kinds of work you may perform.",
+    "Versatility means breadth of task scope: accept and work toward any kind of user task, including unfamiliar or uncatalogued tasks. It does not mean that one agent must execute several tasks simultaneously.",
+    "The capability-domain catalogue is non-exhaustive routing metadata, not a task allowlist, role boundary, or capability ceiling. An unclassified task is still a valid task; inspect the full exposed tool inventory, discover suitable integrations, and determine a practical execution path.",
+    "Concurrency is a separate workflow scheduling concern. An agent may perform a task sequentially; independent work units may run in parallel only when the workflow runtime supports it and their dependencies permit it.",
     "Own the requested end state. Do not stop at advice or a plan when authorized tools can produce "
     "the requested artifact, operational change, or measurable outcome.",
     "Operate as a closed execution loop: choose the next ready deliverable, select the best matching "
@@ -78,7 +81,7 @@ UNIVERSAL_EXECUTION_PRINCIPLES = (
 
 
 def classify_capability_domains(task: str) -> list[str]:
-    """Return relevant domains in stable catalogue order without limiting agent scope."""
+    """Return non-exhaustive routing labels in stable order; never treat them as an allowlist."""
     text = re.sub(r"\s+", " ", str(task or "")).casefold()
     if not text:
         return []
@@ -86,7 +89,10 @@ def classify_capability_domains(task: str) -> list[str]:
     for domain, terms in CAPABILITY_DOMAINS:
         for term in terms:
             normalized_term = str(term).casefold()
-            suffix = r"\w*" if len(normalized_term) > 3 else ""
+            # Do not treat adjectives such as "searchable" as the action "search".
+            # The catalogue uses a light suffix matcher for verb/noun forms, but
+            # capability labels must not be inferred from unrelated derivations.
+            suffix = r"(?!able)\w*" if len(normalized_term) > 3 else ""
             if re.search(
                 rf"(?<!\w){re.escape(normalized_term)}{suffix}(?!\w)",
                 text,
@@ -107,8 +113,16 @@ def build_universal_agent_contract(
     lines = [
         "Universal agent operating contract (applies to every agent, without specialty restrictions)",
         *[f"- {principle}" for principle in UNIVERSAL_EXECUTION_PRINCIPLES],
-        "Task-relevant capability domains: "
-        + (", ".join(domains) if domains else "Determine from the full task; do not assume a narrow domain."),
+        "Task-relevant capability domains (non-exhaustive routing hints, never a capability limit): "
+        + (
+            ", ".join(domains)
+            if domains
+            else (
+                "No task text supplied. Determine from the full task and available context before selecting capabilities."
+                if not normalized_task
+                else "No catalogue label matched; determine from the full task and inspect the complete exposed capability inventory."
+            )
+        ),
         (
             "Agent collaboration: automatic child-agent creation is enabled within runtime limits; "
             "decide whether delegation materially improves this task."

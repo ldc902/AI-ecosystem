@@ -109,6 +109,102 @@ def test_plan_rejects_missing_or_misordered_execution_steps():
     assert not _task_plan_has_required_sections(one_step)
 
 
+def test_eight_step_execution_plans_survive_routing_checkpoint_and_rendering():
+    from app.agent_planning import (
+        MAX_TASK_PLAN_WORK_UNITS,
+        build_execution_capability_routes,
+        build_task_plan_record,
+        build_work_unit_progress,
+        render_execution_work_breakdown,
+    )
+
+    objectives = [
+        "Research current customer needs and market evidence.",
+        "Analyze competitor positioning and pricing.",
+        "Design product requirements and system architecture.",
+        "Build the core application and public API.",
+        "Create the visual identity and launch assets.",
+        "Prepare customer communications and launch materials.",
+        "Configure product analytics and the operations dashboard.",
+        "Validate the complete release and prepare the final handover.",
+    ]
+    strategy = "\n".join(
+        f"{index}. {objective}"
+        for index, objective in enumerate(objectives, start=1)
+    )
+    dependencies = "\n".join(
+        f"{index}: " + ("none" if index == 1 else f"work-{index - 1:02d}")
+        for index in range(1, MAX_TASK_PLAN_WORK_UNITS + 1)
+    )
+    contracts = "\n".join(
+        f"{index}: inputs=" + (
+            "owner brief" if index == 1 else f"work-{index - 1:02d} deliverable"
+        )
+        + f" | outputs=Stage {index} deliverable | checks=Stage {index} acceptance evidence"
+        for index in range(1, MAX_TASK_PLAN_WORK_UNITS + 1)
+    )
+    plan = f"""Goal: Deliver an integrated eight-stage product launch package.
+Acceptance criteria:
+- All eight planned deliverables are represented in the execution record.
+- Every unit has explicit inputs, outputs, and acceptance checks.
+- Declared prerequisites are enforced before dependent work begins.
+- The complete plan remains available for routing, checkpointing, and review.
+Known constraints and context: Use only capabilities exposed to the current agent.
+Unknowns and prerequisites: Confirm runtime availability and permissions before external actions.
+Ordered strategy:
+{strategy}
+Work-unit dependencies:
+{dependencies}
+Work-unit contracts:
+{contracts}
+Risks, permissions and approval gates: External writes require explicit task intent and applicable approval.
+Verification and completion criteria: Verify each stage against its acceptance evidence and report unresolved blockers.
+"""
+
+    assert _task_plan_has_required_sections(plan)
+    record = build_task_plan_record(plan)
+    assert record is not None
+    assert len(record["work_units"]) == MAX_TASK_PLAN_WORK_UNITS
+    assert record["work_units"][-1]["unit_id"] == "work-08"
+    assert record["work_units"][-1]["depends_on"] == ["work-07"]
+    assert record["work_units"][-1]["output_deliverables"] == "Stage 8 deliverable"
+    assert record["work_execution_graph"]["dependency_status"] == "declared"
+    assert record["work_execution_graph"]["parallel_waves"][-1] == ["work-08"]
+
+    routes = build_execution_capability_routes(
+        record,
+        {"mcp_release_validation"},
+        capability_group_catalog={},
+        capability_domain_tool_group_hints={},
+        connected_tool_names={"mcp_release_validation"},
+        available_tool_descriptions={
+            "mcp_release_validation": (
+                "Validate release status and prepare a final operations handover."
+            ),
+        },
+        task_text="Validate the release and prepare the final operations handover.",
+    )
+    assert len(routes["work_units"]) == MAX_TASK_PLAN_WORK_UNITS
+    final_route = routes["work_units"][-1]
+    assert final_route["work_unit_id"] == "work-08"
+    assert final_route["recommended_tools"][0]["tool_name"] == "mcp_release_validation"
+    assert final_route["recommended_tools"][0]["connected_operation"] is True
+
+    checkpoint = build_work_unit_progress(record)
+    assert checkpoint["unit_count"] == MAX_TASK_PLAN_WORK_UNITS
+    assert checkpoint["units"][-1]["work_unit_id"] == "work-08"
+    breakdown = render_execution_work_breakdown(record, allow_auto_spawn=False)
+    assert "work-08 (sequence 8" in breakdown
+    assert objectives[-1] in breakdown
+
+    nine_step_plan = plan.replace(
+        "8. Validate the complete release and prepare the final handover.",
+        "8. Validate the complete release and prepare the final handover.\n"
+        "9. Publish the release without the required authorization.",
+    )
+    assert not _task_plan_has_required_sections(nine_step_plan)
+
+
 def test_plan_rejects_duplicate_strategy_steps_even_when_numbered_sequentially():
     plan = build_fallback_task_plan("Build and verify the requested feature.")
     duplicated = plan.replace(
@@ -370,6 +466,71 @@ def test_invalid_plan_is_not_promoted_to_a_durable_execution_artifact():
 
 
 
+def test_model_plan_preserves_every_goal_capability_in_live_work_unit_routing():
+    from app.agent_planning import build_task_plan_record
+
+    plan = """Goal: Build a website and multiplayer game, create a launch video, and evaluate the investment case.
+Acceptance criteria:
+- Deliver the requested website and playable game concept.
+- Produce the launch video asset.
+- Include an evidence-based investment assessment.
+Known constraints and context: Use only capabilities available to this agent at run time.
+Unknowns and prerequisites: Confirm tool schemas, required source material, and service permissions.
+Ordered strategy:
+1. Inspect the request and confirm the required outputs.
+2. Execute the requested deliverables in the appropriate sequence.
+3. Verify each output against its acceptance criteria.
+Risks, permissions and approval gates: Connected write operations remain subject to task intent and owner permissions.
+Verification and completion criteria: Confirm the software, game, media, and investment outputs independently.
+"""
+
+    record = build_task_plan_record(plan, source="model")
+
+    assert record is not None
+    coverage = record["capability_coverage"]
+    assert {"engineering", "games", "creation", "finance"} <= set(
+        coverage["required_domains"]
+    )
+    assert coverage["uncovered_domains"] == []
+    assert set(coverage["required_domains"]) <= set(coverage["covered_domains"])
+    assert set(coverage["supplemented_domains"]) == set(coverage["required_domains"])
+    execution_unit = next(
+        unit for unit in record["work_units"]
+        if unit["unit_id"] == coverage["supplemented_work_unit_id"]
+    )
+    assert set(coverage["required_domains"]) <= set(execution_unit["capability_domains"])
+    assert coverage["routing_only"] is True
+    assert "do not restrict agent scope" in coverage["policy"]
+
+
+def test_kernel_supplements_missing_domains_to_the_last_actionable_preparation_step():
+    from app.agent_planning import build_task_plan_record
+
+    plan = """Goal: Build a multiplayer game, deliver a launch video, and evaluate the investment case.
+Acceptance criteria:
+- The game prototype is playable.
+- A launch video asset is delivered.
+- The investment case is supported by an evidence-based assessment.
+Known constraints and context: Use only capabilities actually exposed to the agent.
+Unknowns and prerequisites: Confirm source material and connected-service permissions.
+Ordered strategy:
+1. Build the multiplayer game prototype.
+2. Prepare the final delivery package.
+3. Verify the acceptance criteria and evidence.
+Risks, permissions and approval gates: External writes require explicit task intent and approval.
+Verification and completion criteria: Verify the game, video asset, and investment assessment.
+"""
+
+    record = build_task_plan_record(plan)
+    assert record is not None
+    coverage = record["capability_coverage"]
+    assert coverage["supplemented_work_unit_id"] == "work-02"
+    units = {item["unit_id"]: item for item in record["work_units"]}
+    assert {"creation", "finance"} <= set(units["work-02"]["capability_domains"])
+    assert "creation" not in units["work-01"]["capability_domains"]
+    assert "finance" not in units["work-01"]["capability_domains"]
+
+
 def test_execution_plan_builds_capability_tagged_work_units_and_delegation_guidance():
     from app.agent_planning import (
         build_task_plan_record,
@@ -496,6 +657,7 @@ Verification and completion criteria: Verify the research sources, application f
         "research": ["Research, public browsing and service discovery"],
         "engineering": ["Software, code and digital-product engineering"],
         "creation": ["Image, animation and video creation"],
+        "product": ["Software, code and digital-product engineering"],
         "marketing": [
             "Image, animation and video creation",
             "Communications and connected workspace applications",
@@ -519,6 +681,7 @@ Verification and completion criteria: Verify the research sources, application f
     assert "browser_open_public_page" in by_id["work-01"]["mapped_tool_groups"][0]["tool_names"]
     assert by_id["work-02"]["status"] == "mapped"
     assert by_id["work-03"]["status"] == "mapped"
+    assert "product" in by_id["work-03"]["mapped_domains"]
     assert "generate_workspace_image" in {
         name
         for group in by_id["work-03"]["mapped_tool_groups"]
@@ -1848,6 +2011,48 @@ def test_live_connected_operation_routes_cover_creation_infrastructure_data_and_
         "creation", "infrastructure", "data", "customer_support",
     }
 
+def test_generic_work_unit_uses_original_unknown_task_to_rank_connected_tool():
+    from app.agent_planning import build_execution_capability_routes
+    from app.universal_agent import classify_capability_domains
+
+    task = (
+        "Transcribe the handwritten letters in my family archive and return a "
+        "searchable index of names, dates, and places."
+    )
+    assert classify_capability_domains(task) == []
+
+    connected_tool = "mcp_archive_transcription"
+    route = build_execution_capability_routes(
+        {
+            "work_units": [{
+                "unit_id": "work-01",
+                "sequence": 1,
+                "objective": "Execute the smallest authorized sequence and verify the result.",
+                "capability_domains": [],
+                "output_deliverables": "Completed result with verified evidence.",
+            }]
+        },
+        {connected_tool, "discover_mcp_servers", "discover_public_apis"},
+        capability_group_catalog={},
+        capability_domain_tool_group_hints={},
+        connected_tool_names={connected_tool},
+        available_tool_descriptions={
+            connected_tool: (
+                "Transcribe scanned handwritten family letters into searchable text "
+                "with page-level source provenance."
+            )
+        },
+        task_text=task,
+    )["work_units"][0]
+
+    assert route["status"] == "no_domain_specific_route"
+    assert route["missing_domains"] == []
+    assert route["recommended_tools"][0]["tool_name"] == connected_tool
+    assert route["recommended_tools"][0]["connected_operation"] is True
+    assert "archive" in route["recommended_tools"][0]["reason"]
+    assert "handwritten" in route["recommended_tools"][0]["reason"]
+
+
 def test_unclassified_long_tail_work_still_exposes_proactive_capability_discovery():
     from app.agent_planning import build_execution_capability_routes
 
@@ -1859,19 +2064,34 @@ def test_unclassified_long_tail_work_still_exposes_proactive_capability_discover
             "capability_domains": [],
         }]
     }
-    available = {"discover_mcp_servers", "discover_public_apis"}
+    connected_tool = "mcp_archive_transcription"
+    available = {
+        "discover_mcp_servers",
+        "discover_public_apis",
+        connected_tool,
+    }
     routes = build_execution_capability_routes(
         plan,
         available,
         capability_group_catalog={},
         capability_domain_tool_group_hints={},
+        connected_tool_names={connected_tool},
+        available_tool_descriptions={
+            connected_tool: (
+                "Search scanned handwritten family letters, transcribe them, "
+                "and build searchable indexes."
+            )
+        },
     )
 
     unit = routes["work_units"][0]
     assert unit["status"] == "no_domain_specific_route"
+    assert unit["missing_domains"] == []
+    assert unit["recommended_tools"][0]["tool_name"] == connected_tool
+    assert unit["recommended_tools"][0]["connected_operation"] is True
     assert {
         item["tool_name"] for item in unit["capability_discovery_tools"]
-    } == available
+    } == {"discover_mcp_servers", "discover_public_apis"}
     assert all(
         item["connection_requires_candidate"]
         for item in unit["capability_discovery_tools"]

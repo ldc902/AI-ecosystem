@@ -27,12 +27,62 @@ def test_every_agent_gets_the_same_general_purpose_capability_contract():
     assert "does not add tools, credentials, budget, permissions" in contract
 
 
+def test_versatility_means_any_task_scope_not_simultaneous_execution():
+    contract = build_universal_agent_contract(
+        "Transcribe a handwritten archive and create a searchable family-history index.",
+        allow_auto_spawn=False,
+    )
+
+    assert "breadth of task scope" in contract
+    assert "any kind of user task" in contract
+    assert "does not mean that one agent must execute several tasks simultaneously" in contract
+    assert "non-exhaustive routing metadata" in contract
+    assert "not a task allowlist, role boundary, or capability ceiling" in contract
+    assert "An unclassified task is still a valid task" in contract
+    assert "Concurrency is a separate workflow scheduling concern" in contract
+    assert "No catalogue label matched" in contract
+
+
+def test_searchable_adjective_does_not_create_a_research_route():
+    assert classify_capability_domains(
+        "Transcribe a handwritten archive and create a searchable family-history index."
+    ) == []
+    assert "research" in classify_capability_domains("Search the archive for related letters.")
+
+
 def test_capability_classification_is_stable_and_not_a_role_allowlist():
     domains = classify_capability_domains(
         "Research customer demand, build an API, sell the service and measure profit."
     )
     assert domains == ["research", "engineering", "business", "sales", "finance"]
     assert [name for name, _ in CAPABILITY_DOMAINS] != domains
+
+
+def test_product_deliverable_does_not_implicitly_mean_business_monetization():
+    domains = classify_capability_domains("Deliver a product launch package.")
+    assert "product" in domains
+    assert "business" not in domains
+
+    monetization_domains = classify_capability_domains(
+        "Evaluate product monetization and forecast revenue."
+    )
+    assert "product" in monetization_domains
+    assert "business" in monetization_domains
+    assert "finance" in monetization_domains
+
+
+def test_email_content_is_not_automatically_media_creation():
+    email_domains = classify_capability_domains(
+        "Prepare the launch email content for the authorized recipients."
+    )
+    assert "communications" in email_domains
+    assert "creation" not in email_domains
+
+    authored_content_domains = classify_capability_domains(
+        "Write content and create a video for the launch campaign."
+    )
+    assert "creation" in authored_content_domains
+    assert "marketing" in authored_content_domains
 
 
 def test_business_goal_contract_covers_full_monetization_lifecycle():

@@ -46,6 +46,7 @@ from app.orchestrator import (
     _load_reusable_specialist_performance,
     _rank_reusable_specialists,
     _planned_specialist_dependency_edges,
+    _build_work_unit_specialist_dispatch,
     _apply_planned_specialist_dependencies,
     _persist_external_action_start,
     _prior_invocation_blocks_permission_prompt,
@@ -55,6 +56,31 @@ from app.orchestrator import (
 from app.schemas import RunCreate, WorkflowConnection, WorkflowExecutionSnapshot
 from app.products import BINARY_PRODUCT_FILE_PREFIX
 from app.web_research import WebResearchResult, WebSource
+
+
+def test_specialist_dispatch_covers_all_eight_supported_plan_work_units():
+    from app.agent_planning import MAX_TASK_PLAN_WORK_UNITS
+
+    units = [
+        {
+            "unit_id": f"work-{index:02d}",
+            "objective": f"Research and deliver work package {index}.",
+            "capability_domains": ["research"],
+            "depends_on": [],
+        }
+        for index in range(1, MAX_TASK_PLAN_WORK_UNITS + 1)
+    ]
+    dispatch = _build_work_unit_specialist_dispatch(
+        {"work_units": units},
+        [],
+        allow_auto_spawn=False,
+        max_assignments=5,
+    )
+
+    assert len(dispatch["work_units"]) == MAX_TASK_PLAN_WORK_UNITS
+    assert [item["work_unit_id"] for item in dispatch["work_units"]] == [
+        f"work-{index:02d}" for index in range(1, MAX_TASK_PLAN_WORK_UNITS + 1)
+    ]
 
 
 def test_agent_budget_tool_description_states_self_and_direct_child_scope():
@@ -8478,6 +8504,29 @@ def test_mandatory_pre_action_plan_is_passed_into_agent_execution():
                 and "Ordered strategy" in value
                 for name, value in llm.calls[0]["kernel_context"]
             )
+            # Verify that the universal executor contract is injected into the
+            # actual model context for both the independent source and the
+            # connected downstream agent, not merely constructed in isolation.
+            assert len(llm.calls) >= 2
+            for agent_call in llm.calls:
+                universal_contracts = [
+                    value
+                    for name, value in agent_call["kernel_context"]
+                    if name == "Universal general-purpose execution contract"
+                ]
+                assert len(universal_contracts) == 1
+                universal_contract = universal_contracts[0]
+                assert "applies to every agent" in universal_contract
+                assert "any kind of user task" in universal_contract
+                assert "not a task allowlist" in universal_contract
+                assert "inspect the full exposed tool inventory" in universal_contract
+                assert "closed execution loop" in universal_contract
+                capability_inventory = [
+                    value
+                    for name, value in agent_call["kernel_context"]
+                    if name == "Current executable capability inventory"
+                ]
+                assert len(capability_inventory) == 1
             assert "mandatory pre-action analysis" in run.steps[0].input_summary.lower()
             assert "workflow automatic child-agent creation mode" in run.steps[0].input_summary.lower()
             assert "FULL_WORK_PLAN_TRACE_SENTINEL" in run.steps[0].input_summary
@@ -9971,18 +10020,18 @@ def test_workflow_revision_scope_uses_linear_fallback_when_connections_are_absen
     assert recompute == ["second", "third"]
 
 
-def test_agent_discovers_connects_and_executes_new_mcp_tool_in_same_run(monkeypatch):
+def test_agent_discovers_and_executes_tool_for_an_uncatalogued_task(monkeypatch):
     async def scenario():
         engine, sessions = _database()
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
 
-        server_name = "com.example/calendar"
-        endpoint = "https://mcp.example.com/calendar"
+        server_name = "com.example/archive-search"
+        endpoint = "https://mcp.example.com/archive-search"
         candidate = {
             "name": server_name,
-            "title": "Calendar MCP",
-            "description": "Read calendar events",
+            "title": "Archive search MCP",
+            "description": "Search scanned handwritten family letters and locate names, dates, places, and source pages",
             "version": "1.0.0",
             "endpoint": endpoint,
             "headers": [],
@@ -9994,14 +10043,14 @@ def test_agent_discovers_connects_and_executes_new_mcp_tool_in_same_run(monkeypa
         }
         registry_record = dict(candidate)
         discovered_operation = {
-            "name": "list_calendar_events",
-            "description": "List upcoming calendar events for the connected account.",
+            "name": "search_archive_letters",
+            "description": "Search scanned handwritten family letters by person, date, or place and return matching source-page references.",
             "input_schema": {
                 "type": "object",
                 "properties": {
-                    "days": {"type": "integer", "minimum": 1, "maximum": 30},
+                    "query": {"type": "string", "minLength": 1, "maxLength": 300},
                 },
-                "required": ["days"],
+                "required": ["query"],
                 "additionalProperties": False,
             },
             "annotations": {"readOnlyHint": True},
@@ -10038,7 +10087,7 @@ def test_agent_discovers_connects_and_executes_new_mcp_tool_in_same_run(monkeypa
             return {
                 "content": [{
                     "type": "text",
-                    "text": "Three upcoming events: project review, design handoff, and planning session.",
+                    "text": "Found 14 family letters matching the requested names, dates, and places. Each result includes its source letter and page reference.",
                 }]
             }
 
@@ -10049,11 +10098,11 @@ def test_agent_discovers_connects_and_executes_new_mcp_tool_in_same_run(monkeypa
 
         agent = Agent(
             id="mcp-same-run-agent",
-            name="Calendar operator",
+            name="Archive research agent",
             role="Independent research and workflow assistant",
-            query="Find a calendar MCP service, connect it, and list my upcoming events for the next 7 days.",
+            query="Find the names, dates, and places mentioned in my family's handwritten archive and return the matching letter and page references.",
             model="stub/test-model",
-            system_prompt="Complete the requested calendar lookup using connected tools.",
+            system_prompt="Complete the archive search request using the best exposed capability.",
             web_research_enabled=False,
             max_research_searches=1,
             research_instructions="",
@@ -10094,13 +10143,13 @@ def test_agent_discovers_connects_and_executes_new_mcp_tool_in_same_run(monkeypa
 
                 if self.turn == 1:
                     return self.tool_result(
-                        "discover-calendar",
+                        "discover-archive",
                         "discover_mcp_servers",
-                        {"query": "calendar", "limit": 4},
+                        {"query": "handwritten family archive search", "limit": 4},
                     )
                 if self.turn == 2:
                     return self.tool_result(
-                        "connect-calendar",
+                        "connect-archive",
                         "connect_mcp_server",
                         {"server_name": server_name},
                     )
@@ -10109,11 +10158,23 @@ def test_agent_discovers_connects_and_executes_new_mcp_tool_in_same_run(monkeypa
                         item for item in tools
                         if item["function"]["name"].startswith("mcp_")
                     )
-                    assert "list upcoming calendar events" in remote_tool["function"]["description"].lower()
+                    assert "search scanned handwritten family letters" in remote_tool["function"]["description"].lower()
+                    capability_context = next(
+                        value for label, value in kwargs["context"]
+                        if label == "Current executable capability inventory"
+                    )
+                    universal_contract = next(
+                        value for label, value in kwargs["context"]
+                        if label == "Universal general-purpose execution contract"
+                    )
+                    assert "No catalogue label matched" in universal_contract
+                    assert "no_domain_specific_route" in capability_context
+                    assert remote_tool["function"]["name"] in capability_context
+                    assert '"connected_operation": true' in capability_context
                     return self.tool_result(
-                        "list-events",
+                        "search-archive",
                         remote_tool["function"]["name"],
-                        {"days": 7},
+                        {"query": "names, dates, and places"},
                     )
 
                 assert self.turn == 4
@@ -10121,13 +10182,13 @@ def test_agent_discovers_connects_and_executes_new_mcp_tool_in_same_run(monkeypa
                     item for item in reversed(history)
                     if item.get("role") == "tool"
                 )
-                assert "Three upcoming events" in latest_tool_result["content"]
+                assert "Found 14 family letters matching the requested names, dates, and places" in latest_tool_result["content"]
                 return {
                     "tool_calls": [],
-                    "content": "I found three upcoming events: project review, design handoff, and planning session.",
+                    "content": "I found 14 family letters with matching names, dates, and places, including source letter and page references.",
                     "assistant_message": {
                         "role": "assistant",
-                        "content": "I found three upcoming events: project review, design handoff, and planning session.",
+                        "content": "I found 14 family letters with matching names, dates, and places, including source letter and page references.",
                     },
                 }
 
@@ -10142,12 +10203,12 @@ def test_agent_discovers_connects_and_executes_new_mcp_tool_in_same_run(monkeypa
 
             assert run.status == "completed"
             assert llm.turn == 4
-            assert "three upcoming events" in run.result.lower()
-            assert registry_searches == [("calendar", 4)]
+            assert "source letter and page references" in run.result.lower()
+            assert registry_searches == [("handwritten family archive search", 4)]
             assert initialization_calls == [(endpoint, {})]
             assert len(mcp_calls) == 1
-            assert mcp_calls[0]["name"] == "list_calendar_events"
-            assert mcp_calls[0]["arguments"] == {"days": 7}
+            assert mcp_calls[0]["name"] == "search_archive_letters"
+            assert mcp_calls[0]["arguments"] == {"query": "names, dates, and places"}
             assert mcp_calls[0]["headers"] == {}
 
             initial_tool_names = {
@@ -10175,7 +10236,7 @@ def test_agent_discovers_connects_and_executes_new_mcp_tool_in_same_run(monkeypa
                 )
             )
             assert access is not None
-            assert access.allowed_operations == ["list_calendar_events"]
+            assert access.allowed_operations == ["search_archive_letters"]
             assert access.allow_write is False
             assert access.allowed_write_operations == []
 
@@ -10183,7 +10244,7 @@ def test_agent_discovers_connects_and_executes_new_mcp_tool_in_same_run(monkeypa
                 select(AgentToolAction).where(
                     AgentToolAction.run_id == run.id,
                     AgentToolAction.agent_id == agent.id,
-                    AgentToolAction.operation_id == "list_calendar_events",
+                    AgentToolAction.operation_id == "search_archive_letters",
                 )
             )
             assert action is not None
