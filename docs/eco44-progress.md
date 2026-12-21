@@ -22,7 +22,7 @@ Core agent/runtime capabilities include:
 - Non-exhaustive capability classification and task-aware tool routing. Unclassified work remains valid; the agent receives the full exposed tool inventory.
 - Independent agent runs, connected DAG execution, bounded specialist delegation, context/memory handoffs, durable checkpoints, and recovery.
 - Iterative tool execution with duplicate-action suppression, execution leases, per-step tool-call limits, tool-result checkpoints, and post-execution verification.
-- Kernel readiness diagnostics at `GET /api/v1/readiness`, provider credential checks, provider inference preflight, and paginated all-agent plan/generate/verify preflight.
+- Kernel readiness diagnostics at `GET /api/v1/readiness`, provider credential checks, single-agent and paginated all-agent provider inference preflight, and paginated all-agent plan/generate/verify preflight.
 - General-purpose agent prompts. Task-specific research or review runs can impose read-only boundaries without changing the persistent agent's broad capability contract.
 
 The income workflow supports source discovery, evidence-based assessment, owner-confirmed qualification, preparation and approval of an exact proposal, owner-mediated submission records, delivery and milestones, invoice approval/issue, and reconciliation against authenticated payout-ledger events. It does not treat an opportunity lead or estimated amount as revenue.
@@ -33,6 +33,17 @@ The agent runtime previously stopped after eight tool-enabled model turns with a
 
 A regression test exercises eight distinct read-only tool calls and verifies that their final results reach the tool-free synthesis pass. The existing maximum of eight tool-enabled decision turns and twelve external tool calls per agent step remains unchanged. Both ceilings now use the same tool-free synthesis path, and a second regression test verifies synthesis after a single twelve-call batch.
 
+## This update: bounded provider validation across all agents
+
+The explicit provider preflight can now test every enabled agent's selected model and matching provider rather than silently choosing only the first compatible agent. The new `--all-agents` mode runs one tool-free 32-token inference sequentially for up to 10 agents per invocation, records individual model/provider/latency outcomes, continues after an agent-specific failure, and reports passed/failed counts plus `next_offset` for pagination. A missing provider or unreadable credential is reported against that agent; it does not suppress checks for the other agents.
+
+Example:
+```bash
+docker compose exec backend python -m app.provider_preflight --all-agents
+docker compose exec backend python -m app.provider_preflight --all-agents --max-agents 10 --offset 10
+```
+Use the returned `next_offset` for the next batch. A batch can pass while the overall status remains partial because other agents have not yet been tested. Each selected agent triggers a real provider request and may consume provider quota or incur charges. This check verifies model inference only; it does not validate that agent's complete tool-enabled task path.
+
 ## Income review deliverables
 
 Each opportunity can be reviewed by an existing general-purpose agent in a dedicated persistent workflow session. The dashboard can load recent review reports, reopen the exact session, and export or copy completed reports as Markdown with source URL, run ID, status, timestamp, final report, and recorded step errors. This is research output only; it does not advance qualification, submission, invoice, or cash-ledger states.
@@ -41,7 +52,7 @@ The default Income Scout remains a general-purpose agent. Its scheduled discover
 
 ## Validation
 
-The previous branch head `abb3a9e57d6b08607766777dcb708969fb16a347` passed full pull-request validation [run 50746269171](https://github.com/ldc902/AI-ecosystem/actions/runs/50746269171): **1,198 backend tests passed with 6 warnings**, frontend type-check and production build/runtime smoke, isolated browser smoke, and isolated sandbox checks. Its push run [50746264323](https://github.com/ldc902/AI-ecosystem/actions/runs/50746264323) passed frontend checks; backend/browser/sandbox suites were skipped by the push component filter.
+The previous branch head `abb3a9e57d6b08607766777dcb708969fb16a347` passed full pull-request validation [run 50746269171](https://github.com/ldc902/AI-ecosystem/actions/runs/50746269171): **1,198 backend tests passed with 6 warnings**, frontend type-check and production build/runtime smoke, isolated browser smoke, and isolated sandbox checks. Commit `2be0bd4` also passed both push and pull-request checks [PR run 50748091577](https://github.com/ldc902/AI-ecosystem/actions/runs/50748091577), including backend, frontend, browser, and sandbox validation. Its push run [50746264323](https://github.com/ldc902/AI-ecosystem/actions/runs/50746264323) passed frontend checks; backend/browser/sandbox suites were skipped by the push component filter.
 
 The first validation of commit `25b3107` passed frontend, browser, and sandbox checks but failed one new regression test because its fixture omitted the enabled stub provider row. That prevented the independent verifier from running and correctly left the test run partial. Commit `ee6fd68` fixes the fixture; the validation of that correction is being checked. The current change extends the same tool-free synthesis to the separate twelve-call ceiling and adds a regression test for a twelve-call batch.
 

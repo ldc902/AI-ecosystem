@@ -230,6 +230,180 @@ def test_provider_preflight_reports_missing_or_disabled_agent_and_provider():
 
 
 
+
+def test_all_agent_provider_preflight_checks_each_enabled_model_sequentially(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        monkeypatch.setattr(provider_preflight, "decrypt_secret", lambda value: "decrypted-test-key")
+        agents = [
+            _agent(agent_id="agent-a", model="openai/gpt-a"),
+            _agent(agent_id="agent-b", model="ollama/qwen3:1.7b"),
+            _agent(agent_id="agent-c", model="openai/gpt-c"),
+        ]
+        providers = [
+            _provider("openai"),
+            _provider("ollama", api_base="http://ollama:11434", api_key_encrypted=None),
+        ]
+
+        class PerAgentLLM:
+            def __init__(self):
+                self.calls = []
+                self.active = 0
+                self.max_active = 0
+
+            async def complete(self, **kwargs):
+                self.active += 1
+                self.max_active = max(self.max_active, self.active)
+                self.calls.append({
+                    "agent_id": kwargs["agent"].id,
+                    "provider_type": kwargs["provider"].provider_type,
+                    "max_tokens": kwargs["max_tokens"],
+                })
+                self.active -= 1
+                return "ECOSYSTEM_PROVIDER_OK"
+
+        llm = PerAgentLLM()
+        async with sessions() as session:
+            session.add_all([*agents, *providers])
+            await session.commit()
+            before = await session.scalar(select(func.count(Agent.id)))
+
+            result = await provider_preflight.run_all_agents_provider_preflight(
+                session,
+                max_agents=10,
+                llm_service=llm,
+            )
+
+            after = await session.scalar(select(func.count(Agent.id)))
+            assert result["status"] == "passed"
+            assert result["batch_status"] == "passed"
+            assert result["enabled_agent_count"] == 3
+            assert result["selected_agent_count"] == 3
+            assert result["passed_agent_count"] == 3
+            assert result["failed_agent_count"] == 0
+            assert result["next_offset"] is None
+            assert result["sequential_execution"] is True
+            assert [call["agent_id"] for call in llm.calls] == ["agent-a", "agent-b", "agent-c"]
+            assert [call["provider_type"] for call in llm.calls] == ["openai", "ollama", "openai"]
+            assert all(call["max_tokens"] == 32 for call in llm.calls)
+            assert llm.max_active == 1
+            assert before == after == 3
+            assert "decrypted-test-key" not in str(result)
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_all_agent_provider_preflight_supports_bounded_offsets(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        monkeypatch.setattr(provider_preflight, "decrypt_secret", lambda value: "decrypted-test-key")
+        agents = [
+            _agent(agent_id=f"agent-{letter}", model="openai/gpt-test")
+            for letter in "abcd"
+        ]
+        llm = RecordingLLM()
+        async with sessions() as session:
+            session.add_all([*agents, _provider()])
+            await session.commit()
+
+            first = await provider_preflight.run_all_agents_provider_preflight(
+                session, max_agents=2, offset=0, llm_service=llm,
+            )
+            assert first["status"] == "partial"
+            assert first["batch_status"] == "passed"
+            assert first["enabled_agent_count"] == 4
+            assert first["selected_agent_count"] == 2
+            assert first["agents_not_in_batch_count"] == 2
+            assert first["agents_remaining_after_batch"] == 2
+            assert first["next_offset"] == 2
+            assert [call["agent"].id for call in llm.calls] == ["agent-a", "agent-b"]
+
+            llm.calls.clear()
+            second = await provider_preflight.run_all_agents_provider_preflight(
+                session, max_agents=2, offset=2, llm_service=llm,
+            )
+            assert second["status"] == "partial"
+            assert second["batch_status"] == "passed"
+            assert second["selected_agent_count"] == 2
+            assert second["agents_remaining_after_batch"] == 0
+            assert second["next_offset"] is None
+            assert [call["agent"].id for call in llm.calls] == ["agent-c", "agent-d"]
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_all_agent_provider_preflight_continues_after_one_agent_fails(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        monkeypatch.setattr(provider_preflight, "decrypt_secret", lambda value: "decrypted-test-key")
+        agents = [
+            _agent(agent_id="agent-a", model="openai/gpt-test"),
+            _agent(agent_id="agent-b", model="missing/gpt-test"),
+            _agent(agent_id="agent-c", model="openai/gpt-test"),
+        ]
+
+        class MixedResultLLM:
+            def __init__(self):
+                self.calls = []
+
+            async def complete(self, **kwargs):
+                self.calls.append(kwargs["agent"].id)
+                if kwargs["agent"].id == "agent-c":
+                    raise RuntimeError("private provider detail")
+                return "ECOSYSTEM_PROVIDER_OK"
+
+        llm = MixedResultLLM()
+        async with sessions() as session:
+            session.add_all([*agents, _provider()])
+            await session.commit()
+            result = await provider_preflight.run_all_agents_provider_preflight(
+                session, llm_service=llm,
+            )
+
+            assert result["status"] == "partial"
+            assert result["batch_status"] == "partial"
+            assert result["passed_agent_count"] == 1
+            assert result["failed_agent_count"] == 2
+            assert [item["agent_id"] for item in result["results"]] == [
+                "agent-a", "agent-b", "agent-c",
+            ]
+            assert result["results"][1]["code"] == "no_enabled_matching_provider"
+            assert result["results"][2]["code"] == "provider_inference_failed"
+            assert "private provider detail" not in str(result)
+            assert llm.calls == ["agent-a", "agent-c"]
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_all_agent_provider_preflight_rejects_invalid_batch_bounds():
+    async def scenario():
+        with pytest.raises(ValueError, match="max_agents must be an integer"):
+            await provider_preflight.run_all_agents_provider_preflight(
+                None, max_agents=11,
+            )
+        with pytest.raises(ValueError, match="offset must be a non-negative integer"):
+            await provider_preflight.run_all_agents_provider_preflight(
+                None, offset=-1,
+            )
+
+    asyncio.run(scenario())
+
+
 def test_provider_preflight_benchmark_reports_warmup_and_measured_latency_without_writes(monkeypatch):
     async def scenario():
         engine, sessions = _database()

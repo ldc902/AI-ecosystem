@@ -219,6 +219,142 @@ async def run_provider_preflight(
 
 
 
+
+MAX_ALL_AGENT_PROVIDER_PREFLIGHTS = 10
+
+
+async def run_all_agents_provider_preflight(
+    session: AsyncSession,
+    *,
+    max_agents: int = MAX_ALL_AGENT_PROVIDER_PREFLIGHTS,
+    offset: int = 0,
+    llm_service: Any | None = None,
+) -> dict[str, Any]:
+    """Run one tool-free inference check per enabled agent in a bounded batch.
+
+    Requests are deliberately sequential to avoid saturating local inference
+    servers and to preserve an unambiguous per-agent latency/result record.
+    """
+    if type(max_agents) is not int or not 1 <= max_agents <= MAX_ALL_AGENT_PROVIDER_PREFLIGHTS:
+        raise ValueError(
+            f"max_agents must be an integer between 1 and {MAX_ALL_AGENT_PROVIDER_PREFLIGHTS}"
+        )
+    if type(offset) is not int or offset < 0:
+        raise ValueError("offset must be a non-negative integer")
+
+    enabled_agent_ids = list((await session.scalars(
+        select(Agent.id)
+        .where(Agent.enabled.is_(True))
+        .order_by(Agent.id.asc())
+    )).all())
+    enabled_count = len(enabled_agent_ids)
+    if not enabled_agent_ids:
+        return {
+            "status": "failed",
+            "batch_status": "failed",
+            "code": "no_enabled_agent",
+            "tool_free": True,
+            "sequential_execution": True,
+            "enabled_agent_count": 0,
+            "selected_agent_count": 0,
+            "passed_agent_count": 0,
+            "failed_agent_count": 0,
+            "agents_not_in_batch_count": 0,
+            "agents_remaining_after_batch": 0,
+            "next_offset": None,
+            "results": [],
+            "message": "Create or enable an agent before running provider preflight.",
+        }
+    if offset >= enabled_count:
+        return {
+            "status": "failed",
+            "batch_status": "failed",
+            "code": "agent_batch_offset_out_of_range",
+            "tool_free": True,
+            "sequential_execution": True,
+            "enabled_agent_count": enabled_count,
+            "selected_agent_count": 0,
+            "passed_agent_count": 0,
+            "failed_agent_count": 0,
+            "agents_not_in_batch_count": enabled_count,
+            "agents_remaining_after_batch": 0,
+            "next_offset": None,
+            "results": [],
+            "message": "The requested batch offset is beyond the enabled-agent list.",
+        }
+
+    selected_agent_ids = enabled_agent_ids[offset:offset + max_agents]
+    service = llm_service or LLMService()
+    results: list[dict[str, Any]] = []
+    for selected_agent_id in selected_agent_ids:
+        results.append(await run_provider_preflight(
+            session,
+            agent_id=selected_agent_id,
+            llm_service=service,
+        ))
+
+    passed_count = sum(result.get("status") == "passed" for result in results)
+    failed_count = sum(result.get("status") == "failed" for result in results)
+    selected_count = len(selected_agent_ids)
+    remaining_count = max(0, enabled_count - offset - selected_count)
+    untested_count = enabled_count - selected_count
+    batch_passed = passed_count == selected_count and failed_count == 0
+    batch_status = (
+        "passed" if batch_passed
+        else "failed" if passed_count == 0
+        else "partial"
+    )
+    full_population_covered = offset == 0 and selected_count == enabled_count
+    aggregate_status = (
+        "passed" if full_population_covered and batch_passed
+        else "partial" if passed_count > 0
+        else "failed"
+    )
+    total_latency_ms = sum(
+        int(result.get("latency_ms") or 0)
+        for result in results
+    )
+    latencies = [
+        int(result["latency_ms"])
+        for result in results
+        if result.get("status") == "passed" and isinstance(result.get("latency_ms"), int)
+    ]
+
+    return {
+        "status": aggregate_status,
+        "batch_status": batch_status,
+        "code": (
+            "all_agent_provider_preflights_succeeded"
+            if aggregate_status == "passed"
+            else "all_agent_provider_preflights_partial"
+            if aggregate_status == "partial"
+            else "all_agent_provider_preflights_failed"
+        ),
+        "tool_free": True,
+        "sequential_execution": True,
+        "enabled_agent_count": enabled_count,
+        "selected_agent_count": selected_count,
+        "passed_agent_count": passed_count,
+        "failed_agent_count": failed_count,
+        "agents_before_offset": offset,
+        "agents_not_in_batch_count": untested_count,
+        "agents_remaining_after_batch": remaining_count,
+        "next_offset": offset + selected_count if remaining_count else None,
+        "max_agents": max_agents,
+        "total_latency_ms": total_latency_ms,
+        "average_latency_ms": round(total_latency_ms / len(latencies)) if latencies else None,
+        "results": results,
+        "message": (
+            "Every enabled agent completed one tool-free provider inference check."
+            if aggregate_status == "passed"
+            else (
+                f"This batch {batch_status}; {untested_count} enabled agents were not included. "
+                "Use next_offset to continue through the stable enabled-agent list."
+            )
+        ),
+    }
+
+
 async def run_provider_preflight_benchmark(
     session: AsyncSession,
     *,
@@ -322,11 +458,20 @@ async def run_provider_preflight_benchmark(
 async def _run_cli(
     agent_id: str | None,
     *,
+    all_agents: bool = False,
+    max_agents: int = MAX_ALL_AGENT_PROVIDER_PREFLIGHTS,
+    offset: int = 0,
     runs: int = 1,
     warmup_runs: int = 0,
 ) -> int:
     async with SessionLocal() as session:
-        if runs == 1 and warmup_runs == 0:
+        if all_agents:
+            result = await run_all_agents_provider_preflight(
+                session,
+                max_agents=max_agents,
+                offset=offset,
+            )
+        elif runs == 1 and warmup_runs == 0:
             result = await run_provider_preflight(session, agent_id=agent_id)
         else:
             result = await run_provider_preflight_benchmark(
@@ -343,32 +488,68 @@ async def _run_cli(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Run one provider check or a bounded repeated latency benchmark."
+        description="Run one provider check, a bounded latency benchmark, or a sequential all-agent batch."
+    )
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument(
+        "--agent-id",
+        help="Enabled agent to test. Without an agent selection, the first enabled agent with a matching provider is tested.",
+    )
+    selection.add_argument(
+        "--all-agents",
+        action="store_true",
+        help="Run one tool-free provider inference check for a bounded batch of enabled agents.",
     )
     parser.add_argument(
-        "--agent-id",
-        help="Enabled agent to test. Without this option, the first enabled agent "
-        "with a matching enabled provider is selected.",
+        "--max-agents",
+        type=int,
+        default=MAX_ALL_AGENT_PROVIDER_PREFLIGHTS,
+        help=f"Maximum agents tested with --all-agents (1-{MAX_ALL_AGENT_PROVIDER_PREFLIGHTS}; default: {MAX_ALL_AGENT_PROVIDER_PREFLIGHTS}).",
+    )
+    parser.add_argument(
+        "--offset",
+        type=int,
+        default=0,
+        help="Zero-based offset into the stable enabled-agent list; use next_offset from the previous batch.",
     )
     parser.add_argument(
         "--runs",
         type=int,
         default=1,
-        help="Measured inference requests (1-20); default preserves the single-request check.",
+        help="Measured inference requests for a single agent (1-20); default preserves the single-request check.",
     )
     parser.add_argument(
         "--warmup-runs",
         type=int,
         default=0,
-        help="Warm-up requests excluded from statistics (0-5); each still calls the provider.",
+        help="Warm-up requests for a single agent (0-5); each still calls the provider.",
     )
     args = parser.parse_args()
+    if not 1 <= args.max_agents <= MAX_ALL_AGENT_PROVIDER_PREFLIGHTS:
+        parser.error(
+            f"--max-agents must be between 1 and {MAX_ALL_AGENT_PROVIDER_PREFLIGHTS}"
+        )
+    if args.offset < 0:
+        parser.error("--offset must be a non-negative integer")
     if not 1 <= args.runs <= 20:
         parser.error("--runs must be between 1 and 20.")
     if not 0 <= args.warmup_runs <= 5:
         parser.error("--warmup-runs must be between 0 and 5.")
+    if not args.all_agents and args.max_agents != MAX_ALL_AGENT_PROVIDER_PREFLIGHTS:
+        parser.error("--max-agents can be used only with --all-agents")
+    if not args.all_agents and args.offset != 0:
+        parser.error("--offset can be used only with --all-agents")
+    if args.all_agents and (args.runs != 1 or args.warmup_runs != 0):
+        parser.error("--runs and --warmup-runs cannot be used with --all-agents")
     return asyncio.run(
-        _run_cli(args.agent_id, runs=args.runs, warmup_runs=args.warmup_runs)
+        _run_cli(
+            args.agent_id,
+            all_agents=args.all_agents,
+            max_agents=args.max_agents,
+            offset=args.offset,
+            runs=args.runs,
+            warmup_runs=args.warmup_runs,
+        )
     )
 
 
