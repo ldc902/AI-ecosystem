@@ -30,7 +30,7 @@ LangGraph, Dify, n8n, and hosted agent platforms are candidates for targeted int
 - Validate real provider/tool calls, human approval/revision cycles, concurrency and recovery under load, and the payment provider's signed webhook contract in a controlled environment.
 - Verify commercial platform terms, deployment capacity, abuse controls, support, and cost limits before offering multi-tenant or customer-facing service.
 
-A green readiness `status` means the database is reachable and migrations match the checked-out application. `execution_ready` additionally requires at least one enabled agent and one configured language-model provider. The readiness endpoint is protected by the normal application API-key middleware when `APP_API_KEY` is set.
+A green readiness `status` means the database is reachable and migrations match the checked-out application. `execution_ready` additionally requires at least one enabled agent whose selected model prefix exactly matches an enabled, configured language-model provider. Non-Ollama providers require a non-empty saved credential field; Ollama requires a non-empty API base URL and can run without an API key. Partial agent/provider coverage is reported as a warning. This is a saved-configuration check, not a credential-decryption, network-connectivity, or live-inference test. The readiness endpoint is protected by the normal application API-key middleware when `APP_API_KEY` is set.
 
 ## Start the stack
 
