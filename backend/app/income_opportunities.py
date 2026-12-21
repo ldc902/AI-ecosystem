@@ -224,15 +224,15 @@ def build_income_research_query(
     # Keep media-related directions only when they describe actual paid work or
     # monetization (jobs, licensing, sales, commissions, and similar activity).
     media_query = bool(re.search(
-        r"\\b(?:film|films|movie|movies|documentary|documentaries|book|books|dvd|poster|"
-        r"director|distributor|soundtrack|cast|awards?)\\b",
+        r"\b(?:film|films|movie|movies|documentary|documentaries|book|books|dvd|poster|"
+        r"director|distributor|soundtrack|cast|awards?)\b",
         normalized_query,
         re.IGNORECASE,
     ))
     media_income_activity = bool(re.search(
-        r"\\b(?:job|jobs|employment|salary|wage|paid|freelance|contract work|client work|"
-        r"bounty|affiliate|royalt\\w*|licens\\w*|sell|selling|monetiz\\w*|marketplace|"
-        r"customer|commission|payout|make money from|earn money from)\\b",
+        r"\b(?:job|jobs|employment|salary|wage|paid|freelance|contract work|client work|"
+        r"bounty|affiliate|royalt\w*|licens\w*|sell|selling|monetiz\w*|marketplace|"
+        r"customer|commission|payout|make money from|earn money from)\b",
         normalized_query,
         re.IGNORECASE,
     ))
