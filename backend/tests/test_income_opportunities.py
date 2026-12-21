@@ -133,3 +133,21 @@ def test_opportunity_estimate_rejects_overflow_in_derived_metrics():
             "downside_risk": 0,
         })
 
+
+
+
+def test_income_intent_does_not_confuse_documentary_title_with_income_request():
+    assert is_income_related_task("Let's make money")
+    assert not is_income_related_task("Summarize the documentary Let's Make Money")
+    assert not is_income_related_task("Who directed the film Let's Make Money?")
+
+
+def test_income_research_query_anchors_short_goals_to_actionable_opportunities():
+    from app.income_opportunities import build_income_research_query
+
+    query = build_income_research_query("Let's make money", "Let's make money")
+    assert "User income goal: Let's make money" in query
+    assert "actionable, lawful, current ways to earn income" in query
+    assert "remote jobs" in query
+    assert "payout methods" in query
+    assert "rather than entertainment or media-title matches" in query

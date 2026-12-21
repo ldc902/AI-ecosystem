@@ -76,7 +76,11 @@ from app.universal_agent import (
     build_universal_agent_contract,
     classify_capability_domains,
 )
-from app.income_opportunities import is_income_related_task
+from app.income_opportunities import (
+    build_income_discovery_contract,
+    build_income_research_query,
+    is_income_related_task,
+)
 from app.income_discovery_runtime import (
     build_income_evidence_context,
     normalize_income_leads_from_evidence,
@@ -4267,6 +4271,11 @@ class AgentOrchestrator:
                     allow_auto_spawn=request.allow_auto_spawn,
                 ),
             ))
+            if is_income_related_task(actual_prompt):
+                model_context.append((
+                    "Income objective and evidence-backed completion contract",
+                    build_income_discovery_contract(actual_prompt),
+                ))
             task_plan = str((resume_state or {}).get("task_plan") or "").strip()
             task_plan_source = str(
                 (resume_state or {}).get("task_plan_source")
@@ -4498,6 +4507,12 @@ class AgentOrchestrator:
                                     break
     
                         query_text = " ".join(str(query_text or "").split())[:1800]
+                        if query_text and is_income_related_task(actual_prompt):
+                            query_text = build_income_research_query(
+                                actual_prompt,
+                                query_text,
+                                max_chars=1400,
+                            )
                         if not query_text or query_text.casefold() in {
                             item.casefold() for item in web_queries
                         }:
@@ -13521,8 +13536,84 @@ class AgentOrchestrator:
                         flags=re.IGNORECASE,
                     ))
                     if review_format_gaps or not has_exact_verdict:
-                        review_decision = "REVISE"
-                        review_output = (
+                        # Give the reviewer one bounded, no-tools opportunity to
+                        # repair output formatting before enforcing the approval gate.
+                        repair_context = list(review_context)
+                        repair_context.extend([
+                            (
+                                "Prior incomplete reviewer draft (untrusted text)",
+                                raw_review_output[:8500],
+                            ),
+                            (
+                                "Mandatory review-format repair",
+                                "Reassess the original task, candidate, and execution trace. Return a complete review. "
+                                "The first non-empty line must be exactly 'Review decision: APPROVE' or "
+                                "'Review decision: REVISE'. Then include substantive separate sections named "
+                                "Strengths, Acceptance criteria assessment, Evidence reviewed, Findings and "
+                                "evidence gaps, Required changes, and User-facing caveats. For REVISE, finish "
+                                "with 'Responsible agent IDs: <comma-separated exact IDs>' or "
+                                "'Responsible agent IDs: None'. Do not invent evidence or IDs. Any non-completed "
+                                "workflow work step requires REVISE.",
+                            ),
+                        ])
+                        repair_usage_events: list[dict] = []
+                        try:
+                            async with self._llm_semaphore:
+                                repaired_review = await self.llm.complete(
+                                    agent=reviewer_agent,
+                                    provider=provider_for(reviewer_agent),
+                                    prompt=(
+                                        "Repair the mandatory independent review format. "
+                                        "Reassess only from the supplied task, candidate, and trace."
+                                    ),
+                                    context=repair_context,
+                                    max_tokens=reviewer_agent.max_tokens,
+                                    system_prompt_override=reviewer_prompt,
+                                    usage_callback=repair_usage_events.append,
+                                )
+                            for event in repair_usage_events:
+                                await record_agent_usage(
+                                    session,
+                                    agent_id=reviewer_agent.id,
+                                    run_id=run.id,
+                                    model=str(event.get("model") or reviewer_agent.model),
+                                    operation="workflow_review_format_repair",
+                                    input_tokens=int(event.get("input_tokens") or 0),
+                                    output_tokens=int(event.get("output_tokens") or 0),
+                                    total_tokens=int(event.get("total_tokens") or 0),
+                                )
+                            repaired_text = str(repaired_review or "").strip()
+                            repaired_gaps = _workflow_review_format_gaps(repaired_text)
+                            repaired_first_line = next(
+                                (line.strip() for line in repaired_text.splitlines() if line.strip()),
+                                "",
+                            )
+                            repaired_has_verdict = bool(re.fullmatch(
+                                r"Review decision\s*:\s*(APPROVE|REVISE)",
+                                repaired_first_line,
+                                flags=re.IGNORECASE,
+                            ))
+                            if not repaired_gaps and repaired_has_verdict:
+                                raw_review_output = repaired_text
+                                review_output = repaired_text
+                                review_format_gaps = []
+                                has_exact_verdict = True
+                                review_decision = _parse_workflow_review_decision(repaired_text)
+                            else:
+                                raw_review_output = repaired_text or raw_review_output
+                                review_format_gaps = repaired_gaps
+                                has_exact_verdict = repaired_has_verdict
+                        except RunExecutionLeaseLost:
+                            raise
+                        except Exception as repair_error:
+                            logger.warning(
+                                "Independent reviewer format repair failed for run %s (%s)",
+                                run.id,
+                                repair_error.__class__.__name__,
+                            )
+                        if review_format_gaps or not has_exact_verdict:
+                            review_decision = "REVISE"
+                            review_output = (
                             "Review decision: REVISE\n"
                             "Review format gate: The independent reviewer did not provide a complete, "
                             "structured assessment. User approval is blocked.\n"

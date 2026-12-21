@@ -1762,6 +1762,7 @@ def test_post_execution_verification_fails_closed_on_missing_checks_or_failed_ev
             "blockers": [],
         }),
         "The verifier did not return JSON.",
+        "The verifier still did not return JSON.",
     ]
 
     async def fake_acompletion(**kwargs):
@@ -1915,3 +1916,77 @@ Verification and completion criteria: Confirm every required result.
     assert result["verified"] is False
     assert result["decision"] == "INCOMPLETE"
     assert "500 characters" in result["blockers"][0]
+
+
+
+def test_post_execution_verifier_repairs_invalid_json_once(monkeypatch):
+    responses = [
+        "The verifier response was not valid structured output.",
+        json.dumps({
+            "decision": "VERIFIED",
+            "summary": "The requested result is supported by the recorded evidence.",
+            "checks": [{
+                "criterion": "Report the verified calculation and its assumptions.",
+                "status": "VERIFIED",
+                "evidence": "The supplied candidate contains the calculation and the tool transcript contains its input values.",
+            }],
+            "blockers": [],
+        }),
+    ]
+    captured = []
+
+    async def fake_acompletion(**kwargs):
+        captured.append(kwargs)
+        content = responses.pop(0)
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=content), finish_reason="stop")]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="agent-verification-format-repair",
+        name="Verification agent",
+        model="stub/verification-model",
+        system_prompt="Verify the assigned deliverable carefully.",
+    )
+    provider = ProviderRuntime(
+        provider_type="stub",
+        api_base=None,
+        api_key="test-key",
+        enabled=True,
+    )
+    usage = []
+    plan = (
+        "Goal: Calculate and report the result.\n"
+        "Acceptance criteria: Report the verified calculation and its assumptions.\n"
+        "Known constraints and context: Use supplied inputs.\n"
+        "Unknowns and prerequisites: None material.\n"
+        "Ordered strategy: 1. Calculate the result. 2. Check the inputs.\n"
+        "Risks, permissions and approval gates: Do not invent evidence.\n"
+        "Verification and completion criteria: Confirm the calculation."
+    )
+    result = asyncio.run(
+        LLMService().verify_task_result(
+            agent=agent,
+            provider=provider,
+            prompt="Calculate and report the result.",
+            task_plan=plan,
+            candidate_output="The calculation is complete and the assumptions are listed.",
+            tool_history=[{
+                "role": "tool",
+                "tool_call_id": "calc-1",
+                "content": "Inputs and result were recorded.",
+            }],
+            usage_callback=usage.append,
+        )
+    )
+
+    assert result["verified"] is True
+    assert result["decision"] == "VERIFIED"
+    assert len(captured) == 2
+    assert [event["operation"] for event in usage] == [
+        "task_verification",
+        "task_verification_format_repair",
+    ]
+    assert "FORMAT REPAIR REQUIRED" in captured[1]["messages"][1]["content"]
+    assert "tools" not in captured[1]

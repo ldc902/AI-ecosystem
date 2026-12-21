@@ -2167,3 +2167,16 @@ def test_kernel_fallback_routes_task_specific_domains_to_its_execution_work_unit
     domains = set(execution_units[0]["capability_domains"])
     assert {"engineering", "games", "integrations", "communications", "creation", "finance"} <= domains
     assert "games" not in record["work_units"][0]["capability_domains"]
+
+
+
+def test_income_goal_fallback_plan_has_income_specific_acceptance_criteria():
+    plan = build_fallback_task_plan("Let's make money")
+
+    assert _task_plan_has_required_sections(plan)
+    assert "income objective" in plan.lower()
+    assert "actionable income opportunities" in plan.lower()
+    assert "film, book, or other title" in plan.lower()
+    assert "time-to-payment" in plan.lower()
+    assert "amounts earned, approved, and actually received" in plan.lower()
+    assert "Do not spend, purchase, invest, trade" in plan

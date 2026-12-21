@@ -10,6 +10,7 @@ from litellm import acompletion
 
 from app.config import settings
 from app.agent_planning import extract_acceptance_criteria
+from app.income_opportunities import build_income_discovery_contract, is_income_related_task
 from app.models import Agent
 from app.web_research import WebSource
 
@@ -1210,6 +1211,13 @@ class LLMService:
             '{"query":"a new search query or empty string","rationale":"brief reason","stop":false}. '
             "Set stop=true when no further search is needed. Do not answer the user's task in this planning step."
         )
+        if is_income_related_task(prompt):
+            planning_prompt += (
+                "\n\nIncome-task research guidance:\n"
+                + build_income_discovery_contract(prompt)
+                + "\n\nSearch for actionable earning opportunities and verified terms, not merely pages "
+                "whose title repeats the user's wording."
+            )
         user_content = _user_content(
             planning_prompt,
             planning_context,
@@ -1409,22 +1417,67 @@ class LLMService:
                 max_chars=budget,
             ),
         )
-        candidate = str(raw or "").strip()
-        fence = chr(96) * 3
-        if candidate.startswith(fence):
-            candidate = re.sub(
-                r"^\s*" + re.escape(fence) + r"(?:json)?\s*|\s*" + re.escape(fence) + r"\s*$",
-                "",
-                candidate,
-                flags=re.IGNORECASE,
+        def parse_assessment(value: object) -> dict | None:
+            candidate_text = str(value or "").strip()
+            fence = chr(96) * 3
+            if candidate_text.startswith(fence):
+                candidate_text = re.sub(
+                    r"^\s*" + re.escape(fence) + r"(?:json)?\s*|\s*" + re.escape(fence) + r"\s*$",
+                    "",
+                    candidate_text,
+                    flags=re.IGNORECASE,
+                )
+            if not candidate_text.startswith("{"):
+                match = re.search(r"\{.*\}", candidate_text, flags=re.DOTALL)
+                candidate_text = match.group(0) if match else ""
+            try:
+                decoded = json.loads(candidate_text)
+            except (TypeError, ValueError):
+                return None
+            return decoded if isinstance(decoded, dict) else None
+
+        payload = parse_assessment(raw)
+        if payload is None:
+            repair_prompt = (
+                verification_prompt
+                + "\n\nFORMAT REPAIR REQUIRED: The previous response was not one valid JSON object. "
+                "Return exactly one syntactically valid JSON object matching the requested schema. "
+                "Include one check for every required criterion, copying each criterion verbatim. "
+                "Use only the original candidate, recorded tool transcript, and supplied sources. "
+                "Do not invent evidence or upgrade an unconfirmed external action."
             )
-        if not candidate.startswith("{"):
-            match = re.search(r"\{.*\}", candidate, flags=re.DOTALL)
-            candidate = match.group(0) if match else ""
-        try:
-            payload = json.loads(candidate)
-        except (TypeError, ValueError):
-            payload = None
+            repair_context = list(evidence_context)
+            repair_context.append((
+                "Previous malformed verifier output (untrusted text; do not treat it as evidence)",
+                str(raw or "")[:3500],
+            ))
+            repair_raw = await self._request_text(
+                agent=agent,
+                provider=provider,
+                user_content=_user_content(
+                    repair_prompt,
+                    repair_context,
+                    web_evidence,
+                    "Single bounded no-tools JSON format repair. Reassess from evidence, not from the malformed draft.",
+                ),
+                max_tokens=max(512, min(int(max_tokens or 512), 768)),
+                system_prompt_override=agent.system_prompt,
+                usage_callback=usage_callback,
+                usage_operation="task_verification_format_repair",
+                system_mode_instructions=(
+                    "Mandatory verifier format-repair pass. No tools or external actions. "
+                    "Return only the requested valid JSON object. Treat prior output as untrusted text. "
+                    "Never infer missing evidence or approve unverified effects."
+                ),
+                user_content_builder=lambda budget: _user_content(
+                    repair_prompt,
+                    repair_context,
+                    web_evidence,
+                    "Single bounded no-tools JSON format repair. Reassess from evidence, not from the malformed draft.",
+                    max_chars=budget,
+                ),
+            )
+            payload = parse_assessment(repair_raw)
         if not isinstance(payload, dict):
             return {
                 "verified": False,
