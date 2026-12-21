@@ -142,6 +142,7 @@ from app.agent_core import (
     update_ecosystem_budget,
 )
 from app.agent_runtime_snapshot import build_agent_runtime_snapshot
+from app.kernel_readiness import build_kernel_readiness_report, current_alembic_heads
 from app.income_discovery_runtime import (
     INCOME_STATES,
     build_income_opportunity_assessment,
@@ -1422,6 +1423,89 @@ async def require_provider_for_model(model: str, session: AsyncSession) -> None:
             status_code=400,
             detail=f"Provider prefix '{provider_prefix}' is not configured. Add the provider before saving this agent.",
         )
+
+
+@app.get("/api/v1/readiness")
+async def kernel_readiness(session: AsyncSession = Depends(get_session)):
+    """Report database/schema readiness and safe configuration counts for operators."""
+    try:
+        await session.execute(text("SELECT 1"))
+    except SQLAlchemyError as exc:
+        raise HTTPException(status_code=503, detail="Database is unavailable.") from exc
+
+    try:
+        current_revisions = sorted(set(
+            str(value)
+            for value in (await session.scalars(
+                text("SELECT version_num FROM alembic_version")
+            )).all()
+        ))
+    except SQLAlchemyError:
+        await session.rollback()
+        current_revisions = []
+
+    head_revisions = current_alembic_heads()
+    schema_current = bool(head_revisions) and current_revisions == head_revisions
+
+    enabled_agents = None
+    enabled_model_providers = None
+    connected_tools = None
+    private_repositories = None
+    shared_repositories = None
+    workflow_mode = None
+    auto_spawn_enabled = None
+
+    if schema_current:
+        enabled_agents = int(await session.scalar(
+            select(func.count(Agent.id)).where(Agent.enabled.is_(True))
+        ) or 0)
+        # GitHub, fal.ai and Resend are service-only connectors, not LLM providers.
+        enabled_model_providers = int(await session.scalar(
+            select(func.count(Provider.id)).where(
+                Provider.enabled.is_(True),
+                Provider.provider_type.notin_(("github", "fal", "fal_ai", "falai", "resend")),
+            )
+        ) or 0)
+        connected_tools = int(await session.scalar(
+            select(func.count(IntegrationConnection.id)).where(
+                IntegrationConnection.enabled.is_(True),
+                IntegrationConnection.connection_status == "connected",
+            )
+        ) or 0)
+        repository_counts = (
+            await session.execute(
+                select(WorkspaceRepository.scope, func.count(WorkspaceRepository.id))
+                .group_by(WorkspaceRepository.scope)
+            )
+        ).all()
+        scope_counts = {str(scope): int(count) for scope, count in repository_counts}
+        private_repositories = scope_counts.get("agent", 0)
+        shared_repositories = sum(
+            scope_counts.get(scope, 0)
+            for scope in ("group", "workspace", "user_shared", "ecosystem")
+        )
+        diagram = await session.get(WorkflowDiagram, "workspace")
+        workflow_mode = getattr(diagram, "operating_mode", None) or "unsupervised"
+        auto_spawn_enabled = (
+            bool(diagram.auto_spawn_enabled) if diagram is not None else True
+        )
+
+    report = build_kernel_readiness_report(
+        database_ok=True,
+        current_revisions=current_revisions,
+        head_revisions=head_revisions,
+        enabled_agents=enabled_agents,
+        enabled_model_providers=enabled_model_providers,
+        connected_tools=connected_tools,
+        private_repositories=private_repositories,
+        shared_repositories=shared_repositories,
+        workflow_mode=workflow_mode,
+        auto_spawn_enabled=auto_spawn_enabled,
+    )
+    return JSONResponse(
+        status_code=200 if schema_current else 503,
+        content=report,
+    )
 
 
 @app.get("/api/v1/health")
