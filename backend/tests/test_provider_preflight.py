@@ -239,9 +239,9 @@ def test_all_agent_provider_preflight_checks_each_enabled_model_sequentially(mon
 
         monkeypatch.setattr(provider_preflight, "decrypt_secret", lambda value: "decrypted-test-key")
         agents = [
-            _agent(agent_id="agent-a", model="openai/gpt-a"),
-            _agent(agent_id="agent-b", model="ollama/qwen3:1.7b"),
-            _agent(agent_id="agent-c", model="openai/gpt-c"),
+            _agent(agent_id="agent-a", model="openai/gpt-a", name="Provider Agent A"),
+            _agent(agent_id="agent-b", model="ollama/qwen3:1.7b", name="Provider Agent B"),
+            _agent(agent_id="agent-c", model="openai/gpt-c", name="Provider Agent C"),
         ]
         providers = [
             _provider("openai"),
@@ -306,7 +306,7 @@ def test_all_agent_provider_preflight_supports_bounded_offsets(monkeypatch):
 
         monkeypatch.setattr(provider_preflight, "decrypt_secret", lambda value: "decrypted-test-key")
         agents = [
-            _agent(agent_id=f"agent-{letter}", model="openai/gpt-test")
+            _agent(agent_id=f"agent-{letter}", model="openai/gpt-test", name=f"Provider Agent {letter.upper()}")
             for letter in "abcd"
         ]
         llm = RecordingLLM()
@@ -350,9 +350,9 @@ def test_all_agent_provider_preflight_continues_after_one_agent_fails(monkeypatc
 
         monkeypatch.setattr(provider_preflight, "decrypt_secret", lambda value: "decrypted-test-key")
         agents = [
-            _agent(agent_id="agent-a", model="openai/gpt-test"),
-            _agent(agent_id="agent-b", model="missing/gpt-test"),
-            _agent(agent_id="agent-c", model="openai/gpt-test"),
+            _agent(agent_id="agent-a", model="openai/gpt-test", name="Mixed Provider Agent A"),
+            _agent(agent_id="agent-b", model="missing/gpt-test", name="Mixed Provider Agent B"),
+            _agent(agent_id="agent-c", model="openai/gpt-test", name="Mixed Provider Agent C"),
         ]
 
         class MixedResultLLM:
