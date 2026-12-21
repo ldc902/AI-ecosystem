@@ -50,17 +50,27 @@ Each opportunity can be reviewed by an existing general-purpose agent in a dedic
 
 The default Income Scout remains a general-purpose agent. Its scheduled discovery task is scoped to public-source research for that invocation and cannot apply, contact, submit, publish, purchase, pay, or alter opportunity lifecycle state.
 
+## This update: evidence-backed run deliverable bundles
+
+Every run now has a single downloadable evidence bundle from the workflow session history. The API endpoint `GET /api/v1/runs/{run_id}/deliverables/archive` creates a ZIP containing the recorded request and result, an execution-trace JSON file, and persisted source/product files and binary image/video/audio assets linked to that exact run. The UI exposes this as **Export bundle** on each run listed in the active workflow session history; the download request uses the existing application API key.
+
+The bundle's `manifest.json` identifies each packaged evidence file by path, media type, byte size, and SHA-256 digest. Product file paths and stored binary encodings are revalidated before export. The archive has a 128 MiB uncompressed and compressed size limit, returns a clear error when the run is missing or an output is invalid, and preserves the run's recorded status so partial or failed work is not represented as completed. Outputs from other runs are not mixed into the bundle.
+
+The export intentionally excludes connector credentials, raw tool-action arguments, resumable execution checkpoints, and external media source URLs. Media whose bytes are not stored in the workspace is listed as unavailable in the manifest rather than fetched through an untrusted URL. The bundle is an audit and handoff aid, not independent proof that a customer accepted work or that income was received.
+
+Three backend regression tests cover run-scoped product/media inclusion, trace and manifest checksums, credential/source-URL exclusion, missing runs, unsafe legacy paths, and archive size limits. The frontend adds a per-run download control with in-progress and error feedback.
+
 ## Validation
 
-The current implementation revision `9393db8` passed full pull-request validation [run 50751116424](https://github.com/ldc902/AI-ecosystem/actions/runs/50751116424): **1,204 backend tests passed with 6 warnings**, frontend type-check and production build/runtime smoke, isolated browser smoke, and isolated sandbox checks. The same commit also passed the push backend suite [run 50751109201](https://github.com/ldc902/AI-ecosystem/actions/runs/50751109201). Four added tests specifically cover all-agent provider inference, sequential execution across model providers, stable pagination, continuing after individual agent failures, and invalid batch bounds.
+The full current implementation revision `b2b6341` passed pull-request validation [run 50753837531](https://github.com/ldc902/AI-ecosystem/actions/runs/50753837531): **1,207 backend tests passed with 6 warnings**, SQLite and PostgreSQL migration/recovery checks, frontend type-check and production build/runtime smoke, standalone Next.js Docker image and API-proxy smoke, isolated public-browser smoke, and isolated sandbox policy smoke. The same revision passed push validation [run 50753830421](https://github.com/ldc902/AI-ecosystem/actions/runs/50753830421), including frontend type-check/build and Docker/API-proxy smoke. The 3 new backend tests specifically exercise the run deliverables archive; the 1,204 existing tests continue passing.
 
-The first PR attempt for `9393db8` encountered a timing-sensitive assertion in the existing concurrent-specialist test; the targeted backend rerun passed. Earlier temporary failures during development were fixture-only and corrected before the successful run. Commit `2be0bd4` had also passed its full PR checks [run 50748091577](https://github.com/ldc902/AI-ecosystem/actions/runs/50748091577), with 1,198 backend tests and all other checks green.
+The previous implementation revision `9393db8` also passed its earlier full checks [PR run 50751116424](https://github.com/ldc902/AI-ecosystem/actions/runs/50751116424), with 1,204 backend tests and 6 warnings. The first PR attempt for that revision encountered a timing-sensitive assertion in the existing concurrent-specialist test; the targeted backend rerun passed. Earlier temporary fixture failures were corrected before successful validation. Commit `2be0bd4` had also passed its full PR checks [run 50748091577](https://github.com/ldc902/AI-ecosystem/actions/runs/50748091577), with 1,198 backend tests and all other checks green.
 
 ## Operational readiness
 
 The branch is not being represented as production-ready or as already generating income. Remaining verification includes:
 1. Run the all-agent plan/generate/verify preflight against the actual configured agents; resolve provider/configuration failures.
-2. Exercise representative harmless tool-enabled tasks and inspect real traces, generated artifacts, multi-agent handoffs, private/shared repository isolation, supervised review/revision, and checkpoint recovery.
+2. Exercise representative harmless tool-enabled tasks and inspect real traces, generated artifacts, multi-agent handoffs, private/shared repository isolation, supervised review/revision, checkpoint recovery, and exported run bundles from the deployed UI.
 3. Validate actual integration grants, OAuth, provider stability/latency, deployment infrastructure, monitoring, backup/restore, tenant isolation, security, load, and cost controls.
 4. Exercise the income lifecycle with test providers, source evidence, signed payout events, and a reconciled test payout before making any real-money claims.
 
