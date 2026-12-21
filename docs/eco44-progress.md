@@ -4,7 +4,7 @@
 **Active branch:** `eco44`  
 **Base branch:** `main`  
 **Base revision:** `e477b07e61f01a6cfeea2e37b9cec3daf1464112`  
-**Latest code-bearing revision reviewed:** `7f736837701a74ac1b2ab08f3310a4816c6e2587`  
+**Latest code-bearing revision reviewed:** `38883f070fb9090455183e34b642db85a963b80a`  
 **Latest fully validated code revision:** `7f736837701a74ac1b2ab08f3310a4816c6e2587` (full pull-request CI passed; a progress-only documentation commit follows)
 
 This is the single current progress record for the `eco44` branch. The mandatory [owner directive](direct-instructions-from-the-owner.md) remains authoritative and is preserved unchanged. Historical implementation details remain auditable through Git commit history rather than duplicated progress documents.
@@ -61,7 +61,7 @@ The CI path filters run isolated public-browser and sandbox-container smoke test
 
 ### Explicit live model-provider preflight
 
-Added `backend/app/provider_preflight.py` and five regression tests. An operator can explicitly test one enabled agent's selected model using:
+Added `backend/app/provider_preflight.py` and eight regression tests. An operator can explicitly test one enabled agent's selected model using:
 
 ```bash
 docker compose exec backend python -m app.provider_preflight --agent-id YOUR_AGENT_ID
@@ -77,6 +77,22 @@ The command:
 
 A real provider may apply its normal usage charge for the one request. A successful result verifies only that the selected model completed one request; it does not establish that all agents, connected tools, multi-agent workflows, OAuth, payout flows, or deployment controls are working. The normal `GET /api/v1/readiness` route remains a configuration and credential-decryptability diagnostic and does not perform live inference.
 
+### Repeatable provider latency benchmark
+
+The provider preflight now also supports a bounded repeated benchmark while preserving the original one-request command as the default:
+
+```bash
+docker compose exec backend python -m app.provider_preflight --agent-id YOUR_AGENT_ID --warmup-runs 1 --runs 5
+```
+
+- `--warmup-runs` accepts 0–5 requests; warm-up latencies are reported separately and excluded from measured statistics.
+- `--runs` accepts 1–20 measured requests and reports each latency plus minimum, median, nearest-rank p95, and maximum.
+- The command reuses the selected model/provider and stops at the first failed request. It returns safe metadata only; it does not expose credentials or raw model output and does not write to agent or workflow records.
+- Every warm-up and measured iteration is a real provider request and may incur normal provider usage charges. Run counts are bounded to prevent accidental large batches.
+- Warm-up separation is not a guarantee of a true cold-start test: the command does not unload or restart the model. Use controlled server/model restart conditions separately when comparing cold starts. Timing covers the provider inference call, not the full analyze/plan/execute/verify task path.
+
+Three additional regression tests verify multi-sample statistics and no database writes, immediate stop on a failed warm-up request, and the run-count bounds.
+
 ### Qwen3 local inference correction and prompt optimization
 
 Live diagnostics confirmed that the configured Ollama endpoint was reachable and the requested Qwen3 model was installed. The native Ollama chat endpoint completed successfully, while the OpenAI-compatible completion returned an empty visible message when Qwen3 thinking mode was left enabled. The ordinary text-completion path explicitly sends `think=false` for Ollama Qwen3 models, matching the tool-capable completion path. The operator updated and rebuilt the backend image and reported a successful live preflight for agent `decision maker3` (agent ID `0af13a18-7b6e-463f-bbbf-d1954cba7cf9`), model `ollama/qwen3:1.7b`: `status=passed`, `code=provider_inference_succeeded`, `marker_confirmed=true`, and `latency_ms=39902`. This confirms one real inference through the application's provider path; it is not evidence of a full agent task or all-agent operation.
@@ -91,11 +107,11 @@ LangGraph, Dify, n8n, and hosted agent platforms remain candidates for targeted 
 
 ## Verification state
 
-The latest code-bearing revision, `7f736837701a74ac1b2ab08f3310a4816c6e2587`, passed [pull-request validation 50733281342](https://github.com/ldc902/AI-ecosystem/actions/runs/50733281342): **1,163 backend tests passed with 6 warnings in 44.52 seconds**; SQLite migrations, PostgreSQL migrations applied twice, partial-migration recovery, and legacy version-table upgrade all passed. The frontend type-check, Next.js production build, server/API rewrite smoke test, standalone Docker image build, and Docker container/API-proxy smoke test passed. The isolated public-browser test passed DNS-pinned browsing through the egress proxy with direct browser egress blocked. The isolated sandbox test passed its non-root/policy isolation check. This validates the code at `7f736837701a74ac1b2ab08f3310a4816c6e2587`; the progress-documentation update is recorded separately. The matching [push validation 50733275893](https://github.com/ldc902/AI-ecosystem/actions/runs/50733275893) also passed the same 1,163-test backend suite with 6 warnings in 70.84 seconds. The PR workflow additionally exercised the frontend, browser, and sandbox suites.
+The latest fully validated code-bearing revision remains `7f736837701a74ac1b2ab08f3310a4816c6e2587`; the repeated-benchmark implementation and its three tests are newer and are not included in that earlier passing run. CI for the benchmark commits is pending. The latest previously validated revision, `7f736837701a74ac1b2ab08f3310a4816c6e2587`, passed [pull-request validation 50733281342](https://github.com/ldc902/AI-ecosystem/actions/runs/50733281342): **1,163 backend tests passed with 6 warnings in 44.52 seconds**; SQLite migrations, PostgreSQL migrations applied twice, partial-migration recovery, and legacy version-table upgrade all passed. The frontend type-check, Next.js production build, server/API rewrite smoke test, standalone Docker image build, and Docker container/API-proxy smoke test passed. The isolated public-browser test passed DNS-pinned browsing through the egress proxy with direct browser egress blocked. The isolated sandbox test passed its non-root/policy isolation check. This validates the code at `7f736837701a74ac1b2ab08f3310a4816c6e2587`; the progress-documentation update is recorded separately. The matching [push validation 50733275893](https://github.com/ldc902/AI-ecosystem/actions/runs/50733275893) also passed the same 1,163-test backend suite with 6 warnings in 70.84 seconds. The PR workflow additionally exercised the frontend, browser, and sandbox suites.
 
 Earlier validations remain historical evidence: [push validation 50729910784](https://github.com/ldc902/AI-ecosystem/actions/runs/50729910784) and [PR validation 50729915419](https://github.com/ldc902/AI-ecosystem/actions/runs/50729915419) each passed 1,160 backend tests with six warnings; [push validation 50728216266](https://github.com/ldc902/AI-ecosystem/actions/runs/50728216266) and [PR validation 50728222356](https://github.com/ldc902/AI-ecosystem/actions/runs/50728222356) each passed 1,155 backend tests with six warnings.
 
-The five provider-preflight tests cover a successful single inference request with no data writes, Ollama without an API key, unreadable credentials, safe handling of provider errors, and missing/disabled agent/provider configuration. The new Qwen3 text-prompt tests cover compact payload size, preservation of agent and phase-specific instructions, and retention of the full autonomy/collaboration policies for non-Qwen providers.
+The eight provider-preflight tests cover a successful single inference request with no data writes, Ollama without an API key, unreadable credentials, safe handling of provider errors, missing/disabled agent/provider configuration, repeatable benchmark statistics without data writes, early stop on a failed warm-up request, and bounded sample counts. The new Qwen3 text-prompt tests cover compact payload size, preservation of agent and phase-specific instructions, and retention of the full autonomy/collaboration policies for non-Qwen providers.
 
 A successful live provider-preflight invocation for one operator-configured agent/model is confirmed above. This progress record does **not** claim a full end-to-end agent task, validated operation across every agent, successful connected-tool actions, live OAuth authorization, real-money payout, production deployment, or production-scale autonomy.
 
@@ -103,7 +119,7 @@ A green readiness `status` indicates database/schema readiness only. `execution_
 
 ## Production blockers and next work
 
-1. Benchmark the Qwen3 optimization with repeated cold/warm provider-preflight runs under comparable machine load; compare median and tail latency with the 39,902 ms baseline, then measure representative planning and full agent tasks. Validate independent execution and verification across more than one agent.
+1. Use the new repeated benchmark mode on the configured Qwen3 agent (for example, `--warmup-runs 1 --runs 5`) and record the measured median and p95. For cold-start comparisons, control the model/server restart separately because the command does not force an unload. Then measure representative planning and full agent tasks and validate independent execution and verification across more than one agent.
 2. Configure OAuth applications and connected services needed for real workflows, and verify their live scopes, credentials, health, and permission boundaries.
 3. Deploy to a controlled environment with production secrets, HTTPS/reverse proxy, exact CORS origins, backups and restore drills, observability, retention policy, and resource/cost limits.
 4. Exercise independent execution, multi-agent handoffs, agent/group/workspace repository isolation, bounded child-agent creation, supervised review/revision, and checkpoint recovery against a real PostgreSQL deployment.
