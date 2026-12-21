@@ -4,7 +4,7 @@
 **Active branch:** `eco44`  
 **Base branch:** `main`  
 **Base revision:** `e477b07e61f01a6cfeea2e37b9cec3daf1464112`  
-**Latest branch head at this refresh:** `82bb9b6b2d6fc4ab9f6ee93499c2dfdee415d8fe`  
+**Latest code-bearing revision reviewed:** `82bb9b6b2d6fc4ab9f6ee93499c2dfdee415d8fe`  
 **Latest application-code revision:** `66a2ed28b514108753ed4d22b5151e24300e41f0`
 
 This is the single current progress record for the `eco44` branch. The mandatory [owner directive](direct-instructions-from-the-owner.md) remains authoritative and is preserved unchanged. Historical implementation details remain auditable through Git commit history rather than duplicated progress documents.
@@ -13,7 +13,7 @@ This is the single current progress record for the `eco44` branch. The mandatory
 
 The repository has a substantial self-hosted multi-agent application foundation and is suitable for continued integration testing and controlled deployment preparation. It is **not yet verified as production-ready or as a self-sufficient large-scale operation**. Real operation still depends on operator-configured model providers, credentials, connected services, deployment infrastructure, and end-to-end validation.
 
-The branch is based directly on the current `main` revision shown above. It is **37 commits ahead of `main` and zero commits behind it** at this refresh. The existing [pull request #86](https://github.com/ldc902/AI-ecosystem/pull/86) remains open as a draft and has not been merged.
+The branch is based directly on the `main` revision shown above and had **zero commits behind `main`** at the latest comparison. Its ahead count changes whenever code or documentation is committed; GitHub's branch comparison is the live source for that count. The existing [pull request #86](https://github.com/ldc902/AI-ecosystem/pull/86) remains open as a draft and has not been merged.
 
 ## Owner-requirement coverage
 
@@ -60,9 +60,10 @@ LangGraph, Dify, n8n, and hosted agent platforms remain candidates for targeted 
 ## Verification state
 
 - The application-code revision immediately before the CI-only change, `66a2ed28b514108753ed4d22b5151e24300e41f0`, passed [push validation 50723117013](https://github.com/ldc902/AI-ecosystem/actions/runs/50723117013) and [pull-request validation 50723121173](https://github.com/ldc902/AI-ecosystem/actions/runs/50723121173).
-- The latest pull-request validation for `82bb9b6`, [run 50724672306](https://github.com/ldc902/AI-ecosystem/actions/runs/50724672306), had passed SQLite migrations, repeated PostgreSQL migrations, PostgreSQL lease-migration recovery, PostgreSQL legacy-version-table upgrade, frontend type-check, frontend production build, API rewrite smoke test, standalone frontend Docker image build, and frontend container/API-proxy smoke test when this record was refreshed.
-- The full backend test suite was still running at the time of this documentation refresh; it is **not recorded as passed here**. The corresponding [push run 50724663615](https://github.com/ldc902/AI-ecosystem/actions/runs/50724663615) was also in progress.
-- Isolated public-browser and sandbox-container smoke jobs were skipped in these runs because their worker/integration paths were not changed in the current diff. The CI filter now includes `backend/app/sandbox.py` so future edits to that integration select the isolated sandbox test.
+- The CI-filter change on `82bb9b6`, [push run 50724663615](https://github.com/ldc902/AI-ecosystem/actions/runs/50724663615), completed successfully. Its backend suite passed **1,151 tests**; SQLite migrations, repeated PostgreSQL migrations, PostgreSQL recovery from a partially applied lease migration, and PostgreSQL upgrade from a legacy version table also passed.
+- The matching PR run [50724672306](https://github.com/ldc902/AI-ecosystem/actions/runs/50724672306) was superseded and ended as cancelled. Its frontend job nevertheless completed successfully, including type-check, production build, API rewrite smoke test, standalone Docker image build, and Docker container/API-proxy smoke test. Its duplicate backend job was cancelled; backend success is established by the push run above.
+- The latest documentation-head PR run [50724919466](https://github.com/ldc902/AI-ecosystem/actions/runs/50724919466) had passed frontend type-check, production build, and API rewrite smoke test; its backend suite and standalone frontend Docker validation were still running at the time of this refresh. A newer documentation-only commit may supersede that run; it does not change application code.
+- Isolated public-browser and sandbox-container smoke jobs were skipped because their worker/integration paths were not changed in this diff. The CI filter now includes `backend/app/sandbox.py` so future edits to that integration select the isolated sandbox test.
 - No local container deployment or live external-provider test is claimed by this progress record.
 
 A green readiness `status` indicates database/schema readiness only. `execution_ready` additionally requires at least one enabled agent with a configured matching model provider and successful decryption of every provider credential preloaded by normal workflows. Partial model-provider coverage and private-repository coverage are reported separately; the readiness report does not claim that every enabled agent is runnable. The credential check proves stored Fernet decryptability, not that a remote provider accepts the key or that inference succeeds.
