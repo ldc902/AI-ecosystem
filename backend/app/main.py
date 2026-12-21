@@ -4461,6 +4461,21 @@ async def create_workflow_session(
     return item
 
 
+@app.get(
+    "/api/v1/workflow-sessions/{session_id}",
+    response_model=WorkflowSessionOut,
+)
+async def get_workflow_session(
+    session_id: str,
+    session: AsyncSession = Depends(get_session),
+):
+    """Fetch one durable workflow session by its stable identifier."""
+    item = await session.get(WorkflowSession, session_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Workflow session not found.")
+    return item
+
+
 @app.patch(
     "/api/v1/workflow-sessions/{session_id}",
     response_model=WorkflowSessionOut,

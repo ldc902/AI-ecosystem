@@ -69,7 +69,6 @@ import {
   saveAppKey,
   type Agent,
   type AgentAutonomySchedule,
-  type Run,
   type IncomeOpportunityLead,
   type IncomeOpportunitySummary,
   type IncomeOpportunityAssessmentInput,
@@ -2627,17 +2626,24 @@ function IncomePage ({
 
       // One persistent session per source-backed lead keeps follow-up analysis contextual.
       const sessionId = 'income-' + lead.id
-      let reviewSession = (await api.workflowSessions(true)).find(item => item.id === sessionId) ?? null
-      if (!reviewSession) {
+      let reviewSession: WorkflowSession
+      try {
+        reviewSession = await api.workflowSession(sessionId)
+      } catch (lookupIssue) {
+        const message = lookupIssue instanceof Error ? lookupIssue.message.toLowerCase() : ''
+        if (!message.includes('not found') && !message.includes('404')) throw lookupIssue
         try {
           reviewSession = await api.createWorkflowSession({
             id: sessionId,
             name: 'Income review — ' + lead.name.slice(0, 120)
           })
         } catch (createIssue) {
-          // A concurrently created session is reusable; surface other creation failures.
-          reviewSession = (await api.workflowSessions(true)).find(item => item.id === sessionId) ?? null
-          if (!reviewSession) throw createIssue
+          // If another browser tab created the stable session concurrently, reuse it.
+          try {
+            reviewSession = await api.workflowSession(sessionId)
+          } catch {
+            throw createIssue
+          }
         }
       }
       if (reviewSession.archived) {
@@ -2646,7 +2652,15 @@ function IncomePage ({
 
       const activeRuns = await api.workflowSessionRuns(reviewSession.id, 8)
       const activeRun = activeRuns.find(run =>
-        ['queued', 'running', 'awaiting_user_approval', 'awaiting_agent_revision'].includes(run.status)
+        [
+          'queued',
+          'running',
+          'waiting_for_connection',
+          'waiting_for_auth',
+          'waiting_for_tool_approval',
+          'awaiting_user_approval',
+          'awaiting_agent_revision'
+        ].includes(run.status)
       )
       if (activeRun) {
         saveWorkflowSessionId(reviewSession.id)

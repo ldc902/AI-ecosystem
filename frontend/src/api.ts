@@ -1009,6 +1009,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body)
     }),
+  workflowSession: (id: string) =>
+    request<WorkflowSession>("/workflow-sessions/" + encodeURIComponent(id)),
   updateWorkflowSession: (id: string, body: { name?: string; archived?: boolean }) =>
     request<WorkflowSession>("/workflow-sessions/" + encodeURIComponent(id), {
       method: "PATCH",

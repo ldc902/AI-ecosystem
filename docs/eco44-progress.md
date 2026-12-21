@@ -35,6 +35,8 @@ The `eco44` branch includes:
 - A tool-free task-path diagnostic through `app.agent_task_preflight`, which exercises plan, generate, and verify stages without invoking tools or persisting task output.
 
 ## This update: persisted agent-review reports in the income dashboard
+The report loader now uses exact `GET /api/v1/workflow-sessions/{session_id}` lookup rather than scanning the newest 100 sessions, so older/archived review sessions remain discoverable. It also recognizes all persisted waiting states as active and will reopen those sessions instead of dispatching another overlapping review.
+
 
 The income dashboard can now reopen the recent run history for each opportunity's dedicated review session. **Load saved review reports** retrieves only that opportunity's newest eight workflow runs and shows their status, creation time, final report, and any agent-step errors. Loading is on demand rather than issuing a request for every lead when the dashboard opens.
 
@@ -92,5 +94,8 @@ The previous code head `3d1699c4e2d9a4720a8206b38845b0658260f995` passed push va
 
 No capability-domain allowlist, agent-role restriction, tool permission, external-action approval rule, or money-movement authority was added by the batch preflight. The owner directive is preserved verbatim.
 
+
+
+The prior code revision `857f162b32bf38fccaf6ea897c3cd174cdd08b84` initially exposed a duplicate TypeScript `Run` import in push type-check `50745388541`; the duplicate is removed in this revision. The corresponding full pull-request run `50745393601` is being checked separately.
 
 The lead-review implementation at `41ea22b234bb884f168caad6fbc5ca9b0d83d2cf` passed both push validation [50744700473](https://github.com/ldc902/AI-ecosystem/actions/runs/50744700473) and full pull-request validation [50744706941](https://github.com/ldc902/AI-ecosystem/actions/runs/50744706941), including frontend type-check/build/runtime/Docker smoke tests, backend tests, isolated browser smoke tests, and isolated sandbox image checks.

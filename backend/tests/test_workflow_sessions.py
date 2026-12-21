@@ -62,6 +62,40 @@ def test_workflow_session_create_update_list_and_archive():
     asyncio.run(scenario())
 
 
+def test_workflow_session_get_by_id_includes_archived_and_returns_404_for_missing():
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        async with sessions() as session:
+            created = await main.create_workflow_session(
+                WorkflowSessionCreate(id="income-review-session", name="Income review"),
+                session,
+            )
+            assert created.id == "income-review-session"
+
+            archived = await main.update_workflow_session(
+                "income-review-session",
+                WorkflowSessionUpdate(archived=True),
+                session,
+            )
+            assert archived.archived is True
+
+            fetched = await main.get_workflow_session("income-review-session", session)
+            assert fetched.id == "income-review-session"
+            assert fetched.archived is True
+
+            with pytest.raises(HTTPException) as missing:
+                await main.get_workflow_session("missing-income-review-session", session)
+            assert missing.value.status_code == 404
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_queue_touch_updates_session_name_participants_and_activity():
     async def scenario():
         engine = create_async_engine("sqlite+aiosqlite:///:memory:")
