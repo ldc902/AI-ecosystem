@@ -443,10 +443,12 @@ def test_every_agent_receives_and_can_execute_business_unit_economics():
 
 def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one_run(monkeypatch):
     class MixedBusinessAndBuildLLM:
-        def __init__(self):
+        def __init__(self, requested_tool):
             self.turn = 0
+            self.requested_tool = requested_tool
             self.tools_by_turn = []
             self.histories = []
+            self.denied_result = None
 
         @staticmethod
         def result(call):
@@ -6756,7 +6758,11 @@ def test_read_only_tool_preflight_rejects_multi_agent_or_delegating_requests():
 
 
 
-def test_model_selects_only_the_allowlisted_read_only_workspace_tool(monkeypatch):
+@pytest.mark.parametrize(
+    "selected_tool",
+    ["list_workspace_products", "send_email"],
+)
+def test_model_selects_only_the_allowlisted_read_only_workspace_tool(monkeypatch, selected_tool):
     class ModelSelectedReadOnlyToolLLM(VerifiedTestLLMMixin):
         def __init__(self):
             self.turn = 0
@@ -6788,7 +6794,7 @@ def test_model_selects_only_the_allowlisted_read_only_workspace_tool(monkeypatch
             if self.turn == 1:
                 return self.tool_call(
                     "model-selected-read-only-products",
-                    "list_workspace_products",
+                    self.requested_tool,
                     {"limit": 3},
                 )
             results = [
@@ -6797,14 +6803,23 @@ def test_model_selects_only_the_allowlisted_read_only_workspace_tool(monkeypatch
             ]
             assert len(results) == 1
             data = json.loads(results[0]["content"])
-            assert len(data["products"]) == 1
-            assert data["products"][0]["id"] == "model-selected-product"
+            if self.requested_tool == "list_workspace_products":
+                assert len(data["products"]) == 1
+                assert data["products"][0]["id"] == "model-selected-product"
+                content = "The model selected the permitted read-only tool and received one private product result."
+                final_text = "The read-only workspace listing was completed."
+            else:
+                assert "error" in data
+                assert "allowlist" in data["error"].lower()
+                self.denied_result = data
+                content = "The runtime rejected the unexposed tool before dispatch."
+                final_text = "The unapproved tool call was blocked; no external action was executed."
             return {
                 "tool_calls": [],
-                "content": "The model selected the permitted read-only tool and received one private product result.",
+                "content": content,
                 "assistant_message": {
                     "role": "assistant",
-                    "content": "The read-only workspace listing was completed.",
+                    "content": final_text,
                 },
             }
 
@@ -6866,7 +6881,7 @@ def test_model_selects_only_the_allowlisted_read_only_workspace_tool(monkeypatch
             connection_status="connected",
             enabled=True,
         )
-        llm = ModelSelectedReadOnlyToolLLM()
+        llm = ModelSelectedReadOnlyToolLLM(selected_tool)
 
         async def reject_connected_service_setup(*args, **kwargs):
             raise AssertionError(
@@ -6906,7 +6921,6 @@ def test_model_selects_only_the_allowlisted_read_only_workspace_tool(monkeypatch
                 model_tool_preflight_mode=True,
             )
 
-            assert run.status == "completed", run.result
             assert decrypted_credentials == ["encrypted-test-key"]
             assert llm.turn == 2
             assert llm.tools_by_turn == [
@@ -6915,18 +6929,25 @@ def test_model_selects_only_the_allowlisted_read_only_workspace_tool(monkeypatch
             ]
             assert len(run.steps) == 1
             verification = run.steps[0].execution_plan["verification"]
-            assert verification["status"] == "verified"
-            assert verification["verified"] is True
-            assert len(verification["checks"]) > 0
 
             action_rows = list((await session.scalars(
                 select(AgentToolAction).where(AgentToolAction.run_id == run.id)
             )).all())
-            assert len(action_rows) == 1
-            assert action_rows[0].tool_name == "list_workspace_products"
-            assert action_rows[0].status == "executed"
-            assert action_rows[0].arguments == {"limit": 3}
-            assert json.loads(action_rows[0].result)["products"][0]["id"] == product.id
+            if selected_tool == "list_workspace_products":
+                assert run.status == "completed", run.result
+                assert verification["status"] == "verified"
+                assert verification["verified"] is True
+                assert len(verification["checks"]) > 0
+                assert len(action_rows) == 1
+                assert action_rows[0].tool_name == "list_workspace_products"
+                assert action_rows[0].status == "executed"
+                assert action_rows[0].arguments == {"limit": 3}
+                assert json.loads(action_rows[0].result)["products"][0]["id"] == product.id
+            else:
+                assert run.steps[0].status == "partial"
+                assert llm.denied_result is not None
+                assert "allowlist" in llm.denied_result["error"].lower()
+                assert action_rows == []
             assert await session.scalar(
                 select(AgentIntegrationAccess).where(
                     AgentIntegrationAccess.integration_id == connected_service.id
