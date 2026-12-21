@@ -785,6 +785,14 @@ class LLMService:
                     "num_retries": 0,
                 }
                 if (
+                    provider.provider_type.strip().lower() == "ollama"
+                    and agent.model.split("/", 1)[-1].lower().startswith("qwen3")
+                ):
+                    # Qwen3 may spend a small completion budget on hidden thinking
+                    # and return no visible text. Match the tool-capable path so
+                    # ordinary completions and provider preflight return usable text.
+                    completion_kwargs["think"] = False
+                if (
                     provider.provider_type.lower() == "groq"
                     and "openai/gpt-oss-" in agent.model.lower()
                 ):
