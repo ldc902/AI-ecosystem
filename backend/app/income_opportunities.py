@@ -162,14 +162,34 @@ def is_income_related_task(task: str) -> bool:
         r"director|distributor|soundtrack|cast|watch|streaming)\b",
         text,
     ))
+    media_information_request = bool(re.search(
+        r"\b(?:summari[sz]e|summary|review|watch|stream|who directed|director|cast|"
+        r"distributor|soundtrack|plot|release year|poster|dvd|tell me about|information about)\b",
+        text,
+    ))
     explicit_media_monetization = bool(re.search(
         r"\b(?:make|earn)\s+money\s+(?:from|with|by)\b|\b(?:monetiz|sell|license|publish)\w*\b",
         text,
     ))
-    if media_reference and not explicit_media_monetization:
+    if media_reference and media_information_request and not explicit_media_monetization:
         return False
-    return bool(classify_income_activity_categories(text)) or any(
-        phrase in text for phrase in explicit_intent
+
+    # Category extraction is intentionally broad for routing and discovery.
+    # It must not make every task mentioning a plugin, a service, or an
+    # investment look like a request to earn money.
+    income_activity_signals = (
+        "job", "jobs", "employment", "salary", "wage", "remote work",
+        "part-time", "full-time", "side hustle", "freelance", "freelancer",
+        "contract work", "client work", "consulting gig", "paid task", "microtask",
+        "bounty", "paid research", "user study", "paid survey", "paid testing",
+        "affiliate", "referral fee", "referral program", "royalty", "royalties",
+        "resell", "resale", "ecommerce", "e-commerce", "online store", "sell goods",
+        "lead generation", "dividend income", "interest income", "investment income",
+        "rental income", "rent out", "paid tutoring", "commission",
+        "digital product to sell", "sell software", "sell an app", "saas business",
+    )
+    return any(phrase in text for phrase in explicit_intent) or any(
+        phrase in text for phrase in income_activity_signals
     )
 
 

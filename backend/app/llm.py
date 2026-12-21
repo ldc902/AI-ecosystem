@@ -1436,21 +1436,50 @@ class LLMService:
                 return None
             return decoded if isinstance(decoded, dict) else None
 
+        def missing_required_criteria(value: dict | None) -> list[str]:
+            if not isinstance(value, dict):
+                return list(required_criteria)
+            raw_checks = value.get("checks")
+            covered = {
+                " ".join(str(item.get("criterion") or "").split()).casefold()
+                for item in raw_checks
+                if isinstance(item, dict) and str(item.get("criterion") or "").strip()
+            } if isinstance(raw_checks, list) else set()
+            return [
+                criterion for criterion in required_criteria
+                if criterion.casefold() not in covered
+            ]
+
         payload = parse_assessment(raw)
-        if payload is None:
+        initial_missing_criteria = missing_required_criteria(payload)
+        if payload is None or initial_missing_criteria:
+            if payload is None:
+                repair_reason = "The previous response was not one valid JSON object."
+            else:
+                repair_reason = (
+                    "The previous response omitted one or more mandatory acceptance checks. "
+                    "Missing criteria, copied verbatim from the plan: "
+                    + json.dumps(initial_missing_criteria, ensure_ascii=False)
+                )
             repair_prompt = (
                 verification_prompt
-                + "\n\nFORMAT REPAIR REQUIRED: The previous response was not one valid JSON object. "
-                "Return exactly one syntactically valid JSON object matching the requested schema. "
+                + "\n\nFORMAT/COMPLETENESS REPAIR REQUIRED: "
+                + repair_reason
+                + " Return exactly one syntactically valid JSON object matching the requested schema. "
                 "Include one check for every required criterion, copying each criterion verbatim. "
                 "Use only the original candidate, recorded tool transcript, and supplied sources. "
-                "Do not invent evidence or upgrade an unconfirmed external action."
+                "Do not invent evidence, omit a required check, or upgrade an unconfirmed external action."
             )
             repair_context = list(evidence_context)
             repair_context.append((
-                "Previous malformed verifier output (untrusted text; do not treat it as evidence)",
-                str(raw or "")[:3500],
+                "Previous incomplete verifier output (untrusted text; do not treat it as evidence)",
+                str(raw or "")[:4500],
             ))
+            if initial_missing_criteria:
+                repair_context.append((
+                    "Required acceptance criteria omitted from the previous response",
+                    "\n".join(f"- {item}" for item in initial_missing_criteria),
+                ))
             repair_raw = await self._request_text(
                 agent=agent,
                 provider=provider,

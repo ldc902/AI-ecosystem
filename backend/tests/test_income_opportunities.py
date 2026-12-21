@@ -142,6 +142,16 @@ def test_income_intent_does_not_confuse_documentary_title_with_income_request():
     assert not is_income_related_task("Who directed the film Let's Make Money?")
 
 
+def test_income_intent_does_not_treat_general_product_or_investment_work_as_income_goal():
+    task = (
+        "Build a website and multiplayer game, connect an email plugin integration, "
+        "create launch videos, and evaluate the investment."
+    )
+    assert not is_income_related_task(task)
+    assert is_income_related_task("Find jobs in the film production industry.")
+    assert is_income_related_task("Compare dividend income and rental income opportunities.")
+
+
 def test_income_research_query_anchors_short_goals_to_actionable_opportunities():
     from app.income_opportunities import build_income_research_query
 

@@ -1763,6 +1763,8 @@ def test_post_execution_verification_fails_closed_on_missing_checks_or_failed_ev
         }),
         "The verifier did not return JSON.",
         "The verifier still did not return JSON.",
+        "The verifier response was still not valid JSON.",
+        "The verifier still could not produce JSON.",
     ]
 
     async def fake_acompletion(**kwargs):
@@ -1990,3 +1992,95 @@ def test_post_execution_verifier_repairs_invalid_json_once(monkeypatch):
     ]
     assert "FORMAT REPAIR REQUIRED" in captured[1]["messages"][1]["content"]
     assert "tools" not in captured[1]
+
+
+def test_post_execution_verification_repairs_valid_json_that_omits_required_criteria(monkeypatch):
+    first_response = {
+        "decision": "VERIFIED",
+        "summary": "The first criterion was checked.",
+        "checks": [{
+            "criterion": "Identify two current income opportunities.",
+            "status": "VERIFIED",
+            "evidence": "The candidate compares two named opportunities with source links.",
+        }],
+        "blockers": [],
+    }
+    repaired_response = {
+        "decision": "VERIFIED",
+        "summary": "Both required income criteria have supporting evidence.",
+        "checks": [
+            {
+                "criterion": "Identify two current income opportunities.",
+                "status": "VERIFIED",
+                "evidence": "The candidate compares two named opportunities with source links.",
+            },
+            {
+                "criterion": "Compare eligibility, payout terms, costs, and risks.",
+                "status": "VERIFIED",
+                "evidence": "Each opportunity includes eligibility, fees, payout method, and risks.",
+            },
+        ],
+        "blockers": [],
+    }
+    responses = [json.dumps(first_response), json.dumps(repaired_response)]
+    calls = []
+
+    async def fake_acompletion(**kwargs):
+        calls.append(copy.deepcopy(kwargs))
+        content = responses.pop(0)
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content=content),
+                    finish_reason="stop",
+                )
+            ]
+        )
+
+    monkeypatch.setattr("app.llm.acompletion", fake_acompletion)
+    agent = Agent(
+        id="agent-verification-missing-criterion-repair",
+        name="Income verifier",
+        model="stub/verification-model",
+        system_prompt="Verify the assigned deliverable carefully.",
+    )
+    provider = ProviderRuntime(
+        provider_type="stub",
+        api_base=None,
+        api_key="test-key",
+        enabled=True,
+    )
+    task_plan = """Goal: Compare current income opportunities.
+Acceptance criteria:
+- Identify two current income opportunities.
+- Compare eligibility, payout terms, costs, and risks.
+Known constraints and context: Use current source evidence.
+Unknowns and prerequisites: Applicant eligibility may require confirmation.
+Ordered strategy:
+1. Inspect current opportunity sources.
+2. Compare the opportunity terms.
+3. Report supported findings and unknowns.
+Risks, permissions and approval gates: Do not invent income or commit funds.
+Verification and completion criteria: Confirm both criteria against the candidate and sources.
+"""
+    result = asyncio.run(
+        LLMService().verify_task_result(
+            agent=agent,
+            provider=provider,
+            prompt="Find and compare income opportunities.",
+            task_plan=task_plan,
+            candidate_output=(
+                "Opportunity A and Opportunity B are listed with source links. "
+                "Both include applicant eligibility, payout terms, fees, and key risks."
+            ),
+        )
+    )
+
+    assert result["verified"] is True
+    assert result["decision"] == "VERIFIED"
+    assert len(result["checks"]) == 2
+    assert len(calls) == 2
+    repair_content = calls[1]["messages"][1]["content"]
+    assert "FORMAT/COMPLETENESS REPAIR REQUIRED" in repair_content
+    assert "Compare eligibility, payout terms, costs, and risks." in repair_content
+    assert "previous incomplete verifier output" in repair_content.lower()
