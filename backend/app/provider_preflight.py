@@ -243,7 +243,7 @@ async def run_provider_preflight_benchmark(
     measured_latencies: list[int] = []
     measured_marker_confirmations: list[bool] = []
 
-    for index in range(warmup_runs):
+    for _ in range(warmup_runs):
         result = await run_provider_preflight(
             session,
             agent_id=agent_id,
