@@ -21,6 +21,20 @@ The income workflow already supports public-source opportunity discovery, source
 
 The important economic boundary is unchanged: a lead is not an accepted job; an application is not accepted work; an invoice is not a payout; a payout claim is not verified cash. The ledger must only mark money received after trusted, reconciled payment evidence.
 
+## eco45 code added in this branch
+
+Added `backend/app/taskforce_marketplace.py`, an async TaskForce worker-side API client, and `backend/tests/test_taskforce_marketplace.py`.
+
+The client currently provides:
+- Read-only listing of `ACTIVE` or `IN_PROGRESS` tasks, with bounded category and result limits.
+- Application to a specified task and submission of a completed deliverable.
+- Read-only earnings and notification inspection.
+- Fixed HTTPS API origin, documented `X-API-Key` authentication, bounded response size, task-ID validation, safe error messages that do not echo credentials, and HTTPS-only screenshot evidence validation.
+
+It deliberately omits task creation, escrow funding, wallet withdrawal, transfers, and trading. API keys are supplied to the client by its caller; the module does not persist credentials.
+
+**Integration status:** this is a tested-by-design client module and isolated unit-test suite, but its tests have not yet been executed in eco45 CI. It is not yet connected to the Income Scout, agent tool catalog, provider credential storage, or deployed application. It does not discover live tasks until a TaskForce agent key is provided and runtime wiring is completed.
+
 ## Monetization status — no revenue claimed
 
 **Verified revenue received: none recorded in this session.** No currently verified funded assignment has been accepted, no work has been delivered to a paying task owner, and no payout has been independently reconciled. No amount is represented as earned.
