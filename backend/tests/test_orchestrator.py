@@ -4222,8 +4222,16 @@ def test_agent_cannot_publish_product_to_repository_not_named_by_user(monkeypatc
                 session,
                 RunCreate(agent_ids=["github-guard-agent"]),
             )
-            assert run.status == "completed"
+            # The target repository was not explicitly authorized, so
+            # publication was correctly blocked and the requested push remains
+            # unfinished.
+            assert run.status == "partial"
             assert "blocked" in run.result.lower()
+            step = await session.scalar(
+                select(AgentExecution).where(AgentExecution.run_id == run.id)
+            )
+            assert step is not None
+            assert step.status == "partial"
 
             action = await session.scalar(
                 select(AgentToolAction).where(
