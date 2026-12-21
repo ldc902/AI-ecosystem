@@ -61,6 +61,9 @@ The current readiness endpoint reports database/schema readiness separately from
 
 This environment could not run a local clone or local test suite because outbound DNS access to GitHub was unavailable. Verification was performed through the repository state and the two successful GitHub Actions runs linked below. Production and live-provider validation remain outstanding.
 
+Latest successful push validation: [GitHub Actions run 50712110331](https://github.com/ldc902/AI-ecosystem/actions/runs/50712110331).  
+Latest successful pull-request validation: [GitHub Actions run 50712115974](https://github.com/ldc902/AI-ecosystem/actions/runs/50712115974).
+
 ## Remaining work before production operation
 
 1. Run browser and sandbox smoke validation explicitly; the latest component-filtered CI runs skipped those jobs.
@@ -69,9 +72,6 @@ This environment could not run a local clone or local test suite because outboun
 4. Exercise independent runs, chained handoffs, private/group/shared repository isolation, bounded child-agent creation, supervised review/revision loops, resumable failures, and concurrent workflows against a real database.
 5. Validate external write approvals, recurring schedules, signed payout webhooks, payout reconciliation, and all live payment/provider terms in a sandbox before enabling customer-facing operation.
 6. Conduct load, security, tenant-isolation, disaster-recovery, cost, and abuse testing before describing the ecosystem as large-scale or self-sufficient in production.
-
-Latest successful push validation: [GitHub Actions run 50712110331](https://github.com/ldc902/AI-ecosystem/actions/runs/50712110331).  
-Latest successful pull-request validation: [GitHub Actions run 50712115974](https://github.com/ldc902/AI-ecosystem/actions/runs/50712115974).
 
 ## Documentation hygiene
 
