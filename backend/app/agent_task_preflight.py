@@ -247,10 +247,7 @@ async def run_agent_task_preflight(
         candidate_output = await service.complete(
             agent=agent,
             provider=provider,
-            prompt=(
-                "Execute the assigned task now and produce the requested deliverable itself. "
-                "Do not repeat the plan. Use only capabilities available in this diagnostic."
-            ),
+            prompt=normalized_task,
             context=execution_context + [("Original task", normalized_task)],
             max_tokens=min(1600, max(256, int(agent.max_tokens or 1200))),
             usage_callback=usage_events.append,
