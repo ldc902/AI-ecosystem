@@ -3,7 +3,7 @@
 **As of:** 2026-12-21  
 **Active development branch:** `eco44`  
 **Base:** `main`  
-**Latest verified code head:** `9549df459da3f9d731fb09dadc55a8d6331c08b7`
+**Latest verified code head:** `7e2d85f0af937520f9e8a0c3e690599e6c0b3e09`
 
 This page is the sole current progress record. It replaces historical progress notes without restoring deleted snapshots. The mandatory owner directive at [direct-instructions-from-the-owner.md](direct-instructions-from-the-owner.md) remains authoritative and is intentionally preserved.
 
@@ -42,6 +42,19 @@ The repository already contains a substantial self-hosted multi-agent applicatio
 - This validates Fernet decryption and stored configuration only; it does not prove a third-party service accepts the credential, that its network endpoint is reachable, or that model inference succeeds. No agent task-domain or general-purpose capability restrictions were added.
 - Added a SQLite-backed recovery test that begins with unreadable model, Ollama, and shared fal.ai credentials, then repairs them independently and verifies that execution readiness remains false until the runtime's entire preload set is decryptable. Privacy assertions confirm that metadata is visible but plaintext keys and test credentials are not.
 
+## Income task interpretation and supervised-workflow recovery
+
+- Refined income-intent detection to recognize explicit earning goals and concrete paid-work signals without treating broad capability words such as plugin, investment, job queue, revenue dashboard, or profit analysis as an income objective.
+- Added media-title disambiguation: requests to summarize or identify a documentary, film, or book are not treated as income goals merely because the title contains “Let's Make Money”; paid jobs in the film industry and explicit film/book monetization remain eligible income requests.
+- Added a bounded income research-query guard. A model-proposed media-only search direction is discarded in favor of the actionable income-discovery query; a relevant direction such as remote jobs in film production or licensing work is preserved.
+- Added the income-discovery contract to the planning and execution context. The deterministic income fallback plan now includes concrete deliverables for current opportunities, payers, work, eligibility, compensation, fees, payout, risks, estimates, source evidence, and a safe next step.
+- Added a kernel enforcement step after model-plan validation and before execution: if a structurally valid model plan omits those income acceptance criteria, the kernel appends them to the plan used by work execution and downstream verification. If bounded plan constraints prevent safe enrichment, it falls back to the task-specific income plan.
+- Added one bounded no-tools verifier repair for invalid JSON or valid JSON that omits one or more required acceptance criteria. The kernel still fails closed if the repaired assessment is invalid, incomplete, or unsupported.
+- Added one bounded reviewer-format repair when the independent supervisor omits its required review sections or exact verdict line. The deterministic execution-integrity gate still forces REVISE when any work step is partial or failed; a formatting repair cannot override that gate.
+- Added regression coverage for the documentary-title confusion, unrelated engineering and financial-reporting tasks, background-job scheduling, media-only search drift, generic model plans missing income criteria, valid JSON missing verifier checks, and incomplete reviewer output.
+
+These changes improve task understanding and evidence requirements; they do not themselves discover a verified paying customer, generate income, confirm a user's eligibility, or authorize spending, applications, publication, trades, payments, or transfers. Live opportunities and any consequential external steps still require current source verification, configured services, explicit authorization, and the applicable approval controls.
+
 ## Architecture in the current codebase
 
 - **Application/API:** FastAPI service, SQLAlchemy async persistence, Alembic migrations, and a Next.js frontend.
@@ -66,6 +79,9 @@ The codebase reuses established infrastructure rather than claiming that every s
 - Commits `6012f7ab7295423a2fbf2c45974bfda6c79eb116`, `2a3063be2cdf2636d8fba703d9764995aa61d548`, and `9549df459da3f9d731fb09dadc55a8d6331c08b7` expanded recovery/privacy regression coverage and removed over-broad assertions that confused safe integrity metadata with secret values.
 - Both GitHub Actions push validation and pull-request validation for `9549df` completed successfully. Backend tests, SQLite/PostgreSQL migration and recovery checks, frontend type-checking, production build, Next.js server/API proxy smoke test, and standalone Docker image build/smoke test passed.
 - The public browser and isolated sandbox smoke jobs were skipped by component filters. Their absence is not a passing result.
+- Code head `7e2d85f0af937520f9e8a0c3e690599e6c0b3e09` adds income-intent disambiguation, media-safe research-query construction, kernel-enforced income acceptance criteria for generic model plans, and bounded verifier/reviewer format recovery.
+- GitHub Actions push validation [run 50719853275](https://github.com/ldc902/AI-ecosystem/actions/runs/50719853275) and pull-request validation [run 50719858452](https://github.com/ldc902/AI-ecosystem/actions/runs/50719858452) both completed successfully for `7e2d85f`. The full backend suite, SQLite/PostgreSQL migration and recovery checks, frontend type-check, Next.js production build, server/API rewrite smoke test, standalone Docker build, and Docker/API proxy smoke test passed.
+- Browser and sandbox smoke jobs were skipped by component filters in these backend-focused changes and still require explicit validation.
 
 ## Verification and limitations
 
@@ -73,8 +89,8 @@ The current readiness endpoint reports database/schema readiness separately from
 
 This environment could not run a local clone or local test suite because outbound DNS access to GitHub was unavailable. Verification was performed through the repository state and the two successful GitHub Actions runs linked below. Production and live-provider validation remain outstanding.
 
-Latest successful push validation: [GitHub Actions run 50715106799](https://github.com/ldc902/AI-ecosystem/actions/runs/50715106799).  
-Latest successful pull-request validation: [GitHub Actions run 50715113552](https://github.com/ldc902/AI-ecosystem/actions/runs/50715113552).
+Latest successful push validation: [GitHub Actions run 50719853275](https://github.com/ldc902/AI-ecosystem/actions/runs/50719853275).  
+Latest successful pull-request validation: [GitHub Actions run 50719858452](https://github.com/ldc902/AI-ecosystem/actions/runs/50719858452).
 
 ## Remaining work before production operation
 
