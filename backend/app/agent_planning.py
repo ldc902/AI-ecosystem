@@ -27,6 +27,34 @@ TASK_PLAN_OPTIONAL_SECTIONS = (
 MAX_TASK_PLAN_WORK_UNITS = 8
 _TASK_PLAN_SECTIONS = TASK_PLAN_REQUIRED_SECTIONS + TASK_PLAN_OPTIONAL_SECTIONS
 
+def task_plan_token_budget(task: str, configured_max_tokens: int = 1024) -> int:
+    """Scale planner output tokens to task size without skipping mandatory planning."""
+    try:
+        ceiling = min(1536, max(256, int(configured_max_tokens or 1024)))
+    except (TypeError, ValueError, OverflowError):
+        ceiling = 1024
+
+    raw_task = str(task or "")
+    normalized = re.sub(r"\s+", " ", raw_task).strip()
+    if not normalized or is_income_related_task(normalized):
+        return ceiling
+
+    # Keep the high budget for structured briefs, multi-line requests, and
+    # multi-domain tasks. Uncatalogued work is not assumed to be simple unless
+    # the complete request is genuinely short.
+    if "\n" in raw_task or re.search(r"(?:^|\s)(?:[-*+]\s|\d+[.)]\s)", raw_task):
+        return ceiling
+
+    word_count = len(re.findall(r"\b[\w'-]+\b", normalized))
+    domains = classify_capability_domains(normalized)
+
+    if word_count <= 12 and len(normalized) <= 96 and len(domains) <= 1:
+        return min(ceiling, 512)
+    if word_count <= 36 and len(normalized) <= 220 and len(domains) == 1:
+        return min(ceiling, 768)
+    return ceiling
+
+
 INCOME_TASK_REQUIRED_ACCEPTANCE_CRITERIA = (
     "Identify current, actionable income opportunities supported by credible sources; do not substitute a film, book, or other title that merely matches the wording of the goal.",
     "Compare relevant options using the actual work, required skills, eligibility, deliverables, payer, compensation, fees and upfront costs, time-to-payment, payout methods, effort, and material risks; label unknowns and estimates.",
