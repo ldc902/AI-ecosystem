@@ -279,9 +279,11 @@ def test_readiness_endpoint_reports_real_private_repository_coverage(monkeypatch
     }
     assert any("enabled agents lack a private repository" in item for item in report["warnings"])
     serialized = json.dumps(report).lower()
-    assert "credential" not in serialized
     assert "api_key" not in serialized
     assert "system_prompt" not in serialized
+    assert "readiness-token" not in serialized
+    assert "encrypted-test-value" not in serialized
+    assert "fal-readiness-token" not in serialized
 
 
 def test_readiness_endpoint_returns_service_unavailable_for_stale_schema(monkeypatch):
