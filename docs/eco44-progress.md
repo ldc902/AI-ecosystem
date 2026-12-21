@@ -4,8 +4,7 @@
 **Active branch:** `eco44`  
 **Base branch:** `main`  
 **Base revision:** `e477b07e61f01a6cfeea2e37b9cec3daf1464112`  
-**Latest code-bearing revision reviewed:** `82bb9b6b2d6fc4ab9f6ee93499c2dfdee415d8fe`  
-**Latest application-code revision:** `66a2ed28b514108753ed4d22b5151e24300e41f0`
+**Latest code-bearing revision reviewed:** `5358d3311928ab1cd8335767cb3ea9e82a2c57ce`
 
 This is the single current progress record for the `eco44` branch. The mandatory [owner directive](direct-instructions-from-the-owner.md) remains authoritative and is preserved unchanged. Historical implementation details remain auditable through Git commit history rather than duplicated progress documents.
 
@@ -47,9 +46,17 @@ The current kernel provides:
 
 ### Latest implementation and CI improvement
 
-The latest application-code change fails closed when provider credential integrity is unknown: `execution_ready` is withheld unless provider credential integrity was actually checked and no unreadable preloaded credentials were found. A regression test covers the unknown-integrity case.
+The latest runtime optimization introduces `task_plan_token_budget` and applies it to the mandatory pre-action planner call:
 
-The subsequent CI-only change (`82bb9b6`) adds `backend/app/sandbox.py` to the isolated sandbox smoke-test path filter. Changes to the backend sandbox integration will therefore select the isolated sandbox container smoke test instead of relying only on the worker-directory and test-file filters. This CI change does not alter agent runtime behavior, permissions, or capability scope.
+- Very short, simple, unclassified prompts use a 512-token planning ceiling.
+- Short, straightforward tasks in one recognized capability domain use a 768-token ceiling.
+- Income-related tasks, multi-domain tasks, structured or multi-line briefs, longer tasks, and other cases retain the configured 1,024–1,536-token ceiling.
+
+Every task still passes through the planner and the kernel's existing required-section validation. The change reduces avoidable planning output on small local-model requests without bypassing analysis, evaluation, planning, strategy, or verification. Three regression tests cover the budget tiers and configured ceiling. No capability-domain allowlist, agent-role restriction, tool permission, or external-action approval rule was changed.
+
+The readiness hardening also remains in place: `execution_ready` is withheld unless provider credential integrity was checked and no unreadable preloaded credentials were found. A regression test covers the unknown-integrity case.
+
+The earlier CI path-filter change adds `backend/app/sandbox.py` to the isolated sandbox smoke-test filter, so future changes to that integration select its container smoke test. That CI change does not alter runtime behavior or agent permissions.
 
 ## Platform and deployment architecture
 
@@ -59,12 +66,16 @@ LangGraph, Dify, n8n, and hosted agent platforms remain candidates for targeted 
 
 ## Verification state
 
-- The application-code revision immediately before the CI-only change, `66a2ed28b514108753ed4d22b5151e24300e41f0`, passed [push validation 50723117013](https://github.com/ldc902/AI-ecosystem/actions/runs/50723117013) and [pull-request validation 50723121173](https://github.com/ldc902/AI-ecosystem/actions/runs/50723121173).
-- The CI-filter change on `82bb9b6`, [push run 50724663615](https://github.com/ldc902/AI-ecosystem/actions/runs/50724663615), completed successfully. Its backend suite passed **1,151 tests**; SQLite migrations, repeated PostgreSQL migrations, PostgreSQL recovery from a partially applied lease migration, and PostgreSQL upgrade from a legacy version table also passed.
-- The matching PR run [50724672306](https://github.com/ldc902/AI-ecosystem/actions/runs/50724672306) was superseded and ended as cancelled. Its frontend job nevertheless completed successfully, including type-check, production build, API rewrite smoke test, standalone Docker image build, and Docker container/API-proxy smoke test. Its duplicate backend job was cancelled; backend success is established by the push run above.
-- The latest documentation-head PR run [50724919466](https://github.com/ldc902/AI-ecosystem/actions/runs/50724919466) had passed frontend type-check, production build, and API rewrite smoke test; its backend suite and standalone frontend Docker validation were still running at the time of this refresh. A newer documentation-only commit may supersede that run; it does not change application code.
-- Isolated public-browser and sandbox-container smoke jobs were skipped because their worker/integration paths were not changed in this diff. The CI filter now includes `backend/app/sandbox.py` so future edits to that integration select the isolated sandbox test.
-- No local container deployment or live external-provider test is claimed by this progress record.
+The latest application-code and test revision, `5358d3311928ab1cd8335767cb3ea9e82a2c57ce`, passed both GitHub Actions workflows:
+
+- [Push validation 50726995616](https://github.com/ldc902/AI-ecosystem/actions/runs/50726995616) — **1,154 backend tests passed, 6 warnings**, in 64.97 seconds.
+- [Pull-request validation 50726999490](https://github.com/ldc902/AI-ecosystem/actions/runs/50726999490) — **1,154 backend tests passed, 6 warnings**, in 44.48 seconds. Frontend type-check, Next.js production build, server/API rewrite smoke test, standalone Docker image build, and Docker container/API-proxy smoke test also passed.
+- Both workflows passed SQLite migrations, repeated PostgreSQL migrations, PostgreSQL recovery from a partially applied lease migration, and PostgreSQL upgrade from a legacy 32-character version table.
+- Isolated public-browser and sandbox-container smoke jobs were skipped because their worker/integration paths were not changed in this code diff. The CI filter includes `backend/app/sandbox.py` so future edits to that integration select the isolated sandbox test.
+- The earlier application and CI checks remain auditable in GitHub Actions history, including [backend validation 50724663615](https://github.com/ldc902/AI-ecosystem/actions/runs/50724663615).
+- No local container deployment, live external-provider inference, live OAuth connection, or real-money payout test is claimed by this progress record.
+
+A green readiness `status` indicates database/schema readiness only. `execution_ready` additionally requires at least one enabled agent with a configured matching model provider and successful decryption of every provider credential preloaded by normal workflows. Partial model-provider coverage and private-repository coverage are reported separately; the readiness report does not claim that every enabled agent is runnable. The credential check proves stored Fernet decryptability, not that a remote provider accepts the key or that inference succeeds.
 
 A green readiness `status` indicates database/schema readiness only. `execution_ready` additionally requires at least one enabled agent with a configured matching model provider and successful decryption of every provider credential preloaded by normal workflows. Partial model-provider coverage and private-repository coverage are reported separately; the readiness report does not claim that every enabled agent is runnable. The credential check proves stored Fernet decryptability, not that a remote provider accepts the key or that inference succeeds.
 
