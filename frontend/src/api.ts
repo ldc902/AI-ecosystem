@@ -1217,6 +1217,26 @@ export const api = {
     }
     return response.blob();
   },
+  downloadRunDeliverablesArchive: async (id: string): Promise<Blob> => {
+    const headers = new Headers();
+    const token = getAppKey();
+    if (token) headers.set("Authorization", "Bearer " + token);
+    const response = await fetch(
+      "/api/v1/runs/" + encodeURIComponent(id) + "/deliverables/archive",
+      { headers }
+    );
+    if (!response.ok) {
+      let message = "Could not export run deliverables (" + response.status + ").";
+      try {
+        const body = await response.json();
+        if (typeof body?.detail === "string") message = body.detail;
+      } catch {
+        // Keep the HTTP status message if the server did not return JSON.
+      }
+      throw new Error(message);
+    }
+    return response.blob();
+  },
   run: (body: {
     agent_ids: string[];
     connections: WorkflowConnection[];

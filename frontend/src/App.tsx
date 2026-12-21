@@ -3746,6 +3746,7 @@ function WorkflowPage ({
   const [sessionRuns, setSessionRuns] = useState<Run[]>([])
   const [sessionRunsLoading, setSessionRunsLoading] = useState(false)
   const [sessionHistoryError, setSessionHistoryError] = useState('')
+  const [downloadingRunDeliverablesId, setDownloadingRunDeliverablesId] = useState('')
   const [sessionHistoryVersion, setSessionHistoryVersion] = useState(0)
   const [sessionBusy, setSessionBusy] = useState(false)
   const [error, setError] = useState('')
@@ -3807,6 +3808,28 @@ function WorkflowPage ({
       })
     return () => { active = false }
   }, [sessionId, sessionHistoryVersion])
+
+  const downloadSessionRunDeliverables = async (run: Run) => {
+    setDownloadingRunDeliverablesId(run.id)
+    setSessionHistoryError('')
+    try {
+      const blob = await api.downloadRunDeliverablesArchive(run.id)
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = 'run-' + run.id.slice(0, 8) + '-deliverables.zip'
+      document.body.appendChild(anchor)
+      anchor.click()
+      anchor.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500)
+    } catch (issue) {
+      setSessionHistoryError(
+        issue instanceof Error ? issue.message : 'Could not export this run’s deliverables.'
+      )
+    } finally {
+      setDownloadingRunDeliverablesId('')
+    }
+  }
 
   const sessionHasActiveRuns = sessionRuns.some(run => [
     'queued',
@@ -5573,6 +5596,17 @@ function WorkflowPage ({
                           )}>{formatRunStatus(run.status)}</span>
                           <time dateTime={run.created_at}>{new Date(run.created_at).toLocaleString()}</time>
                         </div>
+                        <button
+                          type='button'
+                          className='button button-secondary button-small'
+                          onClick={() => void downloadSessionRunDeliverables(run)}
+                          disabled={downloadingRunDeliverablesId === run.id}
+                        >
+                          {downloadingRunDeliverablesId === run.id
+                            ? <LoaderCircle size={13} className='spin' />
+                            : <Download size={13} />}
+                          {downloadingRunDeliverablesId === run.id ? 'Preparing bundle…' : 'Export bundle'}
+                        </button>
                       </div>
                     ))}
                   </div>
