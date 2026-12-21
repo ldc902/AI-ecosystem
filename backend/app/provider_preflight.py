@@ -241,6 +241,7 @@ async def run_provider_preflight_benchmark(
     service = llm_service or LLMService()
     warmup_latencies: list[int] = []
     measured_latencies: list[int] = []
+    measured_marker_confirmations: list[bool] = []
 
     for index in range(warmup_runs):
         result = await run_provider_preflight(
@@ -290,6 +291,7 @@ async def run_provider_preflight_benchmark(
                 "message": "A measured inference failed; later samples were not attempted.",
             }
         measured_latencies.append(int(last_result["latency_ms"]))
+        measured_marker_confirmations.append(bool(last_result.get("marker_confirmed")))
 
     ordered = sorted(measured_latencies)
     p95_index = max(0, math.ceil(0.95 * len(ordered)) - 1)
@@ -300,7 +302,7 @@ async def run_provider_preflight_benchmark(
         "agent_name": last_result.get("agent_name"),
         "model": last_result.get("model"),
         "provider_type": last_result.get("provider_type"),
-        "marker_confirmed": bool(last_result.get("marker_confirmed")),
+        "marker_confirmed": all(measured_marker_confirmations),
         "warmup_runs_completed": len(warmup_latencies),
         "warmup_latencies_ms": warmup_latencies,
         "measured_runs_completed": len(measured_latencies),
