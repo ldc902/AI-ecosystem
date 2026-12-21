@@ -1450,6 +1450,7 @@ async def kernel_readiness(session: AsyncSession = Depends(get_session)):
     enabled_agents = None
     configured_model_providers = None
     agents_with_configured_model_provider = None
+    unreadable_provider_credentials = None
     connected_tools = None
     private_repositories = None
     agents_with_private_repositories = None
@@ -1464,28 +1465,35 @@ async def kernel_readiness(session: AsyncSession = Depends(get_session)):
         enabled_agents = len(enabled_agent_models)
         # GitHub, fal.ai and Resend are service-only connectors, not LLM providers.
         # Match the runtime's exact model-prefix lookup: provider_for(agent) uses
-        # providers.get(agent.model.split("/", 1)[0]).
-        configured_provider_types = {
-            str(provider_type)
-            for provider_type in (await session.scalars(
-                select(Provider.provider_type).where(
-                    Provider.enabled.is_(True),
-                    Provider.provider_type.notin_(("github", "fal", "fal_ai", "falai", "resend")),
-                    or_(
-                        and_(
-                            Provider.provider_type == "ollama",
-                            Provider.api_base.is_not(None),
-                            Provider.api_base != "",
-                        ),
-                        and_(
-                            Provider.provider_type != "ollama",
-                            Provider.api_key_encrypted.is_not(None),
-                            Provider.api_key_encrypted != "",
-                        ),
-                    ),
-                )
-            )).all()
-        }
+        # providers.get(agent.model.split("/", 1)[0]). The runtime decrypts every
+        # stored provider credential before constructing its ProviderRuntime, so
+        # readiness validates that operation without returning plaintext.
+        provider_rows = list((await session.scalars(
+            select(Provider).where(
+                Provider.enabled.is_(True),
+                Provider.provider_type.notin_(("github", "fal", "fal_ai", "falai", "resend")),
+            )
+        )).all())
+        configured_provider_types: set[str] = set()
+        unreadable_provider_credentials = 0
+        for provider_row in provider_rows:
+            decrypted_key = None
+            if provider_row.api_key_encrypted:
+                try:
+                    decrypted_key = decrypt_secret(provider_row.api_key_encrypted)
+                except (RuntimeError, TypeError, ValueError, UnicodeError):
+                    # Invalid ciphertext or a mismatched ENCRYPTION_KEY must not
+                    # turn a diagnostic endpoint into a 500 or leak credential data.
+                    unreadable_provider_credentials += 1
+                    continue
+
+            if provider_row.provider_type == "ollama":
+                # Ollama requires its API base but the runtime permits no API key.
+                if str(provider_row.api_base or "").strip():
+                    configured_provider_types.add(str(provider_row.provider_type))
+            elif decrypted_key:
+                configured_provider_types.add(str(provider_row.provider_type))
+
         configured_model_providers = len(configured_provider_types)
         agents_with_configured_model_provider = sum(
             1
@@ -1531,6 +1539,7 @@ async def kernel_readiness(session: AsyncSession = Depends(get_session)):
         enabled_agents=enabled_agents,
         configured_model_providers=configured_model_providers,
         agents_with_configured_model_provider=agents_with_configured_model_provider,
+        unreadable_provider_credentials=unreadable_provider_credentials,
         connected_tools=connected_tools,
         private_repositories=private_repositories,
         agents_with_private_repositories=agents_with_private_repositories,

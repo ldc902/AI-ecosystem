@@ -27,6 +27,7 @@ def build_kernel_readiness_report(
     enabled_agents: int | None,
     configured_model_providers: int | None,
     agents_with_configured_model_provider: int | None,
+    unreadable_provider_credentials: int | None,
     connected_tools: int | None,
     private_repositories: int | None,
     agents_with_private_repositories: int | None,
@@ -61,6 +62,18 @@ def build_kernel_readiness_report(
         warnings.append(
             "No external tool integrations are connected; built-in and local capabilities may still be available."
         )
+    provider_credential_integrity_status = (
+        "not_checked"
+        if unreadable_provider_credentials is None
+        else "unreadable"
+        if unreadable_provider_credentials > 0
+        else "valid"
+    )
+    if schema_current and (unreadable_provider_credentials or 0) > 0:
+        warnings.append(
+            "One or more enabled language-model providers have credentials that cannot be decrypted with the current ENCRYPTION_KEY."
+        )
+
     model_compatibility_known = (
         enabled_agents is not None
         and agents_with_configured_model_provider is not None
@@ -140,6 +153,8 @@ def build_kernel_readiness_report(
                 "agents_with_configured_model_provider": agents_with_configured_model_provider,
                 "agents_without_configured_model_provider": agents_without_configured_model_provider,
                 "agent_model_compatibility_status": agent_model_compatibility_status,
+                "unreadable_provider_credentials": unreadable_provider_credentials,
+                "credential_integrity_status": provider_credential_integrity_status,
             },
             "tools_repository": {
                 "status": component_status(connected_tools),
