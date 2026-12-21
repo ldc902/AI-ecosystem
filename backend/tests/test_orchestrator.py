@@ -6839,6 +6839,13 @@ def test_model_selects_only_the_allowlisted_read_only_workspace_tool(monkeypatch
             api_key_encrypted="encrypted-test-key",
             enabled=True,
         )
+        unrelated_provider = Provider(
+            id="model-selected-unrelated-provider",
+            provider_type="openai",
+            name="Unrelated provider",
+            api_key_encrypted="encrypted-unrelated-key",
+            enabled=True,
+        )
         connected_service = IntegrationConnection(
             id="model-selected-connected-service",
             name="Existing Connected Service",
@@ -6867,13 +6874,19 @@ def test_model_selects_only_the_allowlisted_read_only_workspace_tool(monkeypatch
             )
 
         import app.orchestrator as orchestrator_module
-        monkeypatch.setattr(orchestrator_module, "decrypt_secret", lambda value: "test-provider-key")
+        decrypted_credentials = []
+
+        def record_decryption(value):
+            decrypted_credentials.append(value)
+            return "test-provider-key"
+
+        monkeypatch.setattr(orchestrator_module, "decrypt_secret", record_decryption)
         monkeypatch.setattr(orchestrator_module, "ensure_provider_tool_integrations", reject_connected_service_setup)
         monkeypatch.setattr(orchestrator_module, "ensure_workspace_agent_accesses", reject_connected_service_setup)
         monkeypatch.setattr(orchestrator_module, "ensure_google_workspace_integration", reject_connected_service_setup)
 
         async with sessions() as session:
-            session.add_all([agent, product, provider, connected_service])
+            session.add_all([agent, product, provider, unrelated_provider, connected_service])
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
@@ -6894,6 +6907,7 @@ def test_model_selects_only_the_allowlisted_read_only_workspace_tool(monkeypatch
             )
 
             assert run.status == "completed", run.result
+            assert decrypted_credentials == ["encrypted-test-key"]
             assert llm.turn == 2
             assert llm.tools_by_turn == [
                 ["list_workspace_products"],

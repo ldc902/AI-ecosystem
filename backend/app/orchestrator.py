@@ -3742,6 +3742,14 @@ class AgentOrchestrator:
             # This narrowly recognised task is executed deterministically below;
             # it needs no model provider or provider credentials.
             provider_types = set()
+        elif read_only_tool_preflight:
+            # A bounded read-only diagnostic needs only the model that will
+            # select or summarize its single allowed local tool. Do not load
+            # auxiliary provider credentials for unrelated services.
+            provider_types = {
+                agent.model.split("/", 1)[0]
+                for agent in agents
+            }
         elif local_only_powershell_workflow:
             # A local-only request must not load credentials for unrelated services.
             # Keep only the local Ollama provider for non-deterministic local tasks.
