@@ -31,7 +31,7 @@ The income workflow supports source discovery, evidence-based assessment, owner-
 
 The agent runtime previously stopped after eight tool-enabled model turns with a generic no-final-answer message, even when the tool calls returned on the eighth turn had completed successfully. The kernel now passes the recorded tool-call transcript and results to one final **text-only** synthesis call. That call receives no executable tools and cannot perform additional actions. It must summarize only recorded evidence and disclose incomplete work or missing evidence. If synthesis fails, the runtime reports that limitation without claiming completion.
 
-A regression test exercises eight distinct read-only tool calls and verifies that their final results reach the tool-free synthesis pass. The existing maximum of eight tool-enabled decision turns and twelve external tool calls per agent step remains unchanged.
+A regression test exercises eight distinct read-only tool calls and verifies that their final results reach the tool-free synthesis pass. The existing maximum of eight tool-enabled decision turns and twelve external tool calls per agent step remains unchanged. Both ceilings now use the same tool-free synthesis path, and a second regression test verifies synthesis after a single twelve-call batch.
 
 ## Income review deliverables
 
@@ -43,7 +43,7 @@ The default Income Scout remains a general-purpose agent. Its scheduled discover
 
 The previous branch head `abb3a9e57d6b08607766777dcb708969fb16a347` passed full pull-request validation [run 50746269171](https://github.com/ldc902/AI-ecosystem/actions/runs/50746269171): **1,198 backend tests passed with 6 warnings**, frontend type-check and production build/runtime smoke, isolated browser smoke, and isolated sandbox checks. Its push run [50746264323](https://github.com/ldc902/AI-ecosystem/actions/runs/50746264323) passed frontend checks; backend/browser/sandbox suites were skipped by the push component filter.
 
-The first validation of commit `25b3107` passed frontend, browser, and sandbox checks but failed one new regression test because its fixture omitted the enabled stub provider row. That prevented the independent verifier from running and correctly left the test run partial. The regression fixture now includes the stub provider so it exercises the normal plan → tool execution → final synthesis → independent verification path. This corrective commit will be revalidated before its status is reported.
+The first validation of commit `25b3107` passed frontend, browser, and sandbox checks but failed one new regression test because its fixture omitted the enabled stub provider row. That prevented the independent verifier from running and correctly left the test run partial. Commit `ee6fd68` fixes the fixture; the validation of that correction is being checked. The current change extends the same tool-free synthesis to the separate twelve-call ceiling and adds a regression test for a twelve-call batch.
 
 ## Operational readiness
 

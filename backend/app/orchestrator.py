@@ -6863,6 +6863,55 @@ class AgentOrchestrator:
                 tool_context = list(model_context)
                 capability_context_label = "Current executable capability inventory"
 
+                async def synthesize_tool_results_after_limit(reason: str) -> str:
+                    """Summarize confirmed tool history without exposing tools for another action."""
+                    recorded_tool_history = json.dumps(
+                        tool_history[-24:],
+                        ensure_ascii=False,
+                        default=str,
+                    )[:18000]
+                    finalization_context = list(tool_context)
+                    finalization_context.append((
+                        "Agent execution finalization after tool-turn limit",
+                        f"{reason} No more tools or external actions are available in this finalization pass. "
+                        "Use only the recorded tool-call arguments and returned tool results below, "
+                        "together with the original request and execution plan. Summarize what actually "
+                        "completed, identify unfinished work or missing evidence, and do not claim "
+                        "unverified success.\\n\\n"
+                        + recorded_tool_history,
+                    ))
+                    finalizer = getattr(self.llm, "complete", None)
+                    if not callable(finalizer):
+                        return ""
+                    try:
+                        async with self._llm_semaphore:
+                            final_output = await finalizer(
+                                agent=agent,
+                                provider=provider_for(agent),
+                                prompt=actual_prompt,
+                                context=finalization_context,
+                                max_tokens=agent.max_tokens,
+                                web_evidence=web_evidence or None,
+                                web_search_status=web_search_status,
+                                usage_callback=usage_events.append,
+                            )
+                        output = str(final_output or "").strip()
+                    except Exception as final_error:
+                        logger.warning(
+                            "Agent final synthesis after an execution limit failed "
+                            "run_id=%s agent_id=%s (%s)",
+                            run.id,
+                            agent.id,
+                            final_error.__class__.__name__,
+                        )
+                        return ""
+                    if output:
+                        research_notes.append(
+                            f"{reason} Completed tool results were passed to a tool-free final synthesis."
+                        )
+                    return output
+
+
                 def refresh_agent_capability_context() -> None:
                     inventory = _agent_capability_inventory(
                         available_tools,
@@ -11746,62 +11795,22 @@ class AgentOrchestrator:
                                     output = direct_tool_result_content
                                 break
                             if tool_call_count >= 12:
-                                output = (
-                                    "I reached the limit of 12 external tool calls for this agent step. "
-                                    "Review the recorded actions and continue with a follow-up task if needed."
+                                output = await synthesize_tool_results_after_limit(
+                                    "The limit of 12 external tool calls for this agent step has been reached."
                                 )
+                                if not output:
+                                    output = (
+                                        "I reached the limit of 12 external tool calls for this agent step. "
+                                        "Completed tool actions and their results are recorded, but a final "
+                                        "synthesis could not be produced. Continue with a follow-up task."
+                                    )
                                 break
                         else:
                             if not output:
-                                # Tool actions returned on the eighth decision turn have already
-                                # completed and been checkpointed. Give the model one tool-free
-                                # opportunity to synthesize those results instead of discarding
-                                # them behind a generic turn-limit message.
-                                recorded_tool_history = json.dumps(
-                                    tool_history[-24:],
-                                    ensure_ascii=False,
-                                    default=str,
-                                )[:18000]
-                                finalization_context = list(tool_context)
-                                finalization_context.append((
-                                    "Agent execution finalization after tool-turn limit",
-                                    "The eight tool-enabled model turns have been used. No more "
-                                    "tools or external actions are available in this finalization pass. "
-                                    "Use only the recorded tool-call arguments and returned tool results "
-                                    "below, together with the original request and execution plan. "
-                                    "Summarize what actually completed, identify any unfinished work or "
-                                    "missing evidence, and do not claim unverified success.\n\n"
-                                    + recorded_tool_history,
-                                ))
-                                finalizer = getattr(self.llm, "complete", None)
-                                if callable(finalizer):
-                                    try:
-                                        async with self._llm_semaphore:
-                                            final_output = await finalizer(
-                                                agent=agent,
-                                                provider=provider_for(agent),
-                                                prompt=actual_prompt,
-                                                context=finalization_context,
-                                                max_tokens=agent.max_tokens,
-                                                web_evidence=web_evidence or None,
-                                                web_search_status=web_search_status,
-                                                usage_callback=usage_events.append,
-                                            )
-                                        output = str(final_output or "").strip()
-                                    except Exception as final_error:
-                                        logger.warning(
-                                            "Agent final synthesis after tool-turn limit failed "
-                                            "run_id=%s agent_id=%s (%s)",
-                                            run.id,
-                                            agent.id,
-                                            final_error.__class__.__name__,
-                                        )
-                                if output:
-                                    research_notes.append(
-                                        "Reached the eight-turn tool-selection limit; completed tool "
-                                        "results were passed to a tool-free final synthesis."
-                                    )
-                                else:
+                                output = await synthesize_tool_results_after_limit(
+                                    "The eight tool-enabled model turns have been used."
+                                )
+                                if not output:
                                     output = (
                                         "The agent reached the maximum of 8 tool-enabled model turns. "
                                         "Completed tool actions and their returned results are recorded "

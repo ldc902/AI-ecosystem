@@ -4974,6 +4974,112 @@ def test_agent_synthesizes_recorded_tool_results_after_tool_turn_limit(monkeypat
     asyncio.run(scenario())
 
 
+
+def test_agent_synthesizes_recorded_tool_results_after_external_call_limit(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = Agent(
+            id="tool-call-limit-finalizer-agent",
+            name="Tool call limit finalizer",
+            role="General-purpose agent",
+            query="Inspect recent commits from the public GitHub repository acme/widget.",
+            model="stub/test-model",
+            system_prompt="Inspect repository history and report verified evidence.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+
+        class ToolCallLimitLLM(VerifiedTestLLMMixin):
+            def __init__(self):
+                self.finalizer_calls = 0
+
+            async def complete_with_tools(self, **kwargs):
+                calls = []
+                assistant_calls = []
+                for index in range(1, 13):
+                    call = {
+                        "id": f"commit-batch-{index}",
+                        "name": "github_repository_operation",
+                        "arguments": json.dumps({
+                            "operation": "list_commits",
+                            "repository": "acme/widget",
+                            "limit": index,
+                        }),
+                    }
+                    calls.append(call)
+                    assistant_calls.append({
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    })
+                return {
+                    "tool_calls": calls,
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": assistant_calls,
+                    },
+                }
+
+            async def complete(self, **kwargs):
+                self.finalizer_calls += 1
+                transcript = next(
+                    value for name, value in (kwargs.get("context") or [])
+                    if name == "Agent execution finalization after tool-turn limit"
+                )
+                assert "Commit batch 12" in transcript
+                assert "No more tools or external actions" in transcript
+                return (
+                    "Twelve read-only commit inspections completed. "
+                    "Their returned commit evidence was reviewed; no repository writes occurred."
+                )
+
+        received_limits = []
+
+        async def fake_list_commits(token, repository, branch, limit):
+            assert token is None
+            assert repository == "acme/widget"
+            assert branch is None
+            received_limits.append(limit)
+            return {
+                "repository": repository,
+                "branch": "main",
+                "commits": [{
+                    "sha": f"{limit:040d}",
+                    "message": f"Commit batch {limit}",
+                    "url": f"https://github.com/acme/widget/commit/{limit:040d}",
+                }],
+            }
+
+        monkeypatch.setattr("app.orchestrator.list_github_commits", fake_list_commits)
+        llm = ToolCallLimitLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, _test_stub_model_provider()])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+
+            assert run.status == "completed"
+            assert "Twelve read-only commit inspections completed" in run.result
+            assert llm.finalizer_calls == 1
+            assert received_limits == list(range(1, 13))
+            assert "I reached the limit of 12 external tool calls" not in run.result
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_repeated_completed_tool_call_is_suppressed_and_agent_finalizes_without_tools(monkeypatch):
     async def scenario():
         engine, sessions = _database()
