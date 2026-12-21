@@ -179,3 +179,72 @@ def test_income_research_query_anchors_short_goals_to_actionable_opportunities()
         "Remote jobs in film production with salary and applicant eligibility",
     )
     assert "Research direction: Remote jobs in film production" in relevant_film_jobs
+
+
+@pytest.mark.parametrize(
+    "assessment, expected_status, expected_reason",
+    [
+        (
+            {"source_verified": True, "payout_method": "Payoneer", "payout_currency": "USD", "upfront_cost": 0},
+            "compatible",
+            "zero_upfront_cost",
+        ),
+        (
+            {"source_verified": True, "payout_method": "Direct bank transfer", "payout_currency": "EUR", "upfront_cost": 0},
+            "compatible",
+            "zero_upfront_cost",
+        ),
+        (
+            {"source_verified": True, "payout_method": "USDC to Solana wallet", "payout_currency": "USDC", "requires_crypto_wallet": True, "requires_network_gas": True, "upfront_cost": 0},
+            "incompatible",
+            "crypto_or_network_wallet_payout_not_supported",
+        ),
+        (
+            {"source_verified": True, "payout_method": "Payoneer", "payout_currency": "USD", "upfront_cost": 5},
+            "incompatible",
+            "upfront_payment_required",
+        ),
+        (
+            {"source_verified": True, "payout_method": "PayPal", "payout_currency": "USD", "upfront_cost": 0},
+            "incompatible",
+            "payout_method_not_in_owner_supported_routes",
+        ),
+        (
+            {"source_verified": True, "payout_method": "Payoneer", "payout_currency": "USD"},
+            "unknown",
+            "upfront_cost_not_verified",
+        ),
+        (
+            {"source_verified": False, "payout_method": "Payoneer", "payout_currency": "USD", "upfront_cost": 0},
+            "unknown",
+            "source_terms_not_verified",
+        ),
+        (
+            {"source_verified": True, "payout_currency": "USDC", "upfront_cost": 0},
+            "incompatible",
+            "crypto_or_network_wallet_payout_not_supported",
+        ),
+    ],
+)
+def test_payout_compatibility_fails_closed_on_unknown_crypto_and_upfront_costs(
+    assessment, expected_status, expected_reason
+):
+    from app.income_opportunities import evaluate_payout_compatibility
+
+    result = evaluate_payout_compatibility(assessment)
+    assert result["status"] == expected_status
+    assert expected_reason in result["reasons"]
+    assert result["actual_income_verified"] is False
+    assert result["recommended_for_owner"] is (expected_status == "compatible")
+
+
+@pytest.mark.parametrize("upfront_cost", [-1, float("nan"), float("inf"), True])
+def test_payout_compatibility_rejects_invalid_upfront_cost(upfront_cost):
+    from app.income_opportunities import evaluate_payout_compatibility
+
+    with pytest.raises(ValueError):
+        evaluate_payout_compatibility({
+            "source_verified": True,
+            "payout_method": "Payoneer",
+            "upfront_cost": upfront_cost,
+        })
