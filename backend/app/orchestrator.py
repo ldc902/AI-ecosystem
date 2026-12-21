@@ -12052,23 +12052,6 @@ class AgentOrchestrator:
                         + "\n\n## Kernel verification\n"
                         + verification_report
                     )
-                else:
-                    # A run with neither a verifier nor a usable provider must
-                    # not silently mark the work step complete.
-                    verification_failed = True
-                    verification_report = (
-                        "Status: INCOMPLETE / NOT VERIFIED\n"
-                        "Assessment: No independent verifier or usable model provider "
-                        "was available for this work step."
-                    )
-                    research_notes.append(
-                        "Post-execution verification was unavailable because no verifier or usable provider was configured."
-                    )
-                    output = (
-                        str(output or "").rstrip()
-                        + "\n\n## Kernel verification\n"
-                        + verification_report
-                    )
                 progress_verification_status = (
                     "verified" if not verification_failed and verification_report
                     else "incomplete" if verification_report

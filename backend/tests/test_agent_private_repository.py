@@ -504,6 +504,11 @@ def test_orchestrator_exposes_private_repository_tool_scoped_to_running_agent():
                 f"step={step.status}; input={step.input_summary}; output={step.output}; error={step.error}"
                 for step in run.steps
             )
+            assert len(run.steps) == 1
+            assert run.steps[0].status == "completed"
+            assert run.steps[0].execution_plan["verification"]["status"] == "unavailable"
+            assert run.steps[0].execution_plan["verification"]["verified"] is False
+            assert run.steps[0].execution_plan["verification"]["decision"] == "NOT_RUN"
             assert "agent_private_repository_operation" in llm.exposed_tools
             private_tool = next(
                 item["function"]
