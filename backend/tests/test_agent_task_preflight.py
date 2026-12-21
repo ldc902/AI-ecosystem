@@ -1,0 +1,221 @@
+import asyncio
+
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app import agent_task_preflight
+from app.agent_planning import build_fallback_task_plan, extract_acceptance_criteria
+from app.models import Agent, Base, Provider
+
+
+class RecordingTaskLLM:
+    def __init__(self, *, plan_mode="valid", verification_mode="valid"):
+        self.plan_mode = plan_mode
+        self.verification_mode = verification_mode
+        self.calls = []
+
+    async def plan_task(self, **kwargs):
+        self.calls.append(("plan_task", kwargs))
+        if self.plan_mode == "raise":
+            raise RuntimeError("provider error with sensitive details")
+        if self.plan_mode == "invalid":
+            return "This is not a complete plan."
+        return build_fallback_task_plan(kwargs["prompt"])
+
+    async def complete(self, **kwargs):
+        self.calls.append(("complete", kwargs))
+        return (
+            "1. Confirm the task and acceptance criteria are recorded.\n"
+            "2. Inspect the actual files and execution trace.\n"
+            "3. Run the required checks and capture their results.\n"
+            "4. Confirm every required criterion has supporting evidence.\n"
+            "5. Report verified, incomplete, and blocked outcomes separately."
+        )
+
+    async def verify_task_result(self, **kwargs):
+        self.calls.append(("verify_task_result", kwargs))
+        criteria = extract_acceptance_criteria(kwargs["task_plan"])
+        if self.verification_mode == "raise":
+            raise RuntimeError("verification provider error")
+        if self.verification_mode == "omit":
+            criteria = criteria[:-1]
+        return {
+            "verified": True,
+            "decision": "VERIFIED",
+            "summary": "The supplied candidate meets the stated checklist criteria.",
+            "checks": [
+                {
+                    "criterion": criterion,
+                    "status": "VERIFIED",
+                    "evidence": "The candidate output contains the requested checklist content.",
+                }
+                for criterion in criteria
+            ],
+            "blockers": [],
+        }
+
+
+def _agent():
+    return Agent(
+        id="task-preflight-agent",
+        name="Task Preflight Agent",
+        role="",
+        description="General-purpose preflight test agent",
+        query="",
+        model="ollama/qwen3:1.7b",
+        system_prompt="Complete the task and report evidence.",
+        max_tokens=1200,
+        enabled=True,
+    )
+
+
+def _provider():
+    return Provider(
+        provider_type="ollama",
+        name="Local Ollama",
+        api_base="http://ollama:11434",
+        api_key_encrypted=None,
+        enabled=True,
+    )
+
+
+def _database():
+    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    return engine, sessions
+
+
+def test_agent_task_preflight_runs_plan_execute_verify_without_database_writes(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        llm = RecordingTaskLLM()
+        async with sessions() as session:
+            session.add_all([_agent(), _provider()])
+            await session.commit()
+            before_agents = await session.scalar(select(func.count(Agent.id)))
+            before_providers = await session.scalar(select(func.count(Provider.id)))
+
+            result = await agent_task_preflight.run_agent_task_preflight(
+                session,
+                agent_id="task-preflight-agent",
+                llm_service=llm,
+            )
+
+            after_agents = await session.scalar(select(func.count(Agent.id)))
+            after_providers = await session.scalar(select(func.count(Provider.id)))
+            assert result["status"] == "passed"
+            assert result["planning_status"] == "passed"
+            assert result["execution_status"] == "passed"
+            assert result["verification_status"] == "passed"
+            assert result["tool_free"] is True
+            assert result["candidate_output"].startswith("1.")
+            assert [name for name, _ in llm.calls] == [
+                "plan_task",
+                "complete",
+                "verify_task_result",
+            ]
+            assert llm.calls[1][1]["context"]
+            assert llm.calls[2][1]["tool_history"] == []
+            assert llm.calls[2][1]["web_evidence"] is None
+            assert before_agents == after_agents == 1
+            assert before_providers == after_providers == 1
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_task_preflight_marks_kernel_plan_fallback_as_partial():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        llm = RecordingTaskLLM(plan_mode="invalid")
+        async with sessions() as session:
+            session.add_all([_agent(), _provider()])
+            await session.commit()
+            result = await agent_task_preflight.run_agent_task_preflight(
+                session,
+                agent_id="task-preflight-agent",
+                llm_service=llm,
+            )
+            assert result["status"] == "partial"
+            assert result["planning_status"] == "fallback"
+            assert result["plan_source"] == "kernel_fallback"
+            assert result["execution_status"] == "passed"
+            assert result["verification_status"] == "passed"
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_task_preflight_does_not_accept_missing_verification_coverage():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        llm = RecordingTaskLLM(verification_mode="omit")
+        async with sessions() as session:
+            session.add_all([_agent(), _provider()])
+            await session.commit()
+            result = await agent_task_preflight.run_agent_task_preflight(
+                session,
+                agent_id="task-preflight-agent",
+                llm_service=llm,
+            )
+            assert result["status"] == "partial"
+            assert result["verification_status"] == "incomplete"
+            assert result["verification"]["verified"] is False
+            assert any(
+                "omitted required acceptance criterion" in blocker
+                for blocker in result["verification"]["blockers"]
+            )
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_task_preflight_fails_without_matching_provider():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            session.add(_agent())
+            await session.commit()
+            result = await agent_task_preflight.run_agent_task_preflight(
+                session,
+                agent_id="task-preflight-agent",
+                llm_service=RecordingTaskLLM(),
+            )
+            assert result["status"] == "failed"
+            assert result["code"] == "no_enabled_matching_provider"
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_task_preflight_does_not_expose_planner_or_verifier_exception_text():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        llm = RecordingTaskLLM(plan_mode="raise", verification_mode="raise")
+        async with sessions() as session:
+            session.add_all([_agent(), _provider()])
+            await session.commit()
+            result = await agent_task_preflight.run_agent_task_preflight(
+                session,
+                agent_id="task-preflight-agent",
+                llm_service=llm,
+            )
+            serialized = str(result)
+            assert result["status"] == "partial"
+            assert "sensitive details" not in serialized
+            assert "verification provider error" not in serialized
+            assert result["verification_status"] == "unavailable"
+            assert result["verification"]["verified"] is False
+        await engine.dispose()
+
+    asyncio.run(scenario())
