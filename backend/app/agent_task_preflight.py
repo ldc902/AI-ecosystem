@@ -192,11 +192,12 @@ async def run_agent_task_preflight(
     stage_latencies: dict[str, int] = {}
 
     # Match the planner's normal runtime budget and mandatory kernel validation.
+    planning_started = time.perf_counter()
+    planning_error_type = None
     try:
         configured_plan_budget = min(
             1536, max(1024, int(agent.max_tokens or 1024))
         )
-        phase_started = time.perf_counter()
         model_plan = await service.plan_task(
             agent=agent,
             provider=provider,
@@ -208,17 +209,24 @@ async def run_agent_task_preflight(
             ),
             usage_callback=usage_events.append,
         )
-        stage_latencies["planning_ms"] = round(
-            (time.perf_counter() - phase_started) * 1000
-        )
-    except Exception:
+    except Exception as exc:
+        planning_error_type = exc.__class__.__name__
         model_plan = ""
+    finally:
+        stage_latencies["planning_ms"] = round(
+            (time.perf_counter() - planning_started) * 1000
+        )
 
     plan_source = "model"
+    planning_issue = None
     task_plan = str(model_plan or "").strip()[:7000]
     if not task_plan or build_task_plan_record(task_plan, source="model") is None:
         task_plan = build_fallback_task_plan(normalized_task)
         plan_source = "kernel_fallback"
+        planning_issue = (
+            "provider_error" if planning_error_type else "invalid_or_incomplete_plan"
+        )
+    task_plan = enforce_income_task_acceptance_criteria(normalized_task, task_plan)
     task_plan = enforce_income_task_acceptance_criteria(normalized_task, task_plan)
     execution_plan = build_task_plan_record(
         task_plan,
@@ -249,8 +257,8 @@ async def run_agent_task_preflight(
         ),
     ]
 
+    execution_started = time.perf_counter()
     try:
-        phase_started = time.perf_counter()
         candidate_output = await service.complete(
             agent=agent,
             provider=provider,
@@ -259,10 +267,10 @@ async def run_agent_task_preflight(
             max_tokens=min(1600, max(256, int(agent.max_tokens or 1200))),
             usage_callback=usage_events.append,
         )
+    except Exception as exc:
         stage_latencies["execution_ms"] = round(
-            (time.perf_counter() - phase_started) * 1000
+            (time.perf_counter() - execution_started) * 1000
         )
-    except Exception:
         return {
             "status": "failed",
             "code": "task_execution_failed",
@@ -271,14 +279,27 @@ async def run_agent_task_preflight(
             "model": agent.model,
             "provider_type": provider_type,
             "plan_source": plan_source,
-            "task_plan": task_plan,
+            "planning_status": "fallback" if plan_source == "kernel_fallback" else "passed",
+            "execution_status": "failed",
+            "verification_status": "not_run",
             "stage_latencies_ms": stage_latencies,
+            "total_latency_ms": round((time.perf_counter() - started) * 1000),
+            "stage_errors": {
+                **({"planning": planning_error_type} if planning_error_type else {}),
+                "execution": exc.__class__.__name__,
+            },
             "usage": _usage_totals(usage_events),
+            "task_plan": task_plan,
             "message": (
                 "The model provider did not complete the task-generation phase. "
+                "The error class is reported without exposing provider details. "
                 "No tools or external actions were available or attempted."
             ),
         }
+    finally:
+        stage_latencies["execution_ms"] = round(
+            (time.perf_counter() - execution_started) * 1000
+        )
 
     output = str(candidate_output or "").strip()[:MAX_OUTPUT_CHARS]
     if not output:
@@ -290,9 +311,16 @@ async def run_agent_task_preflight(
             "model": agent.model,
             "provider_type": provider_type,
             "plan_source": plan_source,
-            "task_plan": task_plan,
+            "planning_status": "fallback" if plan_source == "kernel_fallback" else "passed",
+            "execution_status": "empty",
+            "verification_status": "not_run",
             "stage_latencies_ms": stage_latencies,
+            "total_latency_ms": round((time.perf_counter() - started) * 1000),
+            "stage_errors": (
+                {"planning": planning_error_type} if planning_error_type else {}
+            ),
             "usage": _usage_totals(usage_events),
+            "task_plan": task_plan,
             "message": "The provider returned no visible task deliverable.",
         }
 
@@ -304,8 +332,9 @@ async def run_agent_task_preflight(
         "checks": [],
         "blockers": ["The task verification phase failed or was unavailable."],
     }
+    verification_started = time.perf_counter()
+    verification_error_type = None
     try:
-        phase_started = time.perf_counter()
         raw_verification = await service.verify_task_result(
             agent=agent,
             provider=provider,
@@ -324,12 +353,14 @@ async def run_agent_task_preflight(
         verification_status = (
             "passed" if verification.get("verified") is True else "incomplete"
         )
-        stage_latencies["verification_ms"] = round(
-            (time.perf_counter() - phase_started) * 1000
-        )
-    except Exception:
+    except Exception as exc:
         # Keep the candidate deliverable, but never let a failed verifier imply success.
+        verification_error_type = exc.__class__.__name__
         verification = enforce_verification_coverage(task_plan, None)
+    finally:
+        stage_latencies["verification_ms"] = round(
+            (time.perf_counter() - verification_started) * 1000
+        )
 
     all_stages_passed = (
         plan_source == "model"
@@ -348,10 +379,15 @@ async def run_agent_task_preflight(
         "tool_free": True,
         "plan_source": plan_source,
         "planning_status": "passed" if plan_source == "model" else "fallback",
+        "planning_issue": planning_issue,
         "execution_status": "passed",
         "verification_status": verification_status,
         "stage_latencies_ms": stage_latencies,
         "total_latency_ms": round((time.perf_counter() - started) * 1000),
+        "stage_errors": {
+            **({"planning": planning_error_type} if planning_error_type else {}),
+            **({"verification": verification_error_type} if verification_error_type else {}),
+        },
         "usage": _usage_totals(usage_events),
         "task_plan": task_plan,
         "candidate_output": output,
