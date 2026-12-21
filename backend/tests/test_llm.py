@@ -1991,7 +1991,7 @@ def test_post_execution_verifier_repairs_invalid_json_once(monkeypatch):
         "task_verification",
         "task_verification_format_repair",
     ]
-    assert "FORMAT REPAIR REQUIRED" in captured[1]["messages"][1]["content"]
+    assert "FORMAT/COMPLETENESS REPAIR REQUIRED" in captured[1]["messages"][1]["content"]
     assert "tools" not in captured[1]
 
 

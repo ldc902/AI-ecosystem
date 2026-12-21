@@ -57,6 +57,7 @@ from app.agent_planning import (
     _task_plan_has_required_sections,
     build_execution_capability_routes,
     build_fallback_task_plan,
+    enforce_income_task_acceptance_criteria,
     build_task_plan_record,
     enforce_verification_coverage,
     find_execution_work_unit,
@@ -4319,6 +4320,13 @@ class AgentOrchestrator:
                 task_plan_source = "kernel_fallback"
                 research_notes.append("Used the deterministic kernel fallback because no usable model or checkpoint plan was available.")
             task_plan = str(task_plan).strip()[:7000]
+            pre_enrichment_plan = task_plan
+            task_plan = enforce_income_task_acceptance_criteria(actual_prompt, task_plan)
+            if task_plan != pre_enrichment_plan:
+                task_plan_source = "kernel_income_enriched"
+                research_notes.append(
+                    "The kernel added mandatory income-opportunity evidence criteria to the model plan before execution."
+                )
             execution_plan = build_task_plan_record(task_plan, source=task_plan_source)
             if execution_plan is None:
                 raise ValueError("The kernel could not create a validated pre-action execution plan.")
