@@ -22,6 +22,8 @@ The project is a real multi-agent system, not a demo. The mandatory requirements
 Implemented application foundations include FastAPI, PostgreSQL/SQLAlchemy, Alembic, Next.js, Docker Compose, multi-provider model access through LiteLLM, MCP/OpenAPI integrations, isolated browser and sandbox workers, durable workflow sessions/checkpoints, agent and shared repositories, supervised review, provider credentials, and revenue/income lifecycle records.
 
 ## Current runtime capabilities
+The income-discovery schedule creates a general-purpose agent, not a permanently restricted research-only agent. Its default system prompt preserves the universal analyze/plan/execute contract and available capabilities; the scheduled query scopes that particular run to public research and explicitly prohibits applications, contacts, submissions, purchases, fees, contracts, and unsupported income claims. This keeps the task read-only without turning a task-specific boundary into a permanent agent capability restriction.
+
 
 The `eco44` branch includes:
 - Mandatory no-tools task planning, structured acceptance criteria, capability-aware work units, execution context, and post-execution verification.
@@ -53,6 +55,8 @@ The offset is zero-based and the enabled-agent list is ordered by agent ID for s
 - Aggregate input/output/total token usage and summed elapsed latency for the selected batch.
 
 The batch remains sequential and tool-free, does not persist task outputs or change agent/provider records, and can incur real model-usage charges. It still validates only the plan/generate/verify text path, not connected tools or external actions.
+
+The latest completed full pull-request validation at revision `29ed795d9ca4e745ae27c843a9379cbf900cd37d` passed [CI run 50742996941](https://github.com/ldc902/AI-ecosystem/actions/runs/50742996941): **1,197 backend tests passed with 6 warnings in 58.10 seconds**, PostgreSQL/SQLite migration and recovery checks, frontend type-check and production build/runtime smoke tests, and isolated browser and sandbox tests. The full validation predates the general-purpose scout prompt update in this revision.
 
 ## Validation and current readiness
 
