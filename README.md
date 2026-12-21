@@ -92,6 +92,8 @@ A custom text task can be supplied with `--task "Your task here"`. The default t
 
 This diagnostic intentionally exposes no tools, browser, integrations, filesystem, or external-action capability. It does not create workflow runs, change agent/provider records, or persist task output. It can make multiple real model requests and may incur normal provider usage charges. A pass validates the text-only task path for that agent; it does not validate connected-tool execution, file/media creation, multi-agent handoffs, supervised review, payout workflows, or production deployment.
 
+The JSON report includes per-stage and total latency. When a stage raises an exception, it reports the affected stage and safe exception class name without exposing raw provider error details. Invalid planner output is distinguished from a provider exception; execution failure marks verification as `not_run`, and an unavailable verifier cannot be treated as success.
+
 ## First-use setup
 
 1. Open **Tools** and configure at least one language-model provider, or enable the optional local Ollama profile.
