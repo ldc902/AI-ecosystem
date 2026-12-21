@@ -41,7 +41,9 @@ The default Income Scout remains a general-purpose agent. Its scheduled discover
 
 ## Validation
 
-The previous branch head `abb3a9e57d6b08607766777dcb708969fb16a347` passed full pull-request validation [run 50746269171](https://github.com/ldc902/AI-ecosystem/actions/runs/50746269171): **1,198 backend tests passed with 6 warnings**, frontend type-check and production build/runtime smoke, isolated browser smoke, and isolated sandbox checks. Its push run [50746264323](https://github.com/ldc902/AI-ecosystem/actions/runs/50746264323) passed frontend checks; backend/browser/sandbox suites were skipped by the push component filter. This validation predates the tool-turn finalization change in the current commit.
+The previous branch head `abb3a9e57d6b08607766777dcb708969fb16a347` passed full pull-request validation [run 50746269171](https://github.com/ldc902/AI-ecosystem/actions/runs/50746269171): **1,198 backend tests passed with 6 warnings**, frontend type-check and production build/runtime smoke, isolated browser smoke, and isolated sandbox checks. Its push run [50746264323](https://github.com/ldc902/AI-ecosystem/actions/runs/50746264323) passed frontend checks; backend/browser/sandbox suites were skipped by the push component filter.
+
+The first validation of commit `25b3107` passed frontend, browser, and sandbox checks but failed one new regression test because its fixture omitted the enabled stub provider row. That prevented the independent verifier from running and correctly left the test run partial. The regression fixture now includes the stub provider so it exercises the normal plan → tool execution → final synthesis → independent verification path. This corrective commit will be revalidated before its status is reported.
 
 ## Operational readiness
 

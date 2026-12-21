@@ -4955,7 +4955,7 @@ def test_agent_synthesizes_recorded_tool_results_after_tool_turn_limit(monkeypat
         llm = ToolTurnLimitLLM()
 
         async with sessions() as session:
-            session.add(agent)
+            session.add_all([agent, _test_stub_model_provider()])
             await session.commit()
             run = await AgentOrchestrator(llm).execute(
                 session,
