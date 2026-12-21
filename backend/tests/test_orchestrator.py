@@ -6817,7 +6817,7 @@ def test_model_selects_only_the_allowlisted_read_only_workspace_tool(monkeypatch
             id="model-selected-read-only-agent",
             name="Model selected read-only auditor",
             role="General purpose agent",
-            query="",
+            query="Create a local PowerShell script and run it in the workspace.",
             user_question="",
             model="stub/test-model",
             system_prompt="Use only the tools exposed to the current execution.",

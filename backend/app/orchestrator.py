@@ -3738,18 +3738,18 @@ class AgentOrchestrator:
             and _explicit_local_git_pdf_task(_task_text_for_agent(agents[0])) is not None
         )
 
-        if local_only_powershell_file_workflow or local_git_pdf_workflow:
-            # This narrowly recognised task is executed deterministically below;
-            # it needs no model provider or provider credentials.
-            provider_types = set()
-        elif read_only_tool_preflight:
-            # A bounded read-only diagnostic needs only the model that will
-            # select or summarize its single allowed local tool. Do not load
-            # auxiliary provider credentials for unrelated services.
+        if read_only_tool_preflight:
+            # The operator-supplied diagnostic prompt takes precedence over
+            # saved task hints on the agent profile. Load only the selected
+            # model provider; never load auxiliary provider credentials.
             provider_types = {
                 agent.model.split("/", 1)[0]
                 for agent in agents
             }
+        elif local_only_powershell_file_workflow or local_git_pdf_workflow:
+            # This narrowly recognised task is executed deterministically below;
+            # it needs no model provider or provider credentials.
+            provider_types = set()
         elif local_only_powershell_workflow:
             # A local-only request must not load credentials for unrelated services.
             # Keep only the local Ollama provider for non-deterministic local tasks.
