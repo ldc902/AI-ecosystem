@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import agent_task_preflight
 from app.agent_planning import build_fallback_task_plan, extract_acceptance_criteria
-from app.models import Agent, Base, Provider
+from app.models import Agent, Base, Provider, WorkspaceAgentConfiguration
 
 
 class RecordingTaskLLM:
@@ -92,7 +92,14 @@ def test_agent_task_preflight_runs_plan_execute_verify_without_database_writes(m
             await connection.run_sync(Base.metadata.create_all)
         llm = RecordingTaskLLM()
         async with sessions() as session:
-            session.add_all([_agent(), _provider()])
+            session.add_all([
+                _agent(),
+                _provider(),
+                WorkspaceAgentConfiguration(
+                    id="workspace",
+                    common_context="Shared workspace quality and safety context.",
+                ),
+            ])
             await session.commit()
             before_agents = await session.scalar(select(func.count(Agent.id)))
             before_providers = await session.scalar(select(func.count(Provider.id)))
@@ -117,6 +124,9 @@ def test_agent_task_preflight_runs_plan_execute_verify_without_database_writes(m
                 "verify_task_result",
             ]
             assert llm.calls[1][1]["context"]
+            assert llm.calls[0][1]["agent"].common_agent_configuration == (
+                "Shared workspace quality and safety context."
+            )
             assert llm.calls[2][1]["tool_history"] == []
             assert llm.calls[2][1]["web_evidence"] is None
             assert before_agents == after_agents == 1
