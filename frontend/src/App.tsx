@@ -9876,6 +9876,17 @@ function RunsPage ({
       ? current.steps.filter(step => stepBelongsToAgent(step, selectedAgent))
       : current.steps
     : []
+  const verificationSummary = visibleSteps.reduce(
+    (summary, step) => {
+      const status = step.execution_plan?.verification?.status
+      if (status === 'verified') summary.verified += 1
+      else if (status === 'incomplete') summary.incomplete += 1
+      else if (status === 'unavailable') summary.unavailable += 1
+      else summary.notRecorded += 1
+      return summary
+    },
+    { verified: 0, incomplete: 0, unavailable: 0, notRecorded: 0 }
+  )
   const visibleToolActions = selectedAgent
     ? toolActions.filter(action =>
         action.agent_id === selectedAgent.id ||
@@ -10302,6 +10313,12 @@ function RunsPage ({
                 <span>
                   <Bot size={14} /> {visibleSteps.length} agent steps
                 </span>
+                <span className='run-verification-summary' aria-label='Agent execution verification summary'>
+                  <ShieldCheck size={14} />
+                  {verificationSummary.verified} verified · {verificationSummary.incomplete} incomplete
+                  {' · '}{verificationSummary.unavailable} not run
+                  {' · '}{verificationSummary.notRecorded} not recorded
+                </span>
                 <span>
                   <Activity size={14} />{' '}
                   {new Date(current.created_at).toLocaleString()}
@@ -10440,7 +10457,59 @@ function RunsPage ({
                       <Status good={step.status === 'completed'}>
                         {step.phase}
                       </Status>
+                      {step.execution_plan?.verification && (
+                        <Status good={step.execution_plan.verification.status === 'verified'}>
+                          {step.execution_plan.verification.status === 'verified'
+                            ? 'Verified'
+                            : step.execution_plan.verification.status === 'incomplete'
+                              ? 'Verification incomplete'
+                              : 'Verification not run'}
+                        </Status>
+                      )}
                     </div>
+                    {step.execution_plan?.verification && (
+                      <details className='trace-input'>
+                        <summary>
+                          Verification evidence · {step.execution_plan.verification.checks.length} checks
+                        </summary>
+                        <div className='run-agent-plan'>
+                          <small>
+                            {step.execution_plan.verification.decision} · schema v{step.execution_plan.verification.schema_version}
+                          </small>
+                          <p>{step.execution_plan.verification.summary}</p>
+                          {step.execution_plan.verification.checks.length > 0 ? (
+                            <>
+                              <strong>Acceptance checks</strong>
+                              <ul>
+                                {step.execution_plan.verification.checks.map((check, checkIndex) => (
+                                  <li key={checkIndex}>
+                                    <strong>{check.status} · {check.criterion}</strong>
+                                    <p>{check.evidence || 'No supporting evidence recorded.'}</p>
+                                  </li>
+                                ))}
+                              </ul>
+                            </>
+                          ) : (
+                            <p>No per-criterion verification checks were recorded.</p>
+                          )}
+                          {step.execution_plan.verification.blockers.length > 0 ? (
+                            <>
+                              <strong>Blockers</strong>
+                              <ul>
+                                {step.execution_plan.verification.blockers.map((blocker, blockerIndex) => (
+                                  <li key={blockerIndex}>{blocker}</li>
+                                ))}
+                              </ul>
+                            </>
+                          ) : (
+                            <small>No blockers recorded.</small>
+                          )}
+                          {step.execution_plan.verification.error_type && (
+                            <small>Verifier error type: {step.execution_plan.verification.error_type}</small>
+                          )}
+                        </div>
+                      </details>
+                    )}
                     {step.execution_plan && (
                       <details className='trace-input'>
                         <summary>

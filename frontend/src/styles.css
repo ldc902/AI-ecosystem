@@ -4591,6 +4591,15 @@ input:focus, textarea:focus, select:focus {
   padding: 12px;
 }
 
+.run-verification-summary {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
 .run-agent-plan > strong {
   color: var(--text-primary);
   font-size: 0.82rem;

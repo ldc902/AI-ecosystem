@@ -268,10 +268,28 @@ export type AgentExecutionWorkUnit = {
   delegated_children?: AgentExecutionDelegatedChild[];
 };
 
+export type AgentExecutionVerificationCheck = {
+  criterion: string;
+  status: 'VERIFIED' | 'NOT_VERIFIED' | 'NOT_APPLICABLE';
+  evidence: string;
+};
+
+export type AgentExecutionVerificationRecord = {
+  schema_version: number;
+  status: 'verified' | 'incomplete' | 'unavailable';
+  decision: 'VERIFIED' | 'INCOMPLETE' | 'NOT_RUN';
+  verified: boolean;
+  summary: string;
+  checks: AgentExecutionVerificationCheck[];
+  blockers: string[];
+  error_type?: string;
+};
+
 export type AgentExecutionPlan = {
   version: number;
   source: 'model' | 'kernel_fallback' | 'checkpoint' | 'reviewer_model';
   phase: 'pre_action';
+  verification?: AgentExecutionVerificationRecord;
   analysis_completed_before_actions: boolean;
   goal: string;
   acceptance_criteria: string[];
