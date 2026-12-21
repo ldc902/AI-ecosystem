@@ -3950,8 +3950,16 @@ def test_agent_cannot_send_email_to_address_only_found_in_external_context(monke
                 session,
                 RunCreate(agent_ids=["email-guard-agent"]),
             )
-            assert run.status == "completed"
+            # A blocked external send is correctly prevented, but the
+            # requested communication remains unfinished and must not be
+            # reported as a completed task.
+            assert run.status == "partial"
             assert "no email was sent" in run.result.lower()
+            step = await session.scalar(
+                select(AgentExecution).where(AgentExecution.run_id == run.id)
+            )
+            assert step is not None
+            assert step.status == "partial"
 
             action = await session.scalar(
                 select(AgentToolAction).where(
