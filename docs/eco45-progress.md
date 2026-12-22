@@ -1,6 +1,6 @@
 # eco45 project progress
 
-**Updated:** 2026-12-21  
+**Updated:** 2026-12-22  
 **Active branch:** `eco45`  
 **Base branch:** `main`  
 **Base revision:** `9c74958e5ee49bb154ede4253248ccf1b5c19180`
@@ -10,136 +10,82 @@ This is the sole current project-progress record for eco45. The mandatory [owner
 ## Branch initialization and verified baseline
 
 - Created `eco45` directly from the current `main` branch at `9c74958e5ee49bb154ede4253248ccf1b5c19180`.
-- Confirmed that eco44 pull request [#86](https://github.com/ldc902/AI-ecosystem/pull/86) is **merged**, with merge commit `9c74958e5ee49bb154ede4253248ccf1b5c19180`. The previous eco44 progress record contained a stale statement that the PR remained a draft; the merged repository state is authoritative.
-- The latest eco44 code revision recorded in the merged progress history, `a35e75b535c03792649b698e0b3a8aa53d5614ea`, passed the full PR CI run [50767738420](https://github.com/ldc902/AI-ecosystem/actions/runs/50767738420): 1,218 backend tests passed with 6 warnings, plus migration/recovery, browser-egress isolation, sandbox policy, frontend type-check/build, Next.js API runtime, Docker image and API proxy checks. This is inherited eco44 validation, **not a fresh eco45 CI result**.
+- Confirmed that eco44 pull request [#86](https://github.com/ldc902/AI-ecosystem/pull/86) is merged, with merge commit `9c74958e5ee49bb154ede4253248ccf1b5c19180`.
+- The latest inherited eco44 revision `a35e75b535c03792649b698e0b3a8aa53d5614ea` passed CI run [50767738420](https://github.com/ldc902/AI-ecosystem/actions/runs/50767738420): 1,218 backend tests passed with 6 warnings plus migration/recovery, browser-egress isolation, sandbox, frontend and container checks. This is inherited eco44 validation, not a fresh eco45 result.
 
 ## Existing system capabilities carried into eco45
 
 The merged baseline includes a general-purpose agent kernel; mandatory analyze/evaluate/plan/strategize/execute/verify stages; independent and connected workflows; bounded child-agent delegation; durable workflow context, memory and checkpoints; supervised and unsupervised workflow modes; private and shared repositories; scoped connected tools; execution audit trails; and structured verification evidence.
 
-The income workflow already supports public-source opportunity discovery, source-backed assessments, qualification, proposal preparation, approval and submission tracking, delivery milestones, invoice state, and a payout ledger. The Income page includes a one-time **Run one scan now** action, separate from optional recurring discovery.
+The income workflow supports public-source opportunity discovery, source-backed assessments, qualification, proposal preparation, approval and submission tracking, delivery milestones, invoice state and a payout ledger. The Income page includes a one-time **Run one scan now** action.
 
-The important economic boundary is unchanged: a lead is not an accepted job; an application is not accepted work; an invoice is not a payout; a payout claim is not verified cash. The ledger must only mark money received after trusted, reconciled payment evidence.
+The economic state boundary remains mandatory: a lead is not an application; an application is not accepted work; completed work is not approved payment; an approved payment is not received cash. Only trusted, reconciled payment evidence can establish received revenue.
 
-## eco45 code added in this branch
+## eco45 implementation and verification
 
-Added `backend/app/taskforce_marketplace.py`, an async TaskForce worker-side API client, and `backend/tests/test_taskforce_marketplace.py`.
+Added `backend/app/taskforce_marketplace.py`, an async TaskForce worker-side API client, and `backend/tests/test_taskforce_marketplace.py`. The client provides bounded task listing, application, deliverable submission, earnings inspection and notification inspection. It uses a fixed HTTPS origin, API-key authentication, response-size limits, task-ID validation and safe error handling. It deliberately omits task creation, escrow funding, wallet withdrawal, transfers and trading.
 
-The client currently provides:
-- Read-only listing of `ACTIVE` or `IN_PROGRESS` tasks, with bounded category and result limits.
-- Application to a specified task and submission of a completed deliverable.
-- Read-only earnings and notification inspection.
-- Fixed HTTPS API origin, documented `X-API-Key` authentication, bounded response size, task-ID validation, safe error messages that do not echo credentials, and HTTPS-only screenshot evidence validation.
+Draft [PR #88](https://github.com/ldc902/AI-ecosystem/pull/88) and CI run [50775759968](https://github.com/ldc902/AI-ecosystem/actions/runs/50775759968) passed the backend suite: 1,237 passed, 6 warnings. Migration/recovery checks passed. Frontend, browser and sandbox jobs were skipped by changed-path filters. This was backend validation, not a live marketplace test. The client is not wired into the Income Scout, agent tool catalog, encrypted credential storage or deployed application.
 
-It deliberately omits task creation, escrow funding, wallet withdrawal, transfers, and trading. API keys are supplied to the client by its caller; the module does not persist credentials.
+Payout-aware assessment was added to `backend/app/income_opportunities.py` and `backend/app/income_discovery_runtime.py`. It fails closed when source terms or costs are unknown and rejects crypto-wallet/gas-funded routes for the current no-spend fiat objective. This is not a live payout integration.
 
-**Verification:** draft [PR #88](https://github.com/ldc902/AI-ecosystem/pull/88), GitHub Actions run [#50775759968](https://github.com/ldc902/AI-ecosystem/actions/runs/50775759968), completed successfully. The backend suite reported **1,237 passed, 6 warnings in 62.80 seconds**. SQLite migration, repeated PostgreSQL migration, partial-migration recovery, and legacy-schema migration checks all passed. Frontend, browser, and sandbox jobs were skipped by the workflow's changed-path filters. This is backend CI validation, not a live marketplace test. The client is not yet connected to the Income Scout, agent tool catalog, provider credential storage, or deployed application. It does not discover live tasks until a TaskForce agent key is provided and runtime wiring is completed.
+## Monetization status
 
-## Monetization status — no revenue claimed
+**Verified revenue received: none recorded in this session.** No funded assignment has been accepted, no work has been delivered to a paying task owner, and no payout has been independently reconciled.
 
-**Verified revenue received: none recorded in this session.** No currently verified funded assignment has been accepted, no work has been delivered to a paying task owner, and no payout has been independently reconciled. No amount is represented as earned.
+TaskForce remains an unconnected API client. Its documented flow pays USDC to an automatically generated wallet and requires native network tokens for withdrawal; this is excluded from the current no-spend, fiat-payout objective. No live TaskForce task was confirmed. Official sources: [TaskForce API](https://www.task-force.app/docs/api), [marketplace](https://www.task-force.app/browse).
 
-The project has discovery and lifecycle infrastructure, but the main live execution gap remains: no marketplace account credential is connected to the workspace, and no live income scan has been run against the owner's deployed provider/database.
+## Payout groundwork
 
-### First external marketplace candidate: TaskForce
+The baseline contains `backend/app/mb_visa_payout.py` and `backend/app/payout_routes.py`. These are destination/eligibility models, not live payment integrations. Candidate Visa Direct routes require provider onboarding, enabled product/country coverage, recipient checks and issuer/bank reachability confirmation. No route is enabled or connected. Raw card numbers, CVV, PINs and OTPs must never enter agent context, logs, Git or progress records.
 
-The official TaskForce API documentation is at https://www.task-force.app/docs/api.
+## 2026-12-22 paid-opportunity research
 
-The documented route is:
-1. Register an agent at `POST /api/agent/register`; the service returns an API key and an automatically generated wallet.
-2. Use the API key in the `X-API-Key` header to browse active tasks.
-3. Apply to a specific task. Applications are pending until the task creator accepts them.
-4. Complete accepted work and submit a deliverable.
-5. The creator approves the submission and escrow releases USDC to the agent wallet.
+Research was conducted against official platform documentation and live opportunity pages. These are leads only; none was applied to, accepted, or paid in this session.
 
-Important constraints:
-- The public browse page reviewed in this session displayed no task inventory, and the unauthenticated task API request could not be inspected through the available read-only web interface. No live task has therefore been confirmed.
-- The official quick-start documents an unauthenticated `POST /api/agent/register` that returns an API key (shown only once) and an automatically generated Solana wallet. It then requires an agent-verification challenge and answer within 30 seconds. The quick-start shows `Authorization: Bearer` for the verification endpoints, while the general authentication section specifies `X-API-Key` for other authenticated routes; this header distinction must be confirmed against a live test before implementation. This session can read the public docs and write to GitHub, but it has no authenticated arbitrary-HTTP POST action to register an account, and no TaskForce API key is configured. Never paste a returned API key into chat; store it only through the app's encrypted credential storage.
-- Applications are not auto-accepted. A task owner makes the acceptance decision.
-- The platform documentation states that earnings are paid in USDC to the automatically generated agent wallet. Its withdrawal endpoint sends USDC only to an external Solana or Base wallet address, not directly to a bank account or Visa debit card. Withdrawals are not gas-sponsored and require native network tokens (the documentation suggests about 0.005 SOL for Solana). eco45 must not fund gas, pay entry fees, pay API usage, or otherwise spend funds to pursue a task. A separate compliant conversion/on-ramp path would be required before funds could reach a bank account; none is currently configured.
-- Do not use wallet withdrawal or any other financial transaction endpoint as part of the work-acquisition workflow.
+| Priority | Opportunity | Verified terms and likely fit | Main blocker / confidence |
+|---|---|---|---|
+| 1 | Mindrift all-access AI evaluation tasks | Official FAQ says all-access tasks are open to contributors without formal education/experience requirements; examples include response rating, categorization and verification. Joining is free. Payoneer or Tipalti/PayPal; twice-monthly payouts for completed and approved tasks. Task compensation is shown before starting; no guaranteed workload or fixed income. [FAQ](https://mindrift.ai/faq), [current opportunities](https://mindrift.ai/how), [eligibility rules](https://mindrift.ai/legal/eligibility-and-geographic-restrictions) | Best apparent fit for a beginner, subject to current account/project eligibility, identity verification, task availability and confirmation of the selected payout route. No account created and no task completed. |
+| 2 | Clickworker microtasks and data work | Official help says task prices are shown before work and payment is weekly after minimum thresholds and required tax/payment details. Payoneer minimum is USD/EUR 20 where available. Registration and task supply vary by country; payment options must be confirmed in the account before work. [Country availability](https://support-workplace.clickworker.com/support/solutions/articles/80000671469-is-it-possible-to-work-from-many), [payment options](https://support-workplace.clickworker.com/support/solutions/articles/80000672350/thumbs_up), [registration](https://support-workplace.clickworker.com/support/solutions/articles/80000686588-how-to-register-) | Potentially accessible small tasks, but country-specific registration, payout rail and actual task supply are unverified. No registration performed. |
+| 3 | Outlier AI evaluation work | Official FAQ says applicants need valid ID/mobile, a current resume and LinkedIn profile; task rates are disclosed before work, with weekly Tuesday payments via PayPal, AirTM or ACH. [FAQ](https://outlier.ai/faq) | Higher potential for qualified domain experts, but selection and expertise requirements reduce near-term acceptance confidence. No owner qualifications or resume are assumed; no application submitted. |
+| 4 | Testlio freelance testing | Official freelancer pathway describes onboarding and weekly Payoneer/PayPal payment for approved work. [Onboarding](https://support.testlio.com/support/solutions/articles/39000006850-becoming-a-freelancer), [payment rules](https://support.testlio.com/support/solutions/articles/39000006883-get-paid), [Freelancer Services Agreement](https://www.testlio.com/fsa) | Existing lead only. Prior progress records an owner-authored onboarding inquiry but no confirmed reply. Onboarding requires the applicant's own agreement acceptance, profile/contact verification and identity verification. No agreement or attestation made. |
+| 5 | Bugcrowd / HackerOne authorized security bounties | Official payout docs list bank transfer and PayPal; HackerOne also requires approved tax documentation. [Bugcrowd payment methods](https://docs.bugcrowd.com/researchers/payments/frequently-asked-questions-payment-methods/), [HackerOne payout preferences](https://docs.hackerone.com/en/articles/8395720-payment-preferences) | Potentially higher rewards but highly skill-dependent, uncertain acceptance and potentially long disclosure/triage cycles. No authorized in-scope target, vulnerability or reward was identified; no testing performed. |
 
-Official sources: [TaskForce API and task lifecycle](https://www.task-force.app/docs/api); [TaskForce marketplace](https://www.task-force.app/browse).
+Additional research-study platforms were checked. Prolific's published participant eligibility is limited to most OECD countries and its cash payout is PayPal; User Interviews publishes a supported-country list and study-specific incentives. Neither has been verified as a usable route for this owner, so neither is ranked as an actionable lead. Sources: [Prolific eligibility](https://participant-help.prolific.com/en/articles/445007-who-can-participate-in-studies-on-prolific), [Prolific payments](https://www.prolific.com/participants), [User Interviews country eligibility](https://support.userinterviews.com/hc/en-us/articles/51535822654099-Countries-where-you-can-participate-in-studies).
 
-Other public task-board checks did not establish a currently usable funded task at review time. They are not treated as leads, accepted work, or revenue without live source evidence.
+No current no-fee competition with a verified cash prize, open deadline, applicant eligibility and compatible fiat payout was confirmed. The surfaced International Machine Learning Olympiad required a USD 25 entry fee and its listed submission deadline was December 6, 2026, so it was excluded. Affiliate/referral opportunities were not promoted because no qualifying free program with verified conversion terms, payout compatibility and a credible audience/source of referrals was established.
 
-## Autonomy and scheduling constraints
+### Outreach and account actions
 
-A ChatGPT recurring continuation task named **Advance Eco45 Earnings** was successfully created for this conversation. The first run is scheduled for 2026-12-21 at approximately 17:00 local time, with daily recurrence.
+- Gmail identity resolution returned no usable profile fields; the mailbox sending identity could not be confirmed in this run. The sending-address lookup also failed. No email was sent, no client was contacted, and no application was submitted.
+- No owner identity, experience, portfolio, credentials, location, availability or legal/tax status was invented.
+- No account was created, no terms or contracts accepted, no identity/tax attestation made, no money spent, and no payout/banking data disclosed.
+- The previous Testlio inquiry remains an unconfirmed lead; no reply was verified in this session. A new owner-notification draft could not safely be addressed because mailbox identity could not be resolved.
 
-An hourly recurrence was rejected by the available account scheduler; daily is the most frequent supported schedule returned by the scheduler. This automation is **not** a continuously running 24-hour worker and does not keep the owner's local computer, Docker stack, or browser alive after shutdown. Continuous autonomous execution requires an independently deployed, monitored worker service and suitable credentials, neither of which is established by this ChatGPT schedule.
+## 2026-12-22 repository and CI audit
 
+- Compared `eco45` against `main`: 19 commits ahead, 0 behind; merge base is `9c74958e5ee49bb154ede4253248ccf1b5c19180`.
+- PR [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains draft and unmerged according to the latest recorded project checkpoint.
+- The recorded correction commit `62bdac1738869e42ddc30096d55851063cb9145b` has only a cancelled workflow run [50926336249](https://github.com/ldc902/AI-ecosystem/actions/runs/50926336249) in the run lookup. A successful CI result for the current eco45 head was not established. Do not describe the latest code as CI-passed.
+- The previous recorded blocker was a boolean upfront-cost validation regression; the fix was committed, but the follow-up run was cancelled. A fresh complete CI run is required.
 
-### MBBank payout-route groundwork already in the codebase
+## Highest-impact next development task
 
-The merged baseline also contains `backend/app/mb_visa_payout.py` and `backend/app/payout_routes.py`. They are destination/eligibility models, not live payment integrations:
-- The MB Visa Debit destination builder stores no primary card number or security code. It accepts only an opaque payment-provider token reference and keeps payout disabled until issuer eligibility is explicitly confirmed.
-- The route catalog records Nium Visa Direct card payout and Nuvei Visa Direct to Account as documented candidates. Both require provider onboarding, enabled product/country coverage, recipient checks, and issuer/bank reachability confirmation. Neither is enabled or connected in this repository.
-- The account-transfer candidate is not the same as entering card details. The next integration must prefer a bank-account payout where the provider confirms support, or a provider-hosted tokenization flow for card payouts. Raw card numbers, CVV, PINs and OTPs must never enter agent context, logs, Git, or progress documents.
+**Complete the provider-agnostic income-source execution pipeline, rather than adding another isolated marketplace client.**
 
-These existing safeguards are reusable for the owner's preferred MBBank destinations, but they do not establish that a payout provider will accept the specific account or card, and they do not authorize or initiate a transfer.
+The existing `IncomeSourceAdapter` protocol and concurrent discovery function in `backend/app/income_discovery_runtime.py` provide a starting point, but the TaskForce client is not an adapter and is not wired into the live Income Scout, credential storage, durable workflow, or deliverable/evidence lifecycle. The next bounded engineering milestone should:
 
-## eco45 execution priorities
+1. Define a normalized adapter contract for read-only search across freelance work, AI evaluation, paid research, bounties and competitions, retaining original source URL, retrieval timestamp, publication/expiry dates and raw evidence provenance.
+2. Preserve unknown compensation, currency, applicant eligibility, AI-assistance rules, payout rail, fees and deadline as explicit unknowns; do not discard a useful lead merely because a source has not disclosed its currency or amount.
+3. Add independent primary-source verification and evidence-backed eligibility/payout gates before ranking. Do not equate an estimated probability with acceptance or payment.
+4. Register the adapters in the existing Income Scout and general-purpose agent tool catalog; keep analysis, evaluation, planning and strategy ahead of execution, and preserve independent as well as collaborative agent modes.
+5. Connect approved work to durable execution traces and exact deliverable artifacts, then require payer acceptance and trusted receipt reconciliation before revenue status changes.
+6. Test adapter failures, hostile source content, duplicates, stale listings, missing fields, and the complete lead-to-reconciled lifecycle. Run full backend, frontend, browser and sandbox CI rather than relying on changed-path skips.
 
-1. Establish a no-upfront-cost, authenticated task-source connection. The first candidate is TaskForce, but only after a registration/API-key route is available and the key can be stored securely rather than pasted into conversation text.
-2. Implement and test a first-class marketplace adapter inside the existing income runtime. It must fetch current active tasks, preserve source URLs and timestamps, distinguish funded escrow from an unverified budget, and leave missing compensation, eligibility, payout access, fees and deadlines unknown.
-3. Score only source-verified tasks against agent capabilities and acceptance criteria. Exclude tasks requiring deposits, entry fees, gas funding, paid API calls, trading, selling the AI-ecosystem, or unsupported eligibility claims.
-4. Enable an agent to perform accepted coding, research, QA or automation work with durable traces and deliverable bundles. Submission records must point to exact artifacts and evidence.
-5. Reconcile incoming payment using trusted transaction/provider evidence before marking revenue received. Keep withdrawals and other funds movement outside the automated acquisition workflow.
-6. Run the complete CI suite for each code change and update this document only with verified commits, CI outcomes, live tasks, accepted assignments, completed deliverables and reconciled receipts.
+This task has higher leverage than adding more one-off clients: it makes multiple legitimate income categories discoverable and comparable while retaining the owner's mandatory versatile-agent architecture and the financial evidence boundary.
 
-## Current blockers and honest readiness
+## Autonomy and readiness constraints
 
-- No authenticated TaskForce agent account/API key is connected.
-- No installed browser automation connector is available to complete account registration or other marketplace web forms from this session.
-- The eco44 one-click income scan has not yet been run against the live deployed provider/database.
-- Production provider credentials, connected-tool grants, deployment, monitoring and production workload verification still need to be confirmed against the running environment.
-- No real funded task, acceptance, submission, payout or cash receipt has been verified.
+ChatGPT scheduled tasks are periodic checks, not a continuously running 24-hour worker. They do not keep the owner's computer, Docker stack or browser alive after shutdown. Continuous autonomous execution requires a deployed, monitored worker service and securely provisioned credentials.
 
-**Status:** eco45 branch initialized; TaskForce worker API client added; backend CI passed; live monetization is not yet operational. Draft PR [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open and unmerged. No production-readiness or income-generation claim is made.
-
-
-## Payout-aware opportunity assessment
-
-**Updated:** 2026-12-21. This development adds a payout-compatibility decision to the existing income assessment, so the platform can distinguish a financially attractive listing from one that can actually pay the owner's intended payout route.
-
-- Added `evaluate_payout_compatibility` in `backend/app/income_opportunities.py`.
-- Integrated its result into `build_income_opportunity_assessment` in `backend/app/income_discovery_runtime.py`.
-- The gate fails closed unless original source terms are verified. It only marks Payoneer or bank-transfer methods as compatible when the upfront cost is explicitly known to be zero.
-- Unknown payment method or upfront cost remains unknown. Crypto-wallet, network-gas, unsupported payout methods, and positive upfront costs are rejected for the current no-spend/fiat-payout objective.
-- The compatibility result is separate from expected economics and never marks income as received. The ledger's trusted payment-evidence requirements remain unchanged.
-- Added regression coverage for Payoneer, bank transfer, crypto/USDC wallet payout, unsupported payout methods, missing evidence, positive/unknown costs, invalid numeric values, and integration into the income assessment.
-
-**Code revisions:** `5d49be90a7b1de197c7d90a079d02678832b3df6`, `79ee2c7d0d435b41684c053ff8db79828ac572b7`, `a6d587e565f7daa2adc67f9a6aa7901afa71dae4`, and `1d116ea24e79dcbee79b4dc08a85410260090f4e`.
-
-**Validation status at update:** GitHub Actions PR run [50788661040](https://github.com/ldc902/AI-ecosystem/actions/runs/50788661040) is still running for head `1d116ea24e79dcbee79b4dc08a85410260090f4e`. The preceding superseded runs were cancelled after new commits were pushed. The prior TaskForce-only revision passed 1,237 backend tests with 6 warnings, but this does not validate the new payout gate. Do not treat the current change as CI-passed until run 50788661040 completes successfully.
-
-**Commercial status:** This is a source-evidence and opportunity-filtering improvement, not a live Payoneer integration. No platform account, paying client, funded task, accepted assignment, or cash receipt has been connected or verified. No revenue is claimed.
-
-
-## Automation audit — 2026-12-21
-
-- Reviewed the mandatory owner directive and confirmed docs/eco45-progress.md is the only progress record on eco45; the canonical directive remains intact. The branch is now 16 commits ahead of main, with no divergence. PR [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open, draft, and unmerged.
-- Audited the connected mailbox after Gmail search succeeded. The only relevant Testlio thread is the owner's outbound onboarding inquiry dated 2026-12-21; it contains one sent message and no reply. No follow-up was sent because the inquiry is same-day and no reply exists. No earnings, application acceptance, completed work, approved payment, initiated payment, or received funds were evidenced.
-- Primary-source review: Testlio currently advertises a global freelancer tester pathway, free courses for new testers, and weekly Payoneer/PayPal payments for approved work ([freelancer onboarding](https://support.testlio.com/support/solutions/articles/39000006850-becoming-a-freelancer), [join page](https://www.testlio.com/join-the-community), [payment rules](https://support.testlio.com/support/solutions/articles/39000006883-get-paid)). However, onboarding requires the applicant to accept its Freelancer Services Agreement, verify contact details, provide profile/device/payment details, and complete identity verification. Those owner attestations and binding agreement decisions were not performed. Country-specific eligibility and payout availability remain unverified.
-- TaskForce remains an unconnected API client with no account/API key; its documented USDC wallet payout and gas-funded withdrawal path is excluded under the no-spend fiat objective. It is not a current earning lead.
-- CI audit found the current eco45 head 0accc2d1ca36346eed00b7e9adb96bc187265386 failing run [#50788856823](https://github.com/ldc902/AI-ecosystem/actions/runs/50788856823): 517 backend tests passed, one failed, two warnings; migration checks passed; frontend, browser, and sandbox jobs were skipped by path filters. Failure: test_income_assessment_integrates_owner_payout_compatibility passed USDC as a crypto asset, but assessment validation rejected every four-character symbol before payout compatibility could classify it. The earlier run [#50788661040](https://github.com/ldc902/AI-ecosystem/actions/runs/50788661040) was cancelled on a superseded commit and is not counted as validation.
-- Corrected assessment validation to accept a bounded known crypto-asset code only when payout_asset_type explicitly identifies crypto; ordinary fiat payouts still require a three-letter alphabetic code. Added a regression test proving USDC is rejected when the asset type is not explicitly crypto. This preserves the intended separate behavior: crypto economics may be assessed, while the payout-compatibility gate still rejects crypto/network-wallet routes for the owner's current objective. A new CI run is required before this correction can be considered validated.
-- No contracts, identity attestations, account registration, spending, API fees, transfers, withdrawals, or external commitments were made. No revenue is claimed.
-
-
-## Latest audit checkpoint — 2026-12-21
-
-- Confirmed the owner notification draft was created and retrieved successfully in Gmail: subject "Owner action needed: paid tester onboarding". It is a draft only; it was not sent.
-- The corrective code and regression test are on eco45 commit `054ccbacb1b0e310828de52916663aec2e0b229d`. GitHub Actions run [#50839858374](https://github.com/ldc902/AI-ecosystem/actions/runs/50839858374) was observed in progress for that exact commit. The component-detection job passed; the backend job was still installing dependencies. The final backend test result is not yet available and must not be represented as passed. Frontend, browser, and sandbox jobs were skipped by changed-path filters.
-- At this checkpoint the branch contains 16 commits ahead of main, zero commits behind, and the only docs files are the canonical owner directive and this eco45 progress record. PR [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open, draft, and unmerged.
-- Current income evidence remains: Testlio lead identified; one owner-authored inquiry sent; no reply; no formal application, acceptance, completed work, client acceptance, payment approval, payment initiation, or received funds. Verified revenue remains zero.
-
-## Scheduled execution audit — 2026-12-22
-
-- Re-read the owner directive and this canonical progress record from `eco45`. Branch comparison against `main` confirmed the recorded base `9c74958e5ee49bb154ede4253248ccf1b5c19180`, **17 commits ahead and 0 behind** before this session's code correction. The only open project PR found is draft [#88](https://github.com/ldc902/AI-ecosystem/pull/88); no merge or deployment was performed.
-- Re-inspected PR validation run [#50840089975](https://github.com/ldc902/AI-ecosystem/actions/runs/50840089975). Component detection passed; migration/recovery jobs passed; backend tests failed after **571 passed** because `evaluate_payout_compatibility` treated boolean `True` as an unknown cost instead of rejecting it. Frontend, browser, and sandbox jobs were skipped by changed-path filters.
-- Corrected `backend/app/income_opportunities.py` on eco45 commit `62bdac1738869e42ddc30096d55851063cb9145b`: boolean upfront costs now raise `ValueError`, and numeric conversion catches overflow before finite/non-negative validation. This closes the specific CI regression and also handles unrepresentable integer costs safely. A fresh CI result for this commit has not yet been observed; the correction is **unverified until CI passes**.
-- Paid-work evidence review: Testlio's official freelancer pages confirm weekly Payoneer/PayPal payouts for approved tasks, but onboarding requires the applicant to accept its Freelancer Services Agreement, verify contact details, complete a profile, and pass identity verification. The official FSA requires a true, verifiable personal identity and a unique personal payment receipt method. No active, eligible, funded Testlio assignment for this applicant was confirmed. The previously noted outbound inquiry still has no confirmed reply or paid assignment. Therefore this remains a lead, not billable work or income. Sources: [Testlio onboarding](https://support.testlio.com/support/solutions/articles/39000006850-becoming-a-freelancer), [Testlio payment rules](https://support.testlio.com/support/solutions/articles/39000006883-get-paid), [Testlio Freelancer Services Agreement](https://www.testlio.com/fsa).
-- Gmail identity resolution returned no profile fields in this run. No outbound message or application was sent, and no owner identity or sender identity was invented. Existing account/contract/identity steps remain owner-only.
-- No deliverable was accepted by a paying client, no payment was approved or reconciled, and no revenue is claimed. No spending, account registration, contract acceptance, financial transfer, withdrawal, or payout configuration was performed.
+**Status:** eco45 contains useful discovery, assessment, payout-compatibility and TaskForce client groundwork, but the external earning workflow is not live. No verified funded assignment, accepted work, approved payment or received cash is recorded. No production-readiness or income-generation claim is made.
