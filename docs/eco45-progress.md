@@ -280,6 +280,15 @@ Added regression coverage for mixed valid, duplicate, malformed, overflow and pr
 - 0e4379c441b0e1ed8bbb2090b8ebe6c923a7f1ab — regression tests for per-source metrics.
 - 77cfe1c54fd423d2a20f2305ca811b28b612761c — surface the metrics in agent run notes.
 
-### Validation boundary
+### Validation and correction
 
-The preceding exact-head CI run [#51063008979](https://github.com/ldc902/AI-ecosystem/actions/runs/51063008979) passed all five jobs and 1,279 backend tests, but it predates this implementation. The workflow triggered on an intermediate implementation commit was cancelled after the branch advanced. A complete run against the final documentation-updated head is required before this change is described as CI-verified.
+The first full run on the implementation head, [#51064831101](https://github.com/ldc902/AI-ecosystem/actions/runs/51064831101), exposed a regression-test assertion error: the test directly indexed an `error` field on successful-source diagnostic rows, where the field is intentionally absent. The runtime diagnostic output itself behaved as designed. Commit `edc9a017d7376a9ed24a62179484d8fa6d287ce3` corrected the test to use an optional lookup while retaining the assertion that raw provider exception text is not exposed.
+
+The corrected code head was fully validated by workflow [#51065380531](https://github.com/ldc902/AI-ecosystem/actions/runs/51065380531), which completed successfully across all five jobs:
+
+- **Backend:** 1,280 tests passed, 6 warnings, in 52.14 seconds.
+- **Database:** SQLite migration, repeated PostgreSQL migrations, partial lease-migration recovery, and legacy migration-version upgrade passed.
+- **Frontend:** TypeScript type-check, Next.js production build, runtime API rewrite, standalone Docker image and container/API-proxy smoke tests passed.
+- **Isolation:** sandbox policy smoke test and DNS-pinned public-browser egress/no-direct-egress smoke tests passed.
+
+This successful run is for exact code head `edc9a017d7376a9ed24a62179484d8fa6d287ce3`. The current progress-document commit may advance the branch beyond that code head without changing application code; the next run attached to the docs-updated head should be checked separately before calling that newer head fully CI-verified.
