@@ -145,7 +145,11 @@ def test_income_lead_store_deduplicates_tracking_variants_but_keeps_source_url_e
             async with factory() as session:
                 rows = list((await session.scalars(select(IncomeOpportunityLead))).all())
                 assert len(rows) == 1
-                assert rows[0].source_url == "https://jobs.example.org/Role/42?job=42&fbclid=tracking"
+                # The first observed original URL remains reviewable;
+                # canonicalization affects identity only, not stored evidence.
+                assert rows[0].source_url == (
+                    "HTTPS://JOBS.EXAMPLE.ORG:443/Role/42/?utm_source=scan&job=42#apply"
+                )
                 assert rows[0].actual_income_verified is False
         finally:
             await engine.dispose()
