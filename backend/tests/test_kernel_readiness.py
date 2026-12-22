@@ -12,7 +12,9 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app import main
 
 from app.kernel_readiness import build_kernel_readiness_report
-from app.models import Agent, Base, Provider, WorkflowDiagram, WorkspaceRepository
+from app.models import (
+    Agent, Base, IncomeOpportunityLead, Provider, WorkflowDiagram, WorkspaceRepository,
+)
 
 
 def _report(**overrides):
@@ -30,6 +32,13 @@ def _report(**overrides):
         "shared_repositories": 1,
         "workflow_mode": "supervised",
         "auto_spawn_enabled": True,
+        "web_research_configured": True,
+        "enabled_agents_with_web_research": 3,
+        "web_research_agents_with_configured_model_provider": 3,
+        "income_leads_total": 8,
+        "income_open_research_leads": 5,
+        "income_expired_leads": 2,
+        "income_economics_complete_leads": 3,
     }
     values.update(overrides)
     return build_kernel_readiness_report(**values)
@@ -50,6 +59,13 @@ def test_kernel_readiness_requires_the_current_migration_head():
         shared_repositories=None,
         workflow_mode=None,
         auto_spawn_enabled=None,
+        web_research_configured=None,
+        enabled_agents_with_web_research=None,
+        web_research_agents_with_configured_model_provider=None,
+        income_leads_total=None,
+        income_open_research_leads=None,
+        income_expired_leads=None,
+        income_economics_complete_leads=None,
     )
 
     assert report["status"] == "not_ready"
@@ -140,6 +156,22 @@ def test_kernel_readiness_reports_all_core_subsystems_without_leaking_data():
     assert report["checks"]["workflow"] == {
         "mode": "supervised",
         "automatic_child_agent_creation_enabled": True,
+    }
+    assert report["checks"]["income_discovery"] == {
+        "configuration_status": "ready",
+        "configuration_ready": True,
+        "search_provider": "tavily",
+        "search_provider_configured": True,
+        "enabled_agents_with_web_research": 3,
+        "web_research_agents_with_configured_model_provider": 3,
+        "live_search_connectivity": "not_tested",
+        "queue": {
+            "status": "populated",
+            "total_leads": 8,
+            "open_research_leads": 5,
+            "expired_leads": 2,
+            "economics_complete_leads": 3,
+        },
     }
     serialized = str(report).lower()
     assert "api_key" not in serialized
@@ -235,16 +267,23 @@ def test_readiness_endpoint_reports_real_private_repository_coverage(monkeypatch
     revision = "0064_income_ledger_destination_status"
     monkeypatch.setattr(main, "current_alembic_heads", lambda: [revision])
     monkeypatch.setattr(main, "decrypt_secret", lambda _ciphertext: "readiness-token")
+    monkeypatch.setattr(main.settings, "tavily_api_key", "tavily-readiness-token")
     session = SimpleNamespace(
         execute=AsyncMock(side_effect=[
             None,
             SimpleNamespace(all=lambda: [("agent", 4), ("group", 2), ("ecosystem", 1)]),
+            SimpleNamespace(all=lambda: [
+                ("discovered", 5), ("assessed", 1), ("expired", 2),
+            ]),
         ]),
         scalars=AsyncMock(side_effect=[
             SimpleNamespace(all=lambda: [revision]),
             SimpleNamespace(all=lambda: [
                 "openai/model-a", "ollama/model-b",
                 "stub/model-c", "unconfigured/model-d",
+            ]),
+            SimpleNamespace(all=lambda: [
+                "openai/model-a", "stub/model-c",
             ]),
             SimpleNamespace(all=lambda: [
                 SimpleNamespace(
@@ -259,7 +298,7 @@ def test_readiness_endpoint_reports_real_private_repository_coverage(monkeypatch
                 ),
             ]),
         ]),
-        scalar=AsyncMock(side_effect=[2, 3]),
+        scalar=AsyncMock(side_effect=[2, 3, 4]),
         get=AsyncMock(return_value=SimpleNamespace(
             operating_mode="supervised",
             auto_spawn_enabled=True,
@@ -288,6 +327,22 @@ def test_readiness_endpoint_reports_real_private_repository_coverage(monkeypatch
         "missing_enabled_agent_private_repositories": 1,
         "agent_private_repository_coverage_status": "incomplete",
         "shared_repositories": 3,
+    }
+    assert report["checks"]["income_discovery"] == {
+        "configuration_status": "ready",
+        "configuration_ready": True,
+        "search_provider": "tavily",
+        "search_provider_configured": True,
+        "enabled_agents_with_web_research": 2,
+        "web_research_agents_with_configured_model_provider": 1,
+        "live_search_connectivity": "not_tested",
+        "queue": {
+            "status": "populated",
+            "total_leads": 8,
+            "open_research_leads": 6,
+            "expired_leads": 2,
+            "economics_complete_leads": 4,
+        },
     }
     assert any("enabled agents lack a private repository" in item for item in report["warnings"])
     serialized = json.dumps(report).lower()
@@ -337,9 +392,10 @@ def test_readiness_endpoint_counts_enabled_private_owners_from_database(monkeypa
         "encryption_key",
         Fernet.generate_key().decode("utf-8"),
     )
+    monkeypatch.setattr(main.settings, "tavily_api_key", "tavily-test-key")
 
     async def scenario():
-        revision = "0064_income_ledger_destination_status"
+        revision = "0065_income_opportunity_expiry_utc"
         engine = create_async_engine("sqlite+aiosqlite:///:memory:")
         sessions = async_sessionmaker(engine, expire_on_commit=False)
         try:
@@ -432,6 +488,30 @@ def test_readiness_endpoint_counts_enabled_private_owners_from_database(monkeypa
                         id="workspace",
                         operating_mode="supervised",
                         auto_spawn_enabled=True,
+                    ),
+                    IncomeOpportunityLead(
+                        id="readiness-discovered",
+                        name="Research lead",
+                        category="research",
+                        source_name="public-search",
+                        source_url="https://jobs.example.org/readiness-discovered",
+                        required_capabilities=[],
+                        status="discovered",
+                        economics_complete=True,
+                        discovered_at=datetime(2026, 12, 22, tzinfo=timezone.utc),
+                        last_seen_at=datetime(2026, 12, 22, tzinfo=timezone.utc),
+                    ),
+                    IncomeOpportunityLead(
+                        id="readiness-expired",
+                        name="Expired lead",
+                        category="research",
+                        source_name="public-search",
+                        source_url="https://jobs.example.org/readiness-expired",
+                        required_capabilities=[],
+                        status="expired",
+                        economics_complete=False,
+                        discovered_at=datetime(2026, 12, 22, tzinfo=timezone.utc),
+                        last_seen_at=datetime(2026, 12, 22, tzinfo=timezone.utc),
                     ),
                 ])
                 await session.commit()
@@ -543,3 +623,52 @@ def test_readiness_endpoint_counts_enabled_private_owners_from_database(monkeypa
         "agent_private_repository_coverage_status": "incomplete",
         "shared_repositories": 2,
     }
+    assert final_report["checks"]["income_discovery"]["configuration_ready"] is True
+    assert final_report["checks"]["income_discovery"]["search_provider_configured"] is True
+    assert final_report["checks"]["income_discovery"]["enabled_agents_with_web_research"] == 3
+    assert final_report["checks"]["income_discovery"]["web_research_agents_with_configured_model_provider"] == 2
+    assert final_report["checks"]["income_discovery"]["queue"] == {
+        "status": "populated",
+        "total_leads": 2,
+        "open_research_leads": 1,
+        "expired_leads": 1,
+        "economics_complete_leads": 1,
+    }
+
+
+def test_income_discovery_readiness_is_separate_from_general_execution_readiness():
+    report = _report(web_research_configured=False)
+
+    assert report["execution_ready"] is True
+    assert report["checks"]["income_discovery"]["configuration_ready"] is False
+    assert report["checks"]["income_discovery"]["configuration_status"] == "needs_configuration"
+    assert report["checks"]["income_discovery"]["search_provider_configured"] is False
+    assert any("TAVILY_API_KEY" in item for item in report["warnings"])
+
+
+def test_income_discovery_requires_a_web_research_agent_with_a_configured_model():
+    report = _report(
+        enabled_agents_with_web_research=2,
+        web_research_agents_with_configured_model_provider=0,
+    )
+
+    assert report["execution_ready"] is True
+    assert report["checks"]["income_discovery"]["configuration_ready"] is False
+    assert any("web-research agent has a configured" in item for item in report["warnings"])
+
+
+def test_income_discovery_readiness_is_not_checked_for_a_stale_schema():
+    report = _report(
+        current_revisions=["old"],
+        web_research_configured=None,
+        enabled_agents_with_web_research=None,
+        web_research_agents_with_configured_model_provider=None,
+        income_leads_total=None,
+        income_open_research_leads=None,
+        income_expired_leads=None,
+        income_economics_complete_leads=None,
+    )
+
+    assert report["checks"]["income_discovery"]["configuration_status"] == "not_checked"
+    assert report["checks"]["income_discovery"]["configuration_ready"] is None
+    assert report["checks"]["income_discovery"]["queue"]["status"] == "not_checked"
