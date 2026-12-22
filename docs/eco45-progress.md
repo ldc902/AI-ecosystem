@@ -430,3 +430,15 @@ The exact code/README head `a53b6202abc4b988957673b66fef20e830dbcd05` passed ful
 - **Isolation:** isolated sandbox policy and DNS-pinned public-browser/no-direct-egress checks passed.
 
 This verifies configuration presence and persisted queue diagnostics only. It does not confirm Tavily network access, provider validity, search credits, a successful live scan, accepted paid work, payout connectivity, or received revenue. **No verified revenue is claimed.**
+
+
+### Final audit: income-discovery readiness documentation validation
+
+The README and canonical progress record were present at exact branch head `30b6a1db86bcbe625900a93c37dba140ac54f82a`. Full workflow [#51089132253](https://github.com/ldc902/AI-ecosystem/actions/runs/51089132253) completed successfully across all five jobs:
+
+- **Backend:** 1,289 passed, 6 warnings, in 55.75 seconds.
+- **Database:** SQLite and PostgreSQL migration/recovery checks passed.
+- **Frontend:** TypeScript type-check, Next.js production build/runtime API rewrite, standalone Docker image, and container/API proxy smoke tests passed.
+- **Isolation:** isolated sandbox policy and DNS-pinned public-browser/no-direct-egress checks passed.
+
+This validates the new income-discovery readiness implementation, README, and progress update together. The final progress-record commit is checked separately by CI.
