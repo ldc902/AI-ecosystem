@@ -3,6 +3,7 @@ import asyncio
 import pytest
 
 from app.income_discovery_runtime import (
+    income_expiry_is_past,
     discover_income_opportunities,
     normalize_income_opportunity,
     transition_income_opportunity,
@@ -664,6 +665,7 @@ def test_income_lead_discovery_reports_per_source_quality_and_duplicate_metrics(
             "unique_candidates": 1,
             "duplicates": 0,
             "rejected": 3,
+            "expired": 0,
         },
         {
             "source": "mirror-board",
@@ -672,6 +674,7 @@ def test_income_lead_discovery_reports_per_source_quality_and_duplicate_metrics(
             "unique_candidates": 1,
             "duplicates": 1,
             "rejected": 0,
+            "expired": 0,
         },
         {
             "source": "offline-board",
@@ -680,7 +683,67 @@ def test_income_lead_discovery_reports_per_source_quality_and_duplicate_metrics(
             "unique_candidates": 0,
             "duplicates": 0,
             "rejected": 0,
+            "expired": 0,
             "error": "RuntimeError",
         },
     ]
     assert all(item.get("error") != "private provider detail" for item in result["source_stats"])
+
+
+
+def test_income_expiry_requires_explicit_unambiguous_iso_metadata():
+    from datetime import datetime, timezone
+    from app.income_discovery_runtime import normalize_income_lead
+
+    now = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
+    assert income_expiry_is_past("2026-12-21", now=now) is True
+    assert income_expiry_is_past("2026-12-22", now=now) is False
+    assert income_expiry_is_past("2026-12-22T11:59:59Z", now=now) is True
+    assert income_expiry_is_past("2026-12-22T12:00:01Z", now=now) is False
+    assert income_expiry_is_past("2026-12-20T00:00:00", now=now) is False
+    assert income_expiry_is_past("Apply by end of month", now=now) is False
+    assert income_expiry_is_past(None, now=now) is False
+
+    expired = normalize_income_lead({
+        "url": "https://jobs.example.org/closed-role",
+        "expires_at": "2026-12-21",
+    }, source_name="board", discovered_at=now)
+    current_day = normalize_income_lead({
+        "url": "https://jobs.example.org/current-role",
+        "expires_at": "2026-12-22",
+    }, source_name="board", discovered_at=now)
+    ambiguous = normalize_income_lead({
+        "url": "https://jobs.example.org/ambiguous-role",
+        "expires_at": "2026-12-20T00:00:00",
+    }, source_name="board", discovered_at=now)
+
+    assert expired["status"] == "expired"
+    assert current_day["status"] == "discovered"
+    assert ambiguous["status"] == "discovered"
+
+
+def test_discovery_counts_expired_records_without_treating_them_as_rejected():
+    from datetime import datetime, timezone
+
+    now = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
+    result = asyncio.run(discover_income_leads(
+        "remote paid work",
+        [FakeSource("closing-board", [
+            {
+                "title": "Expired listing",
+                "url": "https://jobs.example.org/expired",
+                "expires_at": "2026-12-21",
+            },
+            {
+                "title": "Current listing",
+                "url": "https://jobs.example.org/current",
+                "expires_at": "2026-12-22",
+            },
+        ])],
+    ))
+
+    assert result["records_received"] == 2
+    assert result["records_rejected"] == 0
+    assert result["records_expired"] == 1
+    assert result["source_stats"][0]["expired"] == 1
+    assert [item["status"] for item in result["leads"]] == ["expired", "discovered"]
