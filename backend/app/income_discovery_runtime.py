@@ -581,39 +581,63 @@ async def discover_income_leads(
     responses = await asyncio.gather(*(fetch(adapter) for adapter in adapters))
     leads: list[dict[str, Any]] = []
     issues: list[DiscoveryIssue] = []
+    source_stats: list[dict[str, Any]] = []
     seen: set[str] = set()
     records_received = 0
     records_rejected = 0
+    duplicates_skipped = 0
     for adapter, rows, error in responses:
+        name = adapter_name(adapter)
+        stats: dict[str, Any] = {
+            "source": name,
+            "status": "error" if error else "ok",
+            "records_received": len(rows),
+            "unique_candidates": 0,
+            "duplicates": 0,
+            "rejected": 0,
+        }
         if error:
-            issues.append(DiscoveryIssue(adapter_name(adapter), error))
+            stats["error"] = error
+            issues.append(DiscoveryIssue(name, error))
+            source_stats.append(stats)
             continue
         records_received += len(rows)
         for raw in rows:
             if not isinstance(raw, Mapping):
                 records_rejected += 1
+                stats["rejected"] += 1
                 continue
             try:
-                lead = normalize_income_lead(raw, source_name=adapter_name(adapter))
-            except (TypeError, ValueError):
+                lead = normalize_income_lead(raw, source_name=name)
+            except (TypeError, ValueError, OverflowError):
                 records_rejected += 1
+                stats["rejected"] += 1
                 continue
             try:
                 key = canonicalize_income_source_url(lead["source_url"])
             except ValueError:
                 records_rejected += 1
+                stats["rejected"] += 1
                 continue
             if key in seen:
+                duplicates_skipped += 1
+                stats["duplicates"] += 1
                 continue
             seen.add(key)
+            stats["unique_candidates"] += 1
             leads.append(lead)
+        source_stats.append(stats)
     return {
         "query": _clean_text(query, 1000),
         "sources_queried": len(adapters),
         "leads": leads[:max_results],
         "issues": [issue.__dict__ for issue in issues],
+        "source_stats": source_stats,
         "records_received": records_received,
         "records_rejected": records_rejected,
+        "duplicates_skipped": duplicates_skipped,
+        "unique_candidates": len(leads),
+        "results_truncated": len(leads) > max_results,
         "discovery_is_not_authorization": True,
         "actual_income_verified": False,
     }
