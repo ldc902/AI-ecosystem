@@ -5321,3 +5321,63 @@ input:focus, textarea:focus, select:focus {
 }
 .workflow-run-input-field textarea:focus { outline: 1px solid rgba(145,169,232,.65); border-color: rgba(145,169,232,.55); }
 .workflow-run-input-field textarea:disabled { opacity: .55; cursor: not-allowed; }
+
+/* Income opportunity queue controls */
+.income-queue-filters {
+  margin: 0 0 18px;
+  padding: 14px;
+  border: 1px solid rgba(143,164,201,.16);
+  border-radius: 10px;
+  background: rgba(8,19,36,.55);
+}
+.income-queue-filter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+  gap: 11px;
+}
+.income-queue-filter-grid label {
+  min-width: 0;
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  color: #a9bad5;
+  font-size: 10px;
+}
+.income-queue-filter-grid input,
+.income-queue-filter-grid select {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 8px 10px;
+  border: 1px solid rgba(143,164,201,.2);
+  border-radius: 7px;
+  outline: none;
+  background: #081324;
+  color: #e1e9f7;
+  font-size: 11px;
+}
+.income-queue-filter-grid input:focus,
+.income-queue-filter-grid select:focus {
+  border-color: rgba(145,169,232,.6);
+  box-shadow: 0 0 0 2px rgba(108,140,255,.1);
+}
+.income-queue-filter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
+  margin-top: 13px;
+}
+.income-queue-filter-actions > span {
+  color: #8292aa;
+  font-size: 10px;
+}
+.income-queue-load-more {
+  display: flex;
+  justify-content: center;
+  padding: 16px 0 2px;
+}
+@media (max-width: 640px) {
+  .income-queue-filter-grid { grid-template-columns: 1fr; }
+  .income-queue-filters { padding: 11px; }
+}
