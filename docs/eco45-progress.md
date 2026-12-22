@@ -395,3 +395,38 @@ The README and this canonical progress record were present at exact branch head 
 - **Isolation:** isolated sandbox policy and DNS-pinned public-browser/no-direct-egress checks passed.
 
 This audit entry records the documentation-updated head. The follow-on commit contains only this verification record; the resulting final head is checked separately by CI.
+
+
+## 2026-12-22 implementation: income discovery configuration and queue readiness
+
+The kernel readiness endpoint previously reported general agent/model execution readiness but did not show whether the separate public web-search path required by Income Scout was configured. A workspace could therefore have a working model provider and still be unable to collect public income evidence.
+
+This update adds a separate `checks.income_discovery` section to `GET /api/v1/readiness`:
+
+- Reports whether the `TAVILY_API_KEY` environment setting is present, without returning its value.
+- Counts enabled agents with web research enabled and counts how many of those agents also select a model backed by a configured, readable provider.
+- Reports metadata-only lead queue counts: total leads, open research leads (`discovered`, `assessed`, `eligible`), expired leads, and leads with complete disclosed economics.
+- Separates `configuration_ready` from the existing general-purpose `execution_ready` flag. Missing income-search setup does not falsely mark the general kernel unavailable.
+- Explicitly reports live search connectivity as `not_tested`. The readiness endpoint performs no Tavily request and does not check API validity, account status, or remaining search quota.
+- Leaves the owner-mandated general-purpose agent capability, planning/execution contract, workflows, memory, delegation, repository scopes and tool permissions unchanged.
+
+Regression tests cover missing Tavily configuration while general agent execution remains ready, missing configured web-research agents, stale-schema not-checked behavior, and real SQLite-backed lead queue counters. The existing generic readiness and credential-privacy assertions remain covered.
+
+### Implementation commits
+
+- `e0fffdfc8e762478a4d94e0c63a0d2fc5e0bbbf9` — add income-discovery readiness reporting to the pure kernel diagnostics.
+- `2b81e0693a760a22bc2d5e5a5570b1c2fe2bb940` — expose Tavily/research-agent readiness and queue counts in the API.
+- `8aedda3c4163f6cb2a05b71ad7244e05720b5d3f` — add readiness and queue-metric regression tests.
+- `19794603a5a7315583ecbdff77a7da8733326e20` — document the readiness diagnostics and their limits.
+- `a53b6202abc4b988957673b66fef20e830dbcd05` — add the missing datetime imports to the SQLite-backed readiness test fixture.
+
+### Validation
+
+The exact code/README head `a53b6202abc4b988957673b66fef20e830dbcd05` passed full PR workflow [#51088293242](https://github.com/ldc902/AI-ecosystem/actions/runs/51088293242), all five jobs successful:
+
+- **Backend:** 1,289 passed, 6 warnings, in 69.09 seconds.
+- **Database:** SQLite and PostgreSQL migration/recovery checks passed.
+- **Frontend:** TypeScript type-check, Next.js production build/runtime API rewrite, standalone Docker image, and container/API proxy smoke tests passed.
+- **Isolation:** isolated sandbox policy and DNS-pinned public-browser/no-direct-egress checks passed.
+
+This verifies configuration presence and persisted queue diagnostics only. It does not confirm Tavily network access, provider validity, search credits, a successful live scan, accepted paid work, payout connectivity, or received revenue. **No verified revenue is claimed.**
