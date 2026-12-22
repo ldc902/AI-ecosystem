@@ -101,3 +101,39 @@ ChatGPT scheduled tasks are periodic checks, not a continuously running 24-hour 
 - Gmail profile resolution returned an empty profile object in this session, so sender identity could not be confirmed. No outreach, application, or email was sent. Do not claim mailbox identity or sending capability from the connected-tool listing alone.
 - No verified task acceptance, billable work submission, approved payment, or reconciled cash receipt occurred. **Verified revenue remains zero.**
 - No code was changed in this follow-up session. The highest-impact next implementation remains the provider-agnostic, evidence-preserving income-source adapter and execution pipeline described above; the current TaskForce client remains disconnected from Income Scout and is unsuitable for the no-spend fiat objective because its documented payout requires a crypto wallet and network gas.
+
+
+## 2026-12-22 implementation: income discovery uses the shared adapter contract
+
+**Implementation commit:** [`8da1a375d6bf9ca2cc194309ebf7731c451b40d8`](https://github.com/ldc902/AI-ecosystem/commit/8da1a375d6bf9ca2cc194309ebf7731c451b40d8)
+
+The regular agent research path now routes the public-search evidence it has already retrieved through the common income-source adapter interface:
+
+- Added `RetrievedEvidenceIncomeAdapter` to adapt existing Tavily `WebSource` results into the `IncomeSourceAdapter` contract. It reuses the same planned search results and does not issue another search request.
+- Replaced the orchestrator's direct evidence-to-lead normalizer with `discover_income_leads`, then passes normalized records through the existing idempotent lead persistence and agent-context path.
+- Preserved source URL, evidence ID, publication date and retrieval timestamp. Compensation, currency, hours, eligibility and payment terms not expressly supplied by a source remain unknown; page prose is not converted into invented financial facts.
+- Bounded discovery to at most 12 adapters, 1–50 results per source, 1–150 results overall, a configurable per-adapter timeout (20 seconds by default; maximum 120 seconds), and a configurable concurrency limit (4 by default; maximum 8).
+- Isolated a failing or timed-out adapter from healthy sources. Invalid response shapes and malformed records are reported as counts/issues. Adapter exception messages are not exposed; only the exception class is recorded to avoid leaking credential-bearing or source-controlled text.
+- Added regression coverage for adapter integration, evidence provenance, timeouts, bounded concurrency, malformed responses, invalid limits and exception redaction.
+
+### CI validation for the implementation commit
+
+Pull-request workflow [51052515910](https://github.com/ldc902/AI-ecosystem/actions/runs/51052515910) completed successfully for exact head `8da1a375d6bf9ca2cc194309ebf7731c451b40d8`:
+
+- **Backend:** 1,261 tests passed, 6 warnings, in 60.68 seconds.
+- **Database:** SQLite migrations, repeated PostgreSQL migrations, partially applied lease-migration recovery, and legacy migration-version upgrade checks all passed.
+- **Isolation:** isolated sandbox container policy smoke test passed; public-browser DNS-pinned egress and no-direct-egress smoke test passed.
+- **Frontend:** Next.js type-check/build/runtime job was skipped by changed-path filtering because no frontend files changed. This run therefore validates the changed backend path and the listed infrastructure smoke tests, not a fresh frontend build.
+
+### Branch and documentation checkpoint
+
+- Branch: `eco45`; base: `main` at `9c74958e5ee49bb154ede4253248ccf1b5c19180`.
+- At implementation commit `8da1a375`, comparison with `main` was 22 commits ahead and 0 behind.
+- Draft pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open, targeting `main`. No merge or deployment was performed.
+- The mandatory owner directive remains unchanged. This implementation does not narrow the general-purpose agent capability contract or change the existing human approval/authorization boundaries.
+
+### Remaining operational gaps
+
+The generic adapter contract is now integrated with the current public web-search evidence path, but it is not yet a live multi-provider income marketplace. Provider-specific job/research/bounty adapters, direct credential onboarding and source terms verification still need implementation and controlled live tests. The previously added TaskForce client remains a separate, unconnected client and is not treated as a usable income route here.
+
+No application was submitted, no paid assignment was accepted or delivered, no payout integration was exercised, and no cash receipt was verified. The project is not represented as production-ready or as already generating revenue. Live provider credentials, deployment hardening, monitoring, backup/restore, load/security review, and end-to-end commercial/payout reconciliation remain release gates.

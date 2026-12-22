@@ -4,7 +4,7 @@ A self-hosted, multi-agent workspace for creating general-purpose agents, connec
 
 ## Current project status — `eco45`
 
-**Updated: 2026-12-21.** The current `eco45` implementation status, owner-requirement coverage, verification evidence, monetization blockers, and production gaps are maintained in [docs/eco45-progress.md](docs/eco45-progress.md). Superseded progress snapshots have been removed; the mandatory owner directive remains preserved.
+**Updated: 2026-12-22.** The current `eco45` implementation status, owner-requirement coverage, verification evidence, monetization blockers, and production gaps are maintained in [docs/eco45-progress.md](docs/eco45-progress.md). Superseded progress snapshots have been removed; the mandatory owner directive remains preserved.
 
 ### Implemented core
 
@@ -15,6 +15,7 @@ A self-hosted, multi-agent workspace for creating general-purpose agents, connec
 - **Supervised and unsupervised workflows:** unsupervised is the default. Supervised workflows add an independent review stage and a user approval/revision gate that routes requested changes back into the workflow.
 - **Repositories and tools:** data repositories support agent-private, group, workspace, user-shared, and ecosystem scopes. MCP-registry and OpenAPI integrations are catalogued centrally and access is granted per agent; discovering a tool does not automatically authorize it.
 - **Commercial operations:** income opportunities are evidence-checked and qualified before owner-approved submission/delivery steps. Invoices and signed payout events feed a ledger that distinguishes pending, failed, reversed, and verified received funds. A forecast or invoice is not treated as cash received.
+- **Standardized income-source intake:** the normal agent research path passes already-retrieved public-search evidence through the shared bounded `IncomeSourceAdapter` contract. Source calls are concurrency- and timeout-bounded, malformed responses are counted, adapter errors are redacted, and undisclosed payout or eligibility fields remain unknown. This is evidence discovery, not automatic application or proof of revenue.
 - **Operational kernel diagnostics:** `GET /api/v1/readiness` reports database/schema state, enabled-agent and model-provider counts, integrations, repository inventory, and workflow settings without returning credentials, prompts, URLs, or repository data.
 
 ### Platform strategy
