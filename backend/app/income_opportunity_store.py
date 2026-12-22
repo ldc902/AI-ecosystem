@@ -132,8 +132,14 @@ async def persist_income_discovery_leads(
         expiry_value = normalized.get("expires_at") or (
             existing.expires_at if existing is not None else None
         )
+        existing_expiry_at = existing.expires_at_utc if existing is not None else None
+        if existing_expiry_at is not None and existing_expiry_at.tzinfo is None:
+            # SQLite returns timezone-aware DateTime columns as naive datetimes.
+            # This column is normalized to UTC before persistence, so restore UTC
+            # only for this trusted database value (never for source input).
+            existing_expiry_at = existing_expiry_at.replace(tzinfo=timezone.utc)
         expiry_at = normalized.get("expires_at_utc") or (
-            (existing.expires_at_utc or income_expiry_at(existing.expires_at))
+            (existing_expiry_at or income_expiry_at(existing.expires_at))
             if existing is not None else income_expiry_at(expiry_value)
         )
         normalized["status"] = (
