@@ -43,6 +43,7 @@ from app.models import (
     IncomeOpportunityLead,
     IncomeLedgerEntry,
 )
+from app.income_opportunity_store import expire_due_income_opportunities
 from app.orchestrator import (
     AgentOrchestrator,
     RUN_EXECUTION_LEASE_SECONDS,
@@ -655,6 +656,10 @@ async def process_due_autonomy_schedules(
     created_runs: list[tuple[str, RunCreate]] = []
 
     async with factory() as session:
+        expired_leads = await expire_due_income_opportunities(session, now=current)
+        if expired_leads:
+            logger.info("Income lifecycle sweep expired %s due opportunities.", expired_leads)
+
         terminal_outcome = (
             select(RunRecord.id)
             .where(
