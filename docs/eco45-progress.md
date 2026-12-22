@@ -229,3 +229,36 @@ Pull-request workflow [`51061108734`](https://github.com/ldc902/AI-ecosystem/act
 - Draft pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open against `main`; it has not been merged or deployed.
 - The mandatory owner directive is unchanged. This API does not narrow agent capability, change planning-first execution, alter session/handoff memory, change workflow modes/delegation, or weaken repository/tool permission boundaries.
 - No live paid task was accepted or delivered, no payout was processed, and no verified revenue is claimed. Production credentials, deployment hardening, provider-specific income integrations, monitoring/backup/restore, and controlled end-to-end payout reconciliation remain release gates.
+
+## 2026-12-22 implementation: connect Income Scout triage filters to the workspace UI
+
+**Typed API query support:** [`855bed84d4c3cdc3352a6c356453d8bc70fcdcb6`](https://github.com/ldc902/AI-ecosystem/commit/855bed84d4c3cdc3352a6c356453d8bc70fcdcb6)  
+**Income page controls and pagination:** [`f1941912c46ed43760a252b7f284dd168aad9db8`](https://github.com/ldc902/AI-ecosystem/commit/f1941912c46ed43760a252b7f284dd168aad9db8)  
+**Responsive filter styling:** [`6fd28d423690b5e86affecf1301a5c71dddcca83`](https://github.com/ldc902/AI-ecosystem/commit/6fd28d423690b5e86affecf1301a5c71dddcca83)
+
+The previous backend triage filters were not exposed in the Income page; the workspace client still requested only the default first 100 leads. This implementation makes that functionality usable from the actual dashboard:
+
+- Added a typed `IncomeOpportunityListFilters` request contract and safely builds query parameters with `URLSearchParams`, including boolean `false` values and numeric minimum payouts.
+- Added Income page controls for evidence search, lifecycle status, exact category, payout currency, disclosed-economics completeness, minimum advertised payout, sort column, and sort direction.
+- Added an explicit apply and clear path. Empty filtered results now explain that no current leads match the selected filters instead of implying that the database has no opportunities.
+- Added “Load next 100 opportunities” pagination, using the existing bounded offset API and stable ordering. The UI stops requesting pages at the API's 10,000 offset ceiling.
+- Kept the financial summary cards workspace-wide. Filtered lead counts are not presented as total opportunity or revenue counts.
+- Added responsive styling for the filter controls.
+
+The feature is read-only triage. It does not alter opportunity lifecycle states, fill unknown financial details, qualify opportunities, submit applications, contact providers, or record income. Existing owner confirmation and verified-payment boundaries are unchanged.
+
+### CI validation
+
+Pull-request workflow [`51062415645`](https://github.com/ldc902/AI-ecosystem/actions/runs/51062415645) completed successfully for exact branch head `6fd28d423690b5e86affecf1301a5c71dddcca83`:
+
+- **Backend:** 1,279 tests passed, 6 warnings, in 56.42 seconds.
+- **Database:** SQLite migrations, repeated PostgreSQL migrations, partial lease-migration recovery, and legacy migration-version upgrade passed.
+- **Frontend:** TypeScript type-check, Next.js production build, runtime API rewrite, standalone Docker image, and container/API-proxy smoke test passed.
+- **Isolation:** sandbox policy smoke test and public-browser DNS-pinned egress/no-direct-egress smoke test passed.
+
+### Branch and release checkpoint
+
+- Branch `eco45` is based on `main` at `9c74958e5ee49bb154ede4253248ccf1b5c19180`; it was 39 commits ahead and 0 behind at this checkpoint.
+- Draft PR [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open against `main`. This work did not merge or deploy the branch.
+- The mandatory owner directive remains preserved. This UI work does not narrow general-purpose agent capability, planning-first task execution, memory/handoffs, delegation, workflow modes, repository ownership, or tool permissions.
+- No live paid work was accepted or delivered, no payout was processed, and no verified revenue is claimed. Live provider-specific income integrations, provider credentials, production deployment hardening, monitoring/backup/restore, security/load validation, and end-to-end payout reconciliation remain operational release gates.
