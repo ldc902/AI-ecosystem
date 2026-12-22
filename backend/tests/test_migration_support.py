@@ -1,4 +1,5 @@
 import importlib.util
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -374,16 +375,17 @@ def test_income_expiry_migration_backfills_only_explicit_unambiguous_deadlines(m
         metadata,
         Column("id", String(64), primary_key=True),
         Column("expires_at", String(80), nullable=True),
+        Column("status", String(24), nullable=False),
     )
     try:
         metadata.create_all(engine)
         with engine.begin() as connection:
             connection.execute(insert(leads), [
-                {"id": "date-only", "expires_at": "2026-12-22"},
-                {"id": "offset-time", "expires_at": "2026-12-22T11:00:00+02:00"},
-                {"id": "naive-time", "expires_at": "2026-12-22T11:00:00"},
-                {"id": "free-form", "expires_at": "Apply by end of month"},
-                {"id": "missing", "expires_at": None},
+                {"id": "date-only", "expires_at": "2026-12-22", "status": "discovered"},
+                {"id": "offset-time", "expires_at": "2026-12-22T11:00:00+02:00", "status": "discovered"},
+                {"id": "naive-time", "expires_at": "2026-12-22T11:00:00", "status": "discovered"},
+                {"id": "free-form", "expires_at": "Apply by end of month", "status": "discovered"},
+                {"id": "missing", "expires_at": None, "status": "discovered"},
             ])
             monkeypatch.setattr(
                 migration,
@@ -403,12 +405,8 @@ def test_income_expiry_migration_backfills_only_explicit_unambiguous_deadlines(m
                     select(migrated.c.id, migrated.c.expires_at_utc)
                 )
             }
-            assert rows["date-only"] == __import__("datetime").datetime(
-                2026, 12, 23
-            )
-            assert rows["offset-time"] == __import__("datetime").datetime(
-                2026, 12, 22, 9, 0
-            )
+            assert rows["date-only"] == datetime(2026, 12, 23)
+            assert rows["offset-time"] == datetime(2026, 12, 22, 9, 0)
             assert rows["naive-time"] is None
             assert rows["free-form"] is None
             assert rows["missing"] is None
