@@ -6,7 +6,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import main
-from app.models import Agent, AgentAutonomySchedule, AgentToolAction, Base, RunRecord, WorkflowSession
+from app.models import (
+    Agent, AgentAutonomySchedule, AgentToolAction, Base, IncomeOpportunityLead,
+    RunRecord, WorkflowSession,
+)
 from app.orchestrator import (
     _explicit_recurring_workflow_requested,
     _requested_recurring_interval_seconds,
@@ -726,6 +729,48 @@ def test_recurring_objective_reuses_its_private_session_across_occurrences():
             assert schedule.session_id == stable_session_id
             assert workflow_session.run_count == 2
             assert workflow_session.last_run_id == second_run.id
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_durable_scheduler_sweeps_due_income_leads_even_without_due_workflows():
+    async def scenario():
+        engine, sessions = _database()
+        await _create_database(sessions)
+        now = datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc)
+        async with sessions() as session:
+            session.add_all([
+                IncomeOpportunityLead(
+                    id="scheduler-due", name="Expired lead", category="general",
+                    source_name="board", source_url="https://jobs.example.org/scheduler-due",
+                    expires_at="2026-12-22",
+                    expires_at_utc=datetime(2026, 12, 23, 0, 0, tzinfo=timezone.utc),
+                    required_capabilities=[], status="assessed",
+                    discovered_at=now, last_seen_at=now,
+                ),
+                IncomeOpportunityLead(
+                    id="scheduler-accepted", name="Accepted work", category="general",
+                    source_name="board", source_url="https://jobs.example.org/scheduler-accepted",
+                    expires_at="2026-12-20",
+                    expires_at_utc=datetime(2026, 12, 21, 0, 0, tzinfo=timezone.utc),
+                    required_capabilities=[], status="accepted",
+                    discovered_at=now, last_seen_at=now,
+                ),
+            ])
+            await session.commit()
+
+        created = await main.process_due_autonomy_schedules(
+            sessions, now=now, dispatch=False
+        )
+        assert created == []
+        async with sessions() as session:
+            expired = await session.get(IncomeOpportunityLead, "scheduler-due")
+            accepted = await session.get(IncomeOpportunityLead, "scheduler-accepted")
+            assert expired is not None and expired.status == "expired"
+            assert accepted is not None and accepted.status == "accepted"
 
         await engine.dispose()
 
