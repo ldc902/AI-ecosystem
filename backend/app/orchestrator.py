@@ -4776,7 +4776,8 @@ class AgentOrchestrator:
                                     f"{item['records_received']} received, "
                                     f"{item['unique_candidates']} unique, "
                                     f"{item['duplicates']} duplicate(s), "
-                                    f"{item['rejected']} rejected"
+                                    f"{item['rejected']} rejected, "
+                                    f"{item.get('expired', 0)} expired"
                                 )
                                 if item.get("error"):
                                     summary += f", issue={item['error']}"
