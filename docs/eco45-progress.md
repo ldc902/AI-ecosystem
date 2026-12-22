@@ -442,3 +442,23 @@ The README and canonical progress record were present at exact branch head `30b6
 - **Isolation:** isolated sandbox policy and DNS-pinned public-browser/no-direct-egress checks passed.
 
 This validates the new income-discovery readiness implementation, README, and progress update together. The final progress-record commit is checked separately by CI.
+
+
+## 2026-12-22 implementation: canonical identity at live evidence intake
+
+The persisted lead store already canonicalized source URLs, but the live agent research loop was still lowercasing complete URLs and stripping trailing slashes before the adapter pipeline. That early shortcut could merge case-sensitive paths or distinct listings identified by meaningful query parameters, so valid evidence could be dropped before normalization.
+
+- Added a shared evidence-intake deduplicator that calls the same canonical URL identity function as persisted leads.
+- Hostname casing, default path slash behavior, fragments and recognized tracking parameters are normalized consistently.
+- Case-sensitive paths and meaningful query parameters remain distinct; the original source URL is retained unchanged for evidence review.
+- Invalid, local and non-public URLs are rejected before evidence is attached to the agent context or persisted.
+- The orchestrator applies the filter across research iterations using one shared seen-identity set, so duplicates are consistently suppressed across the whole run.
+- Added regression coverage for tracking-parameter variants, path-case distinctions, separate query-based listing IDs, non-public URL rejection, and duplicates arriving in later search iterations.
+
+### Implementation commits
+
+- `53aef6133e4da6bb6744a42796e1011cefd3b318` — add canonical URL identity filtering to shared income evidence intake.
+- `2f82590ab489f21781a69250db34b45161155f31` — use canonical identity in the live orchestrator research loop.
+- `73969324a372848515315cd37d2be23581c54956` — add regression tests for evidence intake identity.
+
+This is a correctness improvement to the existing Tavily-backed discovery path. It does not add another external marketplace/provider, call the search API during readiness, verify a candidate's eligibility, or claim that a discovered lead is an offer or income. The next provider-agnostic expansion still requires independently validated source integrations with explicit evidence, access and payout terms.
