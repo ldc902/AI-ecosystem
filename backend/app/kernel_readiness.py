@@ -34,6 +34,13 @@ def build_kernel_readiness_report(
     shared_repositories: int | None,
     workflow_mode: str | None,
     auto_spawn_enabled: bool | None,
+    web_research_configured: bool | None = None,
+    enabled_agents_with_web_research: int | None = None,
+    web_research_agents_with_configured_model_provider: int | None = None,
+    income_leads_total: int | None = None,
+    income_open_research_leads: int | None = None,
+    income_expired_leads: int | None = None,
+    income_economics_complete_leads: int | None = None,
 ) -> dict:
     """Build a safe, operator-facing report without exposing workspace data."""
     current = sorted(set(str(item) for item in current_revisions))
@@ -130,6 +137,28 @@ def build_kernel_readiness_report(
             "One or more enabled agents lack a private repository; inspect agent repository provisioning."
         )
 
+    income_search_setup_checked = (
+        web_research_configured is not None
+        and enabled_agents_with_web_research is not None
+        and web_research_agents_with_configured_model_provider is not None
+    )
+    if schema_current and web_research_configured is False:
+        warnings.append(
+            "Income discovery needs TAVILY_API_KEY configured for public web research."
+        )
+    if schema_current and enabled_agents_with_web_research == 0:
+        warnings.append(
+            "No enabled agent has web research enabled; income discovery cannot collect public evidence."
+        )
+    elif (
+        schema_current
+        and (enabled_agents_with_web_research or 0) > 0
+        and web_research_agents_with_configured_model_provider == 0
+    ):
+        warnings.append(
+            "No enabled web-research agent has a configured language-model provider for income discovery."
+        )
+
     execution_ready = bool(
         database_ok
         and schema_current
@@ -139,6 +168,25 @@ def build_kernel_readiness_report(
         and unreadable_provider_credentials is not None
         and unreadable_provider_credentials == 0
     )
+    income_scan_configuration_ready = (
+        bool(
+            database_ok
+            and schema_current
+            and execution_ready
+            and web_research_configured is True
+            and (enabled_agents_with_web_research or 0) > 0
+            and (web_research_agents_with_configured_model_provider or 0) > 0
+        )
+        if income_search_setup_checked else None
+    )
+    income_queue_status = (
+        "not_checked"
+        if income_leads_total is None
+        else "populated"
+        if income_leads_total > 0
+        else "empty"
+    )
+
     return {
         "status": "ready" if database_ok and schema_current else "not_ready",
         "execution_ready": execution_ready,
@@ -177,6 +225,30 @@ def build_kernel_readiness_report(
             "workflow": {
                 "mode": mode,
                 "automatic_child_agent_creation_enabled": auto_spawn_enabled,
+            },
+            "income_discovery": {
+                "configuration_status": (
+                    "not_checked"
+                    if income_scan_configuration_ready is None
+                    else "ready"
+                    if income_scan_configuration_ready
+                    else "needs_configuration"
+                ),
+                "configuration_ready": income_scan_configuration_ready,
+                "search_provider": "tavily",
+                "search_provider_configured": web_research_configured,
+                "enabled_agents_with_web_research": enabled_agents_with_web_research,
+                "web_research_agents_with_configured_model_provider": (
+                    web_research_agents_with_configured_model_provider
+                ),
+                "live_search_connectivity": "not_tested",
+                "queue": {
+                    "status": income_queue_status,
+                    "total_leads": income_leads_total,
+                    "open_research_leads": income_open_research_leads,
+                    "expired_leads": income_expired_leads,
+                    "economics_complete_leads": income_economics_complete_leads,
+                },
             },
         },
         "warnings": warnings,
