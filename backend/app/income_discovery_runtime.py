@@ -200,6 +200,36 @@ def canonicalize_income_source_url(value: Any) -> str:
 
 
 
+def deduplicate_income_evidence_sources(
+    sources: Sequence[Any],
+    *,
+    seen_urls: set[str],
+) -> list[Any]:
+    """Keep distinct, public evidence URLs using the canonical lead identity.
+
+    Search providers may return tracking variants of the same page. Identity
+    normalization is shared with persisted leads so case-sensitive paths and
+    meaningful query parameters are never collapsed before intake.
+    """
+    if isinstance(sources, (str, bytes, bytearray, Mapping)):
+        return []
+    distinct: list[Any] = []
+    for source in sources:
+        if isinstance(source, Mapping):
+            url = source.get("url") or source.get("source_url")
+        else:
+            url = getattr(source, "url", None) or getattr(source, "source_url", None)
+        try:
+            identity = canonicalize_income_source_url(url)
+        except (TypeError, ValueError):
+            continue
+        if identity in seen_urls:
+            continue
+        seen_urls.add(identity)
+        distinct.append(source)
+    return distinct
+
+
 def income_expiry_at(value: Any) -> datetime | None:
     """Normalize an explicit ISO deadline to an aware UTC instant.
 
