@@ -197,3 +197,35 @@ Added an SQLite regression scenario that inserts a complete evidence record, ref
 **CI checkpoint:** PR workflow [`51057975168`](https://github.com/ldc902/AI-ecosystem/actions/runs/51057975168) was queued for exact code/test head `a0b637949e1dfa086320eff95680f236afc11a2f` when this progress entry was prepared. The previous head's workflow [`51054814979`](https://github.com/ldc902/AI-ecosystem/actions/runs/51054814979) passed the backend suite, SQLite/PostgreSQL migration and recovery checks, sandbox policy smoke test, and isolated browser-egress smoke test; the frontend build was skipped by path filtering. The new partial-refresh change is **not yet counted as CI-verified** until workflow 51057975168 completes.
 
 This change improves evidence retention; it does not connect a paid-work marketplace, submit applications, accept assignments, or create revenue. Provider-specific work integrations, verified payout connectivity, production deployment hardening, and end-to-end payment reconciliation remain outstanding.
+
+## 2026-12-22 implementation: searchable and sortable income-opportunity queue
+
+**API implementation:** [`fde242b7c37de94c7c7f0d3c9f6d8ab5c5001cb5`](https://github.com/ldc902/AI-ecosystem/commit/fde242b7c37de94c7c7f0d3c9f6d8ab5c5001cb5)  
+**Search escaping correction:** [`1eea934823060503ae7b6cdb042d9eb5c75f5284`](https://github.com/ldc902/AI-ecosystem/commit/1eea934823060503ae7b6cdb042d9eb5c75f5284)  
+**Regression tests:** [`1830b798a84a90a078291aa82b80026f1550375a`](https://github.com/ldc902/AI-ecosystem/commit/1830b798a84a90a078291aa82b80026f1550375a)
+
+The existing `GET /api/v1/income-opportunities` endpoint now supports:
+
+- Filters for lifecycle status, category, payout currency, whether disclosed economics are complete, minimum gross payout, and a text search across title/name, category, source name, source URL, evidence title, and evidence excerpt.
+- Literal substring matching: user-supplied backslashes, percent signs, and underscore characters are escaped rather than interpreted as SQL LIKE wildcards.
+- Sorting by last-seen time, discovery time, gross payout, or name in ascending or descending order.
+- Unknown payout amounts remain last when sorting by gross payout. A stable last-seen and ID tie-break keeps pagination deterministic.
+- Existing page-size and offset bounds remain enforced. Invalid currency, oversized search/category filters, unsupported sorting, and out-of-range minimum payouts return a client error before the query runs.
+
+This is a read-only queue and triage improvement. It does not score missing economics, advance opportunity lifecycle states, submit applications, approve external actions, or count leads as income. Existing owner-confirmation, submission, delivery, invoice, and verified-receipt gates remain unchanged.
+
+### CI validation
+
+Pull-request workflow [`51061108734`](https://github.com/ldc902/AI-ecosystem/actions/runs/51061108734) completed successfully for exact code/test head `1830b798a84a90a078291aa82b80026f1550375a`, with a subsequent README-only update included in the PR validation head:
+
+- **Backend:** 1,279 tests passed, 6 warnings, in 69.03 seconds.
+- **Database:** SQLite migrations, repeated PostgreSQL migrations, partial lease-migration recovery, and legacy migration-version upgrade passed.
+- **Frontend:** type-check, Next.js production build and runtime API-rewrite smoke test, standalone Docker image, and container/API-proxy smoke test passed.
+- **Isolation:** sandbox policy smoke test and public-browser DNS-pinned egress/no-direct-egress smoke test passed.
+
+### Branch and release checkpoint
+
+- The branch is based on `main` at `9c74958e5ee49bb154ede4253248ccf1b5c19180`. At the pre-documentation checkpoint it was 35 commits ahead and 0 behind.
+- Draft pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open against `main`; it has not been merged or deployed.
+- The mandatory owner directive is unchanged. This API does not narrow agent capability, change planning-first execution, alter session/handoff memory, change workflow modes/delegation, or weaken repository/tool permission boundaries.
+- No live paid task was accepted or delivered, no payout was processed, and no verified revenue is claimed. Production credentials, deployment hardening, provider-specific income integrations, monitoring/backup/restore, and controlled end-to-end payout reconciliation remain release gates.
