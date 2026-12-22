@@ -193,7 +193,7 @@ def canonicalize_income_source_url(value: Any) -> str:
         if key.casefold() not in _TRACKING_QUERY_KEYS
         and not key.casefold().startswith("utm_")
     ]
-    query_items.sort(key=lambda pair: (pair[0].casefold(), pair[0], pair[1]))
+    query_items.sort(key=lambda pair: (pair[0].casefold(), pair[0]))
     query = urlencode(query_items, doseq=True)
     return urlunsplit((scheme, host, path, query, ""))
 
@@ -291,7 +291,10 @@ async def discover_income_opportunities(
                 item = normalize_income_opportunity(raw, source_name=getattr(adapter, "name", "unknown"))
             except (TypeError, ValueError):
                 continue
-            key = item["source_url"].rstrip("/").casefold()
+            try:
+                key = canonicalize_income_source_url(item["source_url"])
+            except ValueError:
+                continue
             if key in seen:
                 continue
             seen.add(key)

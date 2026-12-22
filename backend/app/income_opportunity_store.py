@@ -9,12 +9,12 @@ import hashlib
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping
-from app.income_discovery_runtime import canonicalize_income_source_url, normalize_income_lead
 
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.income_discovery_runtime import canonicalize_income_source_url, normalize_income_lead
 from app.models import IncomeOpportunityLead
 
 

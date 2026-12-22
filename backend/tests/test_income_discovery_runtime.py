@@ -583,3 +583,28 @@ def test_income_lead_discovery_deduplicates_tracking_variants_without_collapsing
     assert result["records_received"] == 3
     assert result["records_rejected"] == 0
     assert len(result["leads"]) == 2
+
+
+def test_scored_opportunity_discovery_uses_the_same_canonical_url_identity():
+    result = asyncio.run(discover_income_opportunities(
+        "paid remote role",
+        [FakeSource("scored-search", [
+            listing(
+                "https://jobs.example.org/Role/A?utm_source=first&job=7",
+            ),
+            listing(
+                "https://JOBS.EXAMPLE.ORG:443/Role/A/?job=7&fbclid=tracking#apply",
+                gross_payout=120,
+            ),
+            listing(
+                "https://jobs.example.org/role/A?job=7",
+                gross_payout=90,
+            ),
+        ])],
+    ))
+
+    assert len(result["opportunities"]) == 2
+    assert {item["source_url"] for item in result["opportunities"]} == {
+        "https://jobs.example.org/Role/A?utm_source=first&job=7",
+        "https://jobs.example.org/role/A?job=7",
+    }
