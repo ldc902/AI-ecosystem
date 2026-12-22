@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping
 
+from sqlalchemy import func
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -143,19 +144,30 @@ async def persist_income_discovery_leads(
             index_elements=[IncomeOpportunityLead.id],
             set_={
                 "source_name": excluded.source_name,
-                "evidence_id": excluded.evidence_id,
-                "evidence_title": excluded.evidence_title,
-                "evidence_excerpt": excluded.evidence_excerpt,
-                "published_at": excluded.published_at,
-                "expires_at": excluded.expires_at,
+                # A partial search hit must not erase facts/evidence already captured
+                # from a prior source response. Non-empty new observations still win.
+                "evidence_id": func.coalesce(excluded.evidence_id, IncomeOpportunityLead.evidence_id),
+                "evidence_title": func.coalesce(
+                    func.nullif(excluded.evidence_title, ""),
+                    IncomeOpportunityLead.evidence_title,
+                ),
+                "evidence_excerpt": func.coalesce(
+                    func.nullif(excluded.evidence_excerpt, ""),
+                    IncomeOpportunityLead.evidence_excerpt,
+                ),
+                "published_at": func.coalesce(excluded.published_at, IncomeOpportunityLead.published_at),
+                "expires_at": func.coalesce(excluded.expires_at, IncomeOpportunityLead.expires_at),
                 "gross_payout": excluded.gross_payout if payout is not None else IncomeOpportunityLead.gross_payout,
                 "payout_currency": excluded.payout_currency if normalized.get("payout_currency") else IncomeOpportunityLead.payout_currency,
                 "estimated_hours": excluded.estimated_hours if hours is not None else IncomeOpportunityLead.estimated_hours,
-                "payment_terms": excluded.payment_terms,
-                "payment_timing": excluded.payment_timing,
-                "eligibility": excluded.eligibility,
-                "location": excluded.location,
-                "required_capabilities": excluded.required_capabilities,
+                "payment_terms": func.coalesce(excluded.payment_terms, IncomeOpportunityLead.payment_terms),
+                "payment_timing": func.coalesce(excluded.payment_timing, IncomeOpportunityLead.payment_timing),
+                "eligibility": func.coalesce(excluded.eligibility, IncomeOpportunityLead.eligibility),
+                "location": func.coalesce(excluded.location, IncomeOpportunityLead.location),
+                "required_capabilities": (
+                    excluded.required_capabilities
+                    if capabilities else IncomeOpportunityLead.required_capabilities
+                ),
                 "economics_complete": (
                     excluded.economics_complete | IncomeOpportunityLead.economics_complete
                 ),
