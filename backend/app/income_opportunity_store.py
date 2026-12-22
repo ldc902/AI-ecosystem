@@ -10,17 +10,48 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping
 
-from sqlalchemy import case, func
+from sqlalchemy import case, func, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.income_discovery_runtime import (
     canonicalize_income_source_url,
+    income_expiry_at,
     income_expiry_is_past,
     normalize_income_lead,
 )
 from app.models import IncomeOpportunityLead
+
+
+_EXPIRABLE_INCOME_STATES = ("discovered", "assessed", "eligible", "applied")
+
+
+async def expire_due_income_opportunities(
+    session: AsyncSession,
+    *,
+    now: datetime | None = None,
+) -> int:
+    """Expire due open leads using the indexed UTC deadline, without regressing work.
+
+    The update is atomic and only targets research/submission states. Once work is
+    accepted or underway, a source listing deadline cannot roll it backward.
+    """
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        raise ValueError("Income expiry sweep time must be timezone-aware.")
+    current = current.astimezone(timezone.utc)
+    result = await session.execute(
+        update(IncomeOpportunityLead)
+        .where(
+            IncomeOpportunityLead.expires_at_utc.is_not(None),
+            IncomeOpportunityLead.expires_at_utc <= current,
+            IncomeOpportunityLead.status.in_(_EXPIRABLE_INCOME_STATES),
+        )
+        .values(status="expired", updated_at=current)
+        .execution_options(synchronize_session=False)
+    )
+    return max(0, int(result.rowcount or 0))
 
 
 MAX_INCOME_LEADS_PER_RUN = 50
@@ -96,13 +127,17 @@ async def persist_income_discovery_leads(
 
         lead_id = hashlib.sha256(canonical_url.encode("utf-8")).hexdigest()
         existing = await session.get(IncomeOpportunityLead, lead_id)
-        # Re-evaluate explicit expiry against the current persistence time. A
-        # partial refresh may omit expires_at, so retain and honor the prior value.
+        # Keep a typed, indexed UTC instant for scheduled expiry maintenance.
+        # Partial or malformed refreshes cannot erase a previously known deadline.
         expiry_value = normalized.get("expires_at") or (
             existing.expires_at if existing is not None else None
         )
+        expiry_at = normalized.get("expires_at_utc") or (
+            (existing.expires_at_utc or income_expiry_at(existing.expires_at))
+            if existing is not None else income_expiry_at(expiry_value)
+        )
         normalized["status"] = (
-            "expired" if income_expiry_is_past(expiry_value, now=current) else "discovered"
+            "expired" if income_expiry_is_past(expiry_at or expiry_value, now=current) else "discovered"
         )
         payout = _decimal_or_none(normalized.get("gross_payout"))
         hours = _decimal_or_none(normalized.get("estimated_hours"), positive=True)
@@ -120,6 +155,7 @@ async def persist_income_discovery_leads(
             "evidence_excerpt": normalized.get("evidence_excerpt") or "",
             "published_at": normalized.get("published_at"),
             "expires_at": normalized.get("expires_at"),
+            "expires_at_utc": expiry_at,
             "gross_payout": payout,
             "payout_currency": normalized.get("payout_currency"),
             "estimated_hours": hours,
@@ -167,6 +203,9 @@ async def persist_income_discovery_leads(
                 ),
                 "published_at": func.coalesce(excluded.published_at, IncomeOpportunityLead.published_at),
                 "expires_at": func.coalesce(excluded.expires_at, IncomeOpportunityLead.expires_at),
+                "expires_at_utc": func.coalesce(
+                    excluded.expires_at_utc, IncomeOpportunityLead.expires_at_utc
+                ),
                 "gross_payout": excluded.gross_payout if payout is not None else IncomeOpportunityLead.gross_payout,
                 "payout_currency": excluded.payout_currency if normalized.get("payout_currency") else IncomeOpportunityLead.payout_currency,
                 "estimated_hours": excluded.estimated_hours if hours is not None else IncomeOpportunityLead.estimated_hours,
