@@ -85,6 +85,7 @@ from app.income_opportunities import (
 )
 from app.income_discovery_runtime import (
     build_income_evidence_context,
+    deduplicate_income_evidence_sources,
     RetrievedEvidenceIncomeAdapter,
     discover_income_leads,
 )
@@ -4733,11 +4734,12 @@ class AgentOrchestrator:
     
                         if research_result.credits_used is not None:
                             total_credits += research_result.credits_used
-                        for source in research_result.sources:
-                            normalized_url = source.url.rstrip("/").lower()
-                            if normalized_url not in seen_urls:
-                                seen_urls.add(normalized_url)
-                                web_evidence.append(source)
+                        web_evidence.extend(
+                            deduplicate_income_evidence_sources(
+                                research_result.sources,
+                                seen_urls=seen_urls,
+                            )
+                        )
                         if not research_result.sources:
                             web_search_status = research_result.error or (
                                 "The search returned no usable sources; this agent stopped its research loop."
