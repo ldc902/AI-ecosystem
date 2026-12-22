@@ -137,3 +137,42 @@ Pull-request workflow [51052515910](https://github.com/ldc902/AI-ecosystem/actio
 The generic adapter contract is now integrated with the current public web-search evidence path, but it is not yet a live multi-provider income marketplace. Provider-specific job/research/bounty adapters, direct credential onboarding and source terms verification still need implementation and controlled live tests. The previously added TaskForce client remains a separate, unconnected client and is not treated as a usable income route here.
 
 No application was submitted, no paid assignment was accepted or delivered, no payout integration was exercised, and no cash receipt was verified. The project is not represented as production-ready or as already generating revenue. Live provider credentials, deployment hardening, monitoring, backup/restore, load/security review, and end-to-end commercial/payout reconciliation remain release gates.
+
+
+## 2026-12-22 implementation: canonical income-source identity and deduplication
+
+**Final code head:** [`a2d44895bfdaec2a33f80c182f99adf6bb1ef827`](https://github.com/ldc902/AI-ecosystem/commit/a2d44895bfdaec2a33f80c182f99adf6bb1ef827)
+
+The income pipeline now uses one shared URL-identity function across discovery and persistence:
+
+- Normalizes scheme/hostname casing, strips a trailing hostname dot, removes default HTTP/HTTPS ports, normalizes trailing path slashes, and removes fragments from the identity key.
+- Removes common analytics-only parameters (including `utm_*`, `gclid`, `fbclid`, and similar click IDs), while preserving meaningful query parameters and sorting parameter keys for stable identity.
+- Preserves case-sensitive URL paths and the order of repeated values for the same query key; distinct paths or meaningful query values are not collapsed.
+- Applies the same canonical identity to `discover_income_opportunities`, `discover_income_leads`, `normalize_income_leads_from_evidence`, and the durable `income_opportunity_store` upsert key.
+- Uses canonicalization only for comparison and deduplication. The first observed original source URL remains stored as evidence; a later tracking-variant sighting does not rewrite the source URL or change the opportunity's lifecycle/verified-income state.
+
+Regression coverage now includes host casing, default ports, fragments, trailing slashes, tracking parameters, query-parameter ordering, meaningful query values, case-sensitive paths, both discovery APIs, and database upsert behavior. The persistence test explicitly checks that the first original evidence URL is retained.
+
+### Final CI validation
+
+Pull-request workflow [51054219320](https://github.com/ldc902/AI-ecosystem/actions/runs/51054219320) completed successfully for exact head `a2d44895bfdaec2a33f80c182f99adf6bb1ef827`:
+
+- **Backend:** 1,267 tests passed, 6 warnings, in 46.35 seconds.
+- **Database:** SQLite migrations, repeated PostgreSQL migrations, partial lease-migration recovery, and legacy migration-version upgrade checks passed.
+- **Isolation:** isolated sandbox policy test passed; public-browser DNS-pinned egress and no-direct-egress smoke test passed.
+- **Frontend:** Next.js type-check/build/runtime job was skipped by changed-path filtering because no frontend files changed. No fresh frontend build is claimed.
+
+The earlier attempt [51053732722](https://github.com/ldc902/AI-ecosystem/actions/runs/51053732722) exposed a test-expectation mismatch: the test expected a repeated sighting to replace the stored source URL, while the existing upsert correctly preserves the first observed original evidence URL. The assertion was corrected without changing runtime behavior; the final run above passed.
+
+### Branch and release checkpoint
+
+- Branch: `eco45`; base: `main` at `9c74958e5ee49bb154ede4253248ccf1b5c19180`.
+- Comparison at this checkpoint: **26 commits ahead, 0 behind**.
+- Draft pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open against `main`. No merge or deployment was performed.
+- The owner directive remains preserved and unchanged. The two operating modes, general-purpose agent scope, planning-first execution contract, memory/handoff behavior, supervised/unsupervised workflows, repository scopes, and permission-scoped tools are not narrowed by this change.
+
+### Remaining operational work
+
+This is an income-pipeline data-quality improvement, not a live paid-work integration. The active Income Scout path still relies on the configured public-search provider; provider-specific job/research/bounty adapters and their credential/onboarding lifecycle remain to be implemented and tested against official provider terms. Source evidence still requires independent eligibility, payment-rail, fee, deadline, AI-assistance and applicant-restriction verification before a lead can be qualified.
+
+No application or outreach was submitted, no paid task was accepted or delivered, and no payout was processed or reconciled during this work. No verified revenue is claimed. Production deployment, live integration grants, operational monitoring, backup/restore, security/load review and end-to-end test-payout reconciliation remain release gates.
