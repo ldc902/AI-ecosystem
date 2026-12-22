@@ -608,3 +608,79 @@ def test_scored_opportunity_discovery_uses_the_same_canonical_url_identity():
         "https://jobs.example.org/Role/A?utm_source=first&job=7",
         "https://jobs.example.org/role/A?job=7",
     }
+
+
+
+def test_income_lead_discovery_reports_per_source_quality_and_duplicate_metrics():
+    first = FakeSource("primary-board", [
+        {
+            "title": "Remote analyst",
+            "url": "https://jobs.example.org/analyst",
+            "description": "Remote analyst work.",
+        },
+        {
+            "title": "Unusable row",
+            "url": "file:///private/listing",
+        },
+        "not-a-record",
+        {
+            "title": "Overflow payout",
+            "url": "https://jobs.example.org/overflow",
+            "gross_payout": 10**10000,
+        },
+    ])
+    second = FakeSource("mirror-board", [
+        {
+            "title": "Analyst mirror",
+            "url": "https://JOBS.EXAMPLE.ORG:443/analyst/?utm_source=mirror#apply",
+            "description": "Same listing from another result.",
+        },
+        {
+            "title": "Remote designer",
+            "url": "https://jobs.example.org/designer",
+            "description": "Remote design work.",
+        },
+    ])
+
+    result = asyncio.run(discover_income_leads(
+        "remote analyst and design work",
+        [first, second, FakeSource("offline-board", error="private provider detail")],
+    ))
+
+    assert result["records_received"] == 6
+    assert result["records_rejected"] == 3
+    assert result["duplicates_skipped"] == 1
+    assert result["unique_candidates"] == 2
+    assert result["results_truncated"] is False
+    assert [item["name"] for item in result["leads"]] == [
+        "Remote analyst",
+        "Remote designer",
+    ]
+    assert result["source_stats"] == [
+        {
+            "source": "primary-board",
+            "status": "ok",
+            "records_received": 4,
+            "unique_candidates": 1,
+            "duplicates": 0,
+            "rejected": 3,
+        },
+        {
+            "source": "mirror-board",
+            "status": "ok",
+            "records_received": 2,
+            "unique_candidates": 1,
+            "duplicates": 1,
+            "rejected": 0,
+        },
+        {
+            "source": "offline-board",
+            "status": "error",
+            "records_received": 0,
+            "unique_candidates": 0,
+            "duplicates": 0,
+            "rejected": 0,
+            "error": "RuntimeError",
+        },
+    ]
+    assert all(item["error"] != "private provider detail" for item in result["source_stats"])
