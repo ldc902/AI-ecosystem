@@ -5,7 +5,10 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.income_opportunity_store import persist_income_discovery_leads
+from app.income_opportunity_store import (
+    expire_due_income_opportunities,
+    persist_income_discovery_leads,
+)
 from app.models import IncomeOpportunityLead, RunRecord
 
 
@@ -341,6 +344,84 @@ def test_explicit_expiry_marks_only_open_income_leads_expired_on_refresh():
                 )
                 assert accepted.status == "accepted"
                 assert newly_expired.status == "expired"
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_periodic_income_expiry_sweep_expires_only_due_open_records():
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        async with engine.begin() as connection:
+            await connection.run_sync(RunRecord.__table__.create)
+            await connection.run_sync(IncomeOpportunityLead.__table__.create)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        now = datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc)
+        try:
+            async with factory() as session:
+                session.add_all([
+                    IncomeOpportunityLead(
+                        id="due-discovered", name="Due discovered", category="general",
+                        source_name="board", source_url="https://jobs.example.org/due",
+                        expires_at="2026-12-22",
+                        expires_at_utc=datetime(2026, 12, 23, 0, 0, tzinfo=timezone.utc),
+                        required_capabilities=[], status="discovered",
+                        discovered_at=now, last_seen_at=now,
+                    ),
+                    IncomeOpportunityLead(
+                        id="due-applied", name="Due applied", category="general",
+                        source_name="board", source_url="https://jobs.example.org/applied",
+                        expires_at="2026-12-22T10:00:00Z",
+                        expires_at_utc=datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc),
+                        required_capabilities=[], status="applied",
+                        discovered_at=now, last_seen_at=now,
+                    ),
+                    IncomeOpportunityLead(
+                        id="accepted", name="Accepted work", category="general",
+                        source_name="board", source_url="https://jobs.example.org/accepted",
+                        expires_at="2026-12-20",
+                        expires_at_utc=datetime(2026, 12, 21, 0, 0, tzinfo=timezone.utc),
+                        required_capabilities=[], status="accepted",
+                        discovered_at=now, last_seen_at=now,
+                    ),
+                    IncomeOpportunityLead(
+                        id="future", name="Future deadline", category="general",
+                        source_name="board", source_url="https://jobs.example.org/future",
+                        expires_at="2026-12-24",
+                        expires_at_utc=datetime(2026, 12, 25, 0, 0, tzinfo=timezone.utc),
+                        required_capabilities=[], status="eligible",
+                        discovered_at=now, last_seen_at=now,
+                    ),
+                    IncomeOpportunityLead(
+                        id="unknown", name="Unknown deadline", category="general",
+                        source_name="board", source_url="https://jobs.example.org/unknown",
+                        expires_at="Apply by end of month",
+                        expires_at_utc=None,
+                        required_capabilities=[], status="discovered",
+                        discovered_at=now, last_seen_at=now,
+                    ),
+                ])
+                await session.commit()
+
+            async with factory() as session:
+                count = await expire_due_income_opportunities(session, now=now)
+                await session.commit()
+                assert count == 2
+
+            async with factory() as session:
+                states = {
+                    row.id: row.status
+                    for row in (await session.scalars(select(IncomeOpportunityLead))).all()
+                }
+                assert states == {
+                    "due-discovered": "expired",
+                    "due-applied": "expired",
+                    "accepted": "accepted",
+                    "future": "eligible",
+                    "unknown": "discovered",
+                }
         finally:
             await engine.dispose()
 
