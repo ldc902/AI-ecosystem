@@ -462,3 +462,15 @@ The persisted lead store already canonicalized source URLs, but the live agent r
 - `73969324a372848515315cd37d2be23581c54956` — add regression tests for evidence intake identity.
 
 This is a correctness improvement to the existing Tavily-backed discovery path. It does not add another external marketplace/provider, call the search API during readiness, verify a candidate's eligibility, or claim that a discovered lead is an offer or income. The next provider-agnostic expansion still requires independently validated source integrations with explicit evidence, access and payout terms.
+
+
+### Validation of the canonical-intake implementation and documentation
+
+The implementation, regression tests, README and progress-record update at exact branch head `3a6391bbd865c755c9404c2ecc9228bf2673593d` passed full GitHub Actions workflow [#51092664977](https://github.com/ldc902/AI-ecosystem/actions/runs/51092664977). All five jobs completed successfully:
+
+- **Backend:** 1,290 passed, 6 warnings, in 70.38 seconds.
+- **Database:** SQLite and PostgreSQL migration/recovery checks passed.
+- **Frontend:** TypeScript checks, Next.js production build/runtime and API rewrite checks, standalone Docker image and API-proxy smoke test passed.
+- **Isolation:** isolated sandbox-container policy and public-browser egress smoke tests passed.
+
+The added test verifies that the live intake path now uses the same canonical URL identity as lead persistence. Existing source adapters remain read-only and bounded. This validation does not test the owner's live Tavily credential, spend search quota, prove an opportunity's eligibility, create an accepted assignment, or establish a payout. No verified revenue is claimed.
