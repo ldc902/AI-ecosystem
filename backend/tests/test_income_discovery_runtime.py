@@ -693,9 +693,15 @@ def test_income_lead_discovery_reports_per_source_quality_and_duplicate_metrics(
 
 def test_income_expiry_requires_explicit_unambiguous_iso_metadata():
     from datetime import datetime, timezone
-    from app.income_discovery_runtime import normalize_income_lead
+    from app.income_discovery_runtime import income_expiry_at, normalize_income_lead
 
     now = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
+    assert income_expiry_at("2026-12-22") == datetime(2026, 12, 23, 0, 0, tzinfo=timezone.utc)
+    assert income_expiry_at("2026-12-22T11:00:00+02:00") == datetime(
+        2026, 12, 22, 9, 0, tzinfo=timezone.utc
+    )
+    assert income_expiry_at("2026-12-22T11:00:00") is None
+    assert income_expiry_at("Apply by end of month") is None
     assert income_expiry_is_past("2026-12-21", now=now) is True
     assert income_expiry_is_past("2026-12-22", now=now) is False
     assert income_expiry_is_past("2026-12-22T11:59:59Z", now=now) is True
