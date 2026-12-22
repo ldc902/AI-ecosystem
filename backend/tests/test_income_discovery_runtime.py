@@ -683,4 +683,4 @@ def test_income_lead_discovery_reports_per_source_quality_and_duplicate_metrics(
             "error": "RuntimeError",
         },
     ]
-    assert all(item["error"] != "private provider detail" for item in result["source_stats"])
+    assert all(item.get("error") != "private provider detail" for item in result["source_stats"])
