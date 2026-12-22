@@ -11,7 +11,7 @@ import ipaddress
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Protocol
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -200,42 +200,56 @@ def canonicalize_income_source_url(value: Any) -> str:
 
 
 
-def income_expiry_is_past(value: Any, *, now: datetime | None = None) -> bool:
-    """Return true only for an explicit, unambiguous ISO expiry in the past.
+def income_expiry_at(value: Any) -> datetime | None:
+    """Normalize an explicit ISO deadline to an aware UTC instant.
 
-    Date-only values remain valid through that UTC calendar date. Datetimes must
-    include a timezone; naive or non-ISO source text is treated as unknown rather
-    than guessed. Publication age is never used as a substitute for an expiry.
+    Date-only deadlines expire at the start of the following UTC day, keeping
+    the whole stated date valid. Naive timestamps and free-form text stay unknown.
     """
-    reference = now or datetime.now(timezone.utc)
-    if reference.tzinfo is None:
-        raise ValueError("Expiry comparison time must be timezone-aware.")
-    reference = reference.astimezone(timezone.utc)
-
     if isinstance(value, datetime):
         if value.tzinfo is None:
-            return False
-        return value.astimezone(timezone.utc) <= reference
+            return None
+        return value.astimezone(timezone.utc)
     if isinstance(value, date):
-        return value < reference.date()
+        return datetime.combine(
+            value + timedelta(days=1),
+            time.min,
+            tzinfo=timezone.utc,
+        )
 
     raw = _clean_text(value, 80)
     if not raw:
-        return False
+        return None
     if len(raw) == 10:
         try:
             expiry_date = date.fromisoformat(raw)
         except ValueError:
             pass
         else:
-            return expiry_date < reference.date()
+            return datetime.combine(
+                expiry_date + timedelta(days=1),
+                time.min,
+                tzinfo=timezone.utc,
+            )
     try:
         expiry_datetime = datetime.fromisoformat(raw.replace("Z", "+00:00"))
     except ValueError:
-        return False
+        return None
     if expiry_datetime.tzinfo is None:
-        return False
-    return expiry_datetime.astimezone(timezone.utc) <= reference
+        return None
+    return expiry_datetime.astimezone(timezone.utc)
+
+
+def income_expiry_is_past(value: Any, *, now: datetime | None = None) -> bool:
+    """Return true only when an explicit, unambiguous ISO expiry has elapsed.
+
+    Publication age is never used as a substitute for an expiry.
+    """
+    reference = now or datetime.now(timezone.utc)
+    if reference.tzinfo is None:
+        raise ValueError("Expiry comparison time must be timezone-aware.")
+    expiry_at = income_expiry_at(value)
+    return expiry_at is not None and expiry_at <= reference.astimezone(timezone.utc)
 
 
 def normalize_income_opportunity(
@@ -487,6 +501,7 @@ def normalize_income_lead(
         "retrieved_at": _clean_text(raw.get("retrieved_at"), 80) or now.astimezone(timezone.utc).isoformat(),
         "published_at": _clean_text(raw.get("published_at"), 80) or None,
         "expires_at": _clean_text(raw.get("expires_at"), 80) or None,
+        "expires_at_utc": income_expiry_at(raw.get("expires_at")),
         "gross_payout": payout,
         "payout_currency": currency,
         "estimated_hours": hours,
