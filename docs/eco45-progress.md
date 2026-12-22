@@ -292,3 +292,41 @@ The corrected code head was fully validated by workflow [#51065380531](https://g
 - **Isolation:** sandbox policy smoke test and DNS-pinned public-browser egress/no-direct-egress smoke tests passed.
 
 This successful run is for exact code head `edc9a017d7376a9ed24a62179484d8fa6d287ce3`. The current progress-document commit may advance the branch beyond that code head without changing application code; the next run attached to the docs-updated head should be checked separately before calling that newer head fully CI-verified.
+## 2026-12-22 implementation: explicit income opportunity expiry enforcement
+
+Income leads now use explicit source deadlines to avoid leaving closed listings in an actionable lifecycle state:
+
+- Added a conservative expiry parser for ISO date-only values and timezone-aware ISO timestamps. A date-only deadline remains valid through its UTC calendar day; a timestamp is expired once elapsed.
+- Malformed dates, free-form deadline prose, and timezone-naive timestamps remain unknown. Publication age is never used to guess that an opportunity has expired.
+- Discovery marks explicitly expired leads as expired and reports per-source and aggregate expiry counts separately from malformed/rejected records.
+- Agent research evidence now includes the source's explicit expiry field and instructs the agent not to present a past deadline as currently actionable.
+- Durable upserts re-evaluate stored explicit expiry metadata against the current scan time, including a prior expiry retained through a partial refresh.
+- The lifecycle guard only expires open research/submission states (discovered, assessed, eligible, applied). Prepared or accepted work and later delivery/payment states are not regressed by a source deadline; terminal expired records are not automatically reopened by a later refresh.
+- No schema migration was required; the change reuses the existing expiry and status columns.
+
+Added regression coverage for date-only boundaries, elapsed and future timestamps, ambiguous/malformed values, per-source expiry counts, partial refreshes, newly expired leads, and preservation of accepted work.
+
+### Code commits
+
+- 22191e9994247e1b98a504689d8010c85e1791d6 — explicit expiry parser and agent evidence context.
+- 0ab162f4a5eef82765f06f25f914143cd12f6613 — expire eligible open leads during durable refresh without status regression.
+- 747e30781d93c828868d8bc9f6eeef65b6486a5b — include expired counts in discovery telemetry.
+- c2318295f679c269387bec41b8df469aa3820d08 — expiry parser/discovery regression tests.
+- db64222e4a70c84e65645b6f1b4d5286ec683903 — persistence lifecycle tests.
+- 1faef00a7cf8c7d7a72f9b6160ea922f0d7ba2d7 — surface expiry counts in agent research notes.
+- 57b244e698b54bad70429a6aa25d4cd599757e1c — make persistence assertions source-identity-specific.
+
+### CI validation
+
+Workflow [#51071365663](https://github.com/ldc902/AI-ecosystem/actions/runs/51071365663) completed successfully for exact code head `57b244e698b54bad70429a6aa25d4cd599757e1c` across all five jobs:
+
+- **Backend:** 1,283 tests passed, 6 warnings, in 39.31 seconds.
+- **Database:** SQLite migrations, repeated PostgreSQL migrations, partial lease-migration recovery and legacy migration-version upgrade passed.
+- **Frontend:** TypeScript type-check, Next.js production build, runtime API rewrite, standalone Docker image and container/API-proxy smoke tests passed.
+- **Isolation:** DNS-pinned public-browser egress/no-direct-egress and isolated sandbox policy smoke tests passed.
+
+The mandatory owner directive, general-purpose agent capability, plan-first execution, memory/handoffs, delegation, workflow modes, repository scopes and tool permission boundaries remain unchanged. This feature only applies evidence-backed lifecycle handling to income listings; it does not submit applications, contact providers, accept contracts, or verify income receipt.
+
+### Operational status
+
+Expired listings are now distinguishable from current leads in the scan and durable queue, but discovery remains dependent on the configured research provider and its structured evidence. Provider-specific paid-work source integrations, verified payout connectivity, production deployment hardening and end-to-end payment reconciliation remain outstanding. No verified revenue is claimed.
