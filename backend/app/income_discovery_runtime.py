@@ -13,7 +13,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Protocol
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from app.income_opportunities import evaluate_income_opportunity, evaluate_payout_compatibility
 
@@ -139,6 +139,64 @@ def _valid_http_url(value: Any) -> str:
     ):
         raise ValueError("Private or non-public evidence IP addresses are not accepted.")
     return url
+
+_TRACKING_QUERY_KEYS = {
+    "dclid",
+    "fbclid",
+    "gbraid",
+    "gclid",
+    "igshid",
+    "mc_cid",
+    "mc_eid",
+    "msclkid",
+    "ref_src",
+    "wbraid",
+    "yclid",
+}
+
+
+def canonicalize_income_source_url(value: Any) -> str:
+    """Return a stable URL identity without destroying case-sensitive paths.
+
+    Fragments and common analytics parameters do not identify a different offer.
+    Meaningful query parameters are retained and sorted; the original URL remains
+    stored separately as evidence for reviewers.
+    """
+    url = _valid_http_url(value)
+    parsed = urlsplit(url)
+    scheme = parsed.scheme.casefold()
+    hostname = (parsed.hostname or "").rstrip(".").casefold()
+    if not hostname:
+        raise ValueError("Income lead source URL must contain a public hostname.")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("Income lead source URL contains an invalid port.") from exc
+
+    if ":" in hostname and not hostname.startswith("["):
+        host = f"[{hostname}]"
+    else:
+        host = hostname
+    if port is not None and not (
+        (scheme == "http" and port == 80)
+        or (scheme == "https" and port == 443)
+    ):
+        host = f"{host}:{port}"
+
+    path = parsed.path or "/"
+    if path != "/":
+        path = path.rstrip("/") or "/"
+
+    query_items = [
+        (key, item_value)
+        for key, item_value in parse_qsl(parsed.query, keep_blank_values=True)
+        if key.casefold() not in _TRACKING_QUERY_KEYS
+        and not key.casefold().startswith("utm_")
+    ]
+    query_items.sort(key=lambda pair: (pair[0].casefold(), pair[0], pair[1]))
+    query = urlencode(query_items, doseq=True)
+    return urlunsplit((scheme, host, path, query, ""))
+
 
 
 def normalize_income_opportunity(
@@ -435,7 +493,10 @@ def normalize_income_leads_from_evidence(
             }, source_name=source_name, discovered_at=discovered_at)
         except (TypeError, ValueError):
             continue
-        key = lead["source_url"].rstrip("/").casefold()
+        try:
+            key = canonicalize_income_source_url(lead["source_url"])
+        except ValueError:
+            continue
         if key in seen:
             continue
         seen.add(key)
@@ -534,7 +595,11 @@ async def discover_income_leads(
             except (TypeError, ValueError):
                 records_rejected += 1
                 continue
-            key = lead["source_url"].rstrip("/").casefold()
+            try:
+                key = canonicalize_income_source_url(lead["source_url"])
+            except ValueError:
+                records_rejected += 1
+                continue
             if key in seen:
                 continue
             seen.add(key)

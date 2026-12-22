@@ -109,3 +109,45 @@ def test_income_lead_persistence_rejects_private_urls_and_caps_batch_size():
             await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_income_lead_store_deduplicates_tracking_variants_but_keeps_source_url_evidence():
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        async with engine.begin() as connection:
+            await connection.run_sync(RunRecord.__table__.create)
+            await connection.run_sync(IncomeOpportunityLead.__table__.create)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        try:
+            async with factory() as session:
+                session.add(RunRecord(
+                    id="run-a", prompt="Discover paid work", strategy="parallel", status="completed"
+                ))
+                await session.commit()
+
+            async with factory() as session:
+                result = await persist_income_discovery_leads(
+                    session,
+                    run_id="run-a",
+                    leads=[
+                        _lead("HTTPS://JOBS.EXAMPLE.ORG:443/Role/42/?utm_source=scan&job=42#apply"),
+                        _lead("https://jobs.example.org/Role/42?job=42&fbclid=tracking"),
+                    ],
+                )
+                await session.commit()
+                assert result == {
+                    "created": 1,
+                    "refreshed": 1,
+                    "rejected": 0,
+                    "processed": 2,
+                }
+
+            async with factory() as session:
+                rows = list((await session.scalars(select(IncomeOpportunityLead))).all())
+                assert len(rows) == 1
+                assert rows[0].source_url == "https://jobs.example.org/Role/42?job=42&fbclid=tracking"
+                assert rows[0].actual_income_verified is False
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())

@@ -9,13 +9,12 @@ import hashlib
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping
-from urllib.parse import urlsplit, urlunsplit
+from app.income_discovery_runtime import canonicalize_income_source_url, normalize_income_lead
 
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.income_discovery_runtime import normalize_income_lead
 from app.models import IncomeOpportunityLead
 
 
@@ -23,15 +22,7 @@ MAX_INCOME_LEADS_PER_RUN = 50
 
 
 def _canonical_source_url(value: str) -> str:
-    parsed = urlsplit(value)
-    hostname = (parsed.hostname or "").casefold()
-    if not hostname:
-        raise ValueError("Income lead source URL must contain a public hostname.")
-    netloc = hostname
-    if parsed.port:
-        netloc = f"{hostname}:{parsed.port}"
-    path = parsed.path.rstrip("/") or "/"
-    return urlunsplit((parsed.scheme.casefold(), netloc, path, parsed.query, ""))
+    return canonicalize_income_source_url(value)
 
 
 def _decimal_or_none(value: Any, *, positive: bool = False) -> Decimal | None:

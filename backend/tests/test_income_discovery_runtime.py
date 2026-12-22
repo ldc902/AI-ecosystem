@@ -526,3 +526,60 @@ def test_lead_discovery_counts_malformed_source_records_and_rejects_bad_adapter_
     assert result["issues"] == [
         {"source": "invalid-response", "error": "invalid_response"}
     ]
+
+
+@pytest.mark.parametrize(
+    "first, second",
+    [
+        (
+            "HTTPS://JOBS.EXAMPLE.ORG:443/Role/ABC/?utm_source=mail&job=42&fbclid=click#apply",
+            "https://jobs.example.org/Role/ABC?job=42",
+        ),
+        (
+            "https://jobs.example.org/role/ABC?b=2&a=1",
+            "https://jobs.example.org/role/ABC?a=1&b=2",
+        ),
+    ],
+)
+def test_income_source_url_identity_ignores_tracking_but_preserves_meaningful_parts(first, second):
+    from app.income_discovery_runtime import canonicalize_income_source_url
+
+    assert canonicalize_income_source_url(first) == canonicalize_income_source_url(second)
+
+
+def test_income_source_url_identity_preserves_case_sensitive_paths_and_meaningful_query():
+    from app.income_discovery_runtime import canonicalize_income_source_url
+
+    upper = canonicalize_income_source_url("https://jobs.example.org/Role/ABC?job=42")
+    lower = canonicalize_income_source_url("https://jobs.example.org/role/ABC?job=42")
+    other_job = canonicalize_income_source_url("https://jobs.example.org/Role/ABC?job=43")
+
+    assert upper != lower
+    assert upper != other_job
+
+
+def test_income_lead_discovery_deduplicates_tracking_variants_without_collapsing_distinct_paths():
+    result = asyncio.run(discover_income_leads(
+        "remote paid work",
+        [FakeSource("search", [
+            {
+                "title": "Role A",
+                "url": "https://jobs.example.org/Role/A?utm_campaign=one&job=7",
+                "description": "Paid remote work.",
+            },
+            {
+                "title": "Role A duplicate",
+                "url": "https://JOBS.EXAMPLE.ORG:443/Role/A/?job=7&fbclid=abc#details",
+                "description": "The same paid remote role.",
+            },
+            {
+                "title": "Role a",
+                "url": "https://jobs.example.org/role/A?job=7",
+                "description": "A distinct case-sensitive path.",
+            },
+        ])],
+    ))
+
+    assert result["records_received"] == 3
+    assert result["records_rejected"] == 0
+    assert len(result["leads"]) == 2
