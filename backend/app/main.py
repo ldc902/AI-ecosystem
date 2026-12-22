@@ -1668,19 +1668,85 @@ async def ingest_income_webhook(
 )
 async def list_income_opportunities(
     status: str | None = None,
+    category: str | None = None,
+    currency: str | None = None,
+    economics_complete: bool | None = None,
+    search: str | None = None,
+    min_gross_payout: Decimal | None = None,
+    sort_by: str = "last_seen",
+    sort_order: str = "desc",
     limit: int = 50,
     offset: int = 0,
     session: AsyncSession = Depends(get_session),
 ):
-    """List durable public-source income leads; these are not applications or earnings."""
+    """Search and sort durable opportunity leads; these are not applications or earnings."""
     if status is not None and status not in INCOME_STATES:
         raise HTTPException(status_code=400, detail="Unknown income opportunity status.")
     if not 1 <= limit <= 100 or not 0 <= offset <= 10000:
         raise HTTPException(status_code=400, detail="Income opportunity pagination is outside supported bounds.")
+
+    normalized_category = " ".join(str(category or "").split()).casefold()
+    if len(normalized_category) > 80:
+        raise HTTPException(status_code=400, detail="Income opportunity category is too long.")
+    normalized_currency = " ".join(str(currency or "").split()).upper()
+    if normalized_currency and (
+        not 3 <= len(normalized_currency) <= 8 or not normalized_currency.isalnum()
+    ):
+        raise HTTPException(status_code=400, detail="Income opportunity currency filter is invalid.")
+    normalized_search = " ".join(str(search or "").split())
+    if len(normalized_search) > 160:
+        raise HTTPException(status_code=400, detail="Income opportunity search text is too long.")
+    if min_gross_payout is not None and (
+        min_gross_payout < 0 or min_gross_payout > Decimal("1000000000000000")
+    ):
+        raise HTTPException(status_code=400, detail="Minimum payout filter is outside supported bounds.")
+    allowed_sorts = {"last_seen", "discovered", "gross_payout", "name"}
+    if sort_by not in allowed_sorts or sort_order not in {"asc", "desc"}:
+        raise HTTPException(status_code=400, detail="Income opportunity sort is not supported.")
+
     statement = select(IncomeOpportunityLead)
     if status is not None:
         statement = statement.where(IncomeOpportunityLead.status == status)
+    if normalized_category:
+        statement = statement.where(func.lower(IncomeOpportunityLead.category) == normalized_category)
+    if normalized_currency:
+        statement = statement.where(func.upper(IncomeOpportunityLead.payout_currency) == normalized_currency)
+    if economics_complete is not None:
+        statement = statement.where(IncomeOpportunityLead.economics_complete.is_(economics_complete))
+    if min_gross_payout is not None:
+        statement = statement.where(IncomeOpportunityLead.gross_payout >= min_gross_payout)
+    if normalized_search:
+        # Escape SQL LIKE wildcards so user text is treated as a literal substring.
+        escaped_search = (
+            normalized_search.replace("\\\\", "\\\\\\\\")
+            .replace("%", "\\\\%")
+            .replace("_", "\\\\_")
+        )
+        pattern = f"%{escaped_search}%"
+        statement = statement.where(or_(
+            IncomeOpportunityLead.name.ilike(pattern, escape="\\\\"),
+            IncomeOpportunityLead.category.ilike(pattern, escape="\\\\"),
+            IncomeOpportunityLead.source_name.ilike(pattern, escape="\\\\"),
+            IncomeOpportunityLead.source_url.ilike(pattern, escape="\\\\"),
+            IncomeOpportunityLead.evidence_title.ilike(pattern, escape="\\\\"),
+            IncomeOpportunityLead.evidence_excerpt.ilike(pattern, escape="\\\\"),
+        ))
+
+    sort_columns = {
+        "last_seen": IncomeOpportunityLead.last_seen_at,
+        "discovered": IncomeOpportunityLead.discovered_at,
+        "gross_payout": IncomeOpportunityLead.gross_payout,
+        "name": func.lower(IncomeOpportunityLead.name),
+    }
+    primary_order = (
+        sort_columns[sort_by].desc()
+        if sort_order == "desc"
+        else sort_columns[sort_by].asc()
+    )
+    if sort_by == "gross_payout":
+        primary_order = primary_order.nulls_last()
     statement = statement.order_by(
+        primary_order,
         IncomeOpportunityLead.last_seen_at.desc(),
         IncomeOpportunityLead.id.asc(),
     ).offset(offset).limit(limit)
