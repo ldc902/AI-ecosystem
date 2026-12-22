@@ -1470,6 +1470,13 @@ async def kernel_readiness(session: AsyncSession = Depends(get_session)):
             select(Agent.model).where(Agent.enabled.is_(True))
         )).all())
         enabled_agents = len(enabled_agent_models)
+        enabled_web_research_models = list((await session.scalars(
+            select(Agent.model).where(
+                Agent.enabled.is_(True),
+                Agent.web_research_enabled.is_(True),
+            )
+        )).all())
+        web_research_configured = bool(settings.tavily_api_key)
         # The orchestrator preloads agent model providers plus shared service
         # providers (OpenAI, fal.ai, Resend and GitHub) for ordinary workflows.
         # Mirror that complete set: an unreadable optional adapter credential can
@@ -1541,6 +1548,34 @@ async def kernel_readiness(session: AsyncSession = Depends(get_session)):
             scope_counts.get(scope, 0)
             for scope in ("group", "workspace", "user_shared", "ecosystem")
         )
+        web_research_agents_with_configured_model_provider = sum(
+            1
+            for model in enabled_web_research_models
+            if str(model or "").split("/", 1)[0] in configured_provider_types
+        )
+
+        income_status_rows = await session.execute(
+            select(
+                IncomeOpportunityLead.status,
+                func.count(IncomeOpportunityLead.id),
+            ).group_by(IncomeOpportunityLead.status)
+        )
+        income_status_counts = {
+            str(status): int(count)
+            for status, count in income_status_rows.all()
+        }
+        income_leads_total = sum(income_status_counts.values())
+        income_open_research_leads = sum(
+            income_status_counts.get(status, 0)
+            for status in ("discovered", "assessed", "eligible")
+        )
+        income_expired_leads = income_status_counts.get("expired", 0)
+        income_economics_complete_leads = int(await session.scalar(
+            select(func.count(IncomeOpportunityLead.id)).where(
+                IncomeOpportunityLead.economics_complete.is_(True)
+            )
+        ) or 0)
+
         diagram = await session.get(WorkflowDiagram, "workspace")
         workflow_mode = getattr(diagram, "operating_mode", None) or "unsupervised"
         auto_spawn_enabled = (
@@ -1561,6 +1596,21 @@ async def kernel_readiness(session: AsyncSession = Depends(get_session)):
         shared_repositories=shared_repositories,
         workflow_mode=workflow_mode,
         auto_spawn_enabled=auto_spawn_enabled,
+        web_research_configured=(
+            web_research_configured if schema_current else None
+        ),
+        enabled_agents_with_web_research=(
+            len(enabled_web_research_models) if schema_current else None
+        ),
+        web_research_agents_with_configured_model_provider=(
+            web_research_agents_with_configured_model_provider if schema_current else None
+        ),
+        income_leads_total=income_leads_total if schema_current else None,
+        income_open_research_leads=income_open_research_leads if schema_current else None,
+        income_expired_leads=income_expired_leads if schema_current else None,
+        income_economics_complete_leads=(
+            income_economics_complete_leads if schema_current else None
+        ),
     )
     return JSONResponse(
         status_code=200 if schema_current else 503,
