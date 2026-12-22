@@ -85,7 +85,8 @@ from app.income_opportunities import (
 )
 from app.income_discovery_runtime import (
     build_income_evidence_context,
-    normalize_income_leads_from_evidence,
+    RetrievedEvidenceIncomeAdapter,
+    discover_income_leads,
 )
 from app.income_opportunity_store import persist_income_discovery_leads
 from app.agent_core import (
@@ -4759,7 +4760,26 @@ class AgentOrchestrator:
                             actual_prompt,
                             web_evidence,
                         )
-                        income_leads = normalize_income_leads_from_evidence(web_evidence)
+                        income_discovery = await discover_income_leads(
+                            actual_prompt,
+                            [RetrievedEvidenceIncomeAdapter("tavily_public_search", web_evidence)],
+                            limit_per_source=50,
+                            max_results=50,
+                        )
+                        income_leads = income_discovery["leads"]
+                        if income_discovery["issues"]:
+                            research_notes.append(
+                                "Income source adapter issues: "
+                                + ", ".join(
+                                    f"{item['source']}: {item['error']}"
+                                    for item in income_discovery["issues"]
+                                )
+                            )
+                        if income_discovery["records_rejected"]:
+                            research_notes.append(
+                                f"Income source adapter excluded {income_discovery['records_rejected']} "
+                                "invalid or unusable record(s)."
+                            )
                         if income_leads:
                             persistence = await persist_income_discovery_leads(
                                 session,

@@ -74,6 +74,53 @@ def _clean_text(value: Any, limit: int = 500) -> str:
     return " ".join(str(value or "").split())[:limit]
 
 
+class RetrievedEvidenceIncomeAdapter:
+    """Adapt evidence already retrieved by a search provider to the common adapter contract.
+
+    This keeps provider-specific result objects out of the income pipeline and makes
+    the same normalizer usable for web search, job boards, research panels, and
+    authorized bounty feeds without issuing a duplicate search request.
+    """
+
+    def __init__(self, name: str, sources: Sequence[Any]) -> None:
+        if isinstance(sources, (str, bytes)) or not isinstance(sources, Sequence):
+            raise TypeError("Retrieved evidence must be a sequence.")
+        self.name = _clean_text(name, 120) or "public_research"
+        self._sources = tuple(sources)
+
+    async def search(self, query: str, *, limit: int) -> Sequence[Mapping[str, Any]]:
+        del query  # The wrapped provider has already executed the planned search.
+        records: list[dict[str, Any]] = []
+        for source in self._sources[:limit]:
+            def value(field: str) -> Any:
+                if isinstance(source, Mapping):
+                    return source.get(field)
+                return getattr(source, field, None)
+
+            title = value("title") or value("evidence_title")
+            url = value("url") or value("source_url")
+            content = value("content") or value("raw_content") or value("description")
+            row: dict[str, Any] = {
+                "title": title,
+                "url": url,
+                "description": content,
+                "published_at": value("published_date") or value("published_at"),
+                "evidence_id": value("source_id") or value("evidence_id"),
+            }
+            # Preserve explicitly supplied structured fields without deriving them
+            # from page prose. Missing economic/eligibility fields stay unknown.
+            for field in (
+                "name", "category", "gross_payout", "payout_currency",
+                "estimated_hours", "payment_terms", "payment_timing",
+                "eligibility", "location", "expires_at", "required_capabilities",
+            ):
+                field_value = value(field)
+                if field_value is not None:
+                    row[field] = field_value
+            records.append(row)
+        return records
+
+
 def _valid_http_url(value: Any) -> str:
     url = _clean_text(value, 2000)
     parsed = urlsplit(url)
@@ -330,7 +377,9 @@ def normalize_income_lead(
         "source_url": source_url,
         "evidence_title": _clean_text(raw.get("evidence_title") or raw.get("title"), 240),
         "evidence_excerpt": _clean_text(raw.get("evidence_excerpt") or raw.get("description"), 1200),
+        "evidence_id": _clean_text(raw.get("evidence_id") or raw.get("source_id"), 120) or None,
         "discovered_at": now.astimezone(timezone.utc).isoformat(),
+        "retrieved_at": _clean_text(raw.get("retrieved_at"), 80) or now.astimezone(timezone.utc).isoformat(),
         "published_at": _clean_text(raw.get("published_at"), 80) or None,
         "expires_at": _clean_text(raw.get("expires_at"), 80) or None,
         "gross_payout": payout,
@@ -401,31 +450,89 @@ async def discover_income_leads(
     *,
     limit_per_source: int = 10,
     max_results: int = 50,
+    adapter_timeout_seconds: float = 20.0,
+    max_concurrent_sources: int = 4,
 ) -> dict[str, Any]:
-    """Collect evidence-backed leads without requiring advertised compensation."""
+    """Collect bounded, evidence-backed leads across independent source adapters.
+
+    Provider failures are isolated, timeout and concurrency limits bound resource
+    use, malformed records are counted, and exception messages are never exposed
+    because they may contain credentials or hostile source-controlled text.
+    """
     if not _clean_text(query, 1000):
         raise ValueError("A specific discovery query is required.")
+    if isinstance(adapters, (str, bytes)) or not isinstance(adapters, Sequence):
+        raise ValueError("Income source adapters must be supplied as a sequence.")
+    if len(adapters) > 12:
+        raise ValueError("At most 12 income source adapters may run in one discovery.")
+    if isinstance(limit_per_source, bool) or not isinstance(limit_per_source, int):
+        raise ValueError("Per-source discovery limits must be integers.")
+    if isinstance(max_results, bool) or not isinstance(max_results, int):
+        raise ValueError("Maximum discovery results must be an integer.")
     if not 1 <= limit_per_source <= 50 or not 1 <= max_results <= 150:
         raise ValueError("Discovery limits are outside the supported bounds.")
+    if (
+        isinstance(adapter_timeout_seconds, bool)
+        or not isinstance(adapter_timeout_seconds, (int, float))
+        or not math.isfinite(float(adapter_timeout_seconds))
+        or not 0 < float(adapter_timeout_seconds) <= 120
+    ):
+        raise ValueError("Adapter timeouts must be finite and between 0 and 120 seconds.")
+    if (
+        isinstance(max_concurrent_sources, bool)
+        or not isinstance(max_concurrent_sources, int)
+        or not 1 <= max_concurrent_sources <= 8
+    ):
+        raise ValueError("Concurrent source limit must be an integer between 1 and 8.")
+
+    semaphore = asyncio.Semaphore(min(max_concurrent_sources, max(1, len(adapters))))
+
+    def adapter_name(adapter: Any) -> str:
+        try:
+            return _clean_text(getattr(adapter, "name", "unknown"), 120) or "unknown"
+        except Exception:
+            return "unknown"
 
     async def fetch(adapter: IncomeSourceAdapter):
+        search = getattr(adapter, "search", None)
+        if not callable(search):
+            return adapter, (), "missing_search"
         try:
-            return adapter, await adapter.search(query, limit=limit_per_source), None
-        except Exception as exc:
-            return adapter, (), f"{exc.__class__.__name__}: {_clean_text(exc, 240)}"
+            async with semaphore:
+                rows = await asyncio.wait_for(
+                    search(query, limit=limit_per_source),
+                    timeout=float(adapter_timeout_seconds),
+                )
+        except asyncio.TimeoutError:
+            return adapter, (), "timeout"
+        except Exception as exc:  # Do not expose source-controlled exception text.
+            return adapter, (), exc.__class__.__name__
+        if (
+            not isinstance(rows, Sequence)
+            or isinstance(rows, (str, bytes, bytearray, Mapping))
+        ):
+            return adapter, (), "invalid_response"
+        return adapter, rows[:limit_per_source], None
 
     responses = await asyncio.gather(*(fetch(adapter) for adapter in adapters))
     leads: list[dict[str, Any]] = []
     issues: list[DiscoveryIssue] = []
     seen: set[str] = set()
+    records_received = 0
+    records_rejected = 0
     for adapter, rows, error in responses:
         if error:
-            issues.append(DiscoveryIssue(_clean_text(getattr(adapter, "name", "unknown"), 120), error))
+            issues.append(DiscoveryIssue(adapter_name(adapter), error))
             continue
+        records_received += len(rows)
         for raw in rows:
+            if not isinstance(raw, Mapping):
+                records_rejected += 1
+                continue
             try:
-                lead = normalize_income_lead(raw, source_name=getattr(adapter, "name", "unknown"))
+                lead = normalize_income_lead(raw, source_name=adapter_name(adapter))
             except (TypeError, ValueError):
+                records_rejected += 1
                 continue
             key = lead["source_url"].rstrip("/").casefold()
             if key in seen:
@@ -437,10 +544,11 @@ async def discover_income_leads(
         "sources_queried": len(adapters),
         "leads": leads[:max_results],
         "issues": [issue.__dict__ for issue in issues],
+        "records_received": records_received,
+        "records_rejected": records_rejected,
         "discovery_is_not_authorization": True,
         "actual_income_verified": False,
     }
-
 
 
 def build_income_opportunity_assessment(

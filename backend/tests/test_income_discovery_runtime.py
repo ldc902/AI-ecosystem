@@ -384,3 +384,145 @@ def test_income_assessment_integrates_owner_payout_compatibility():
     assert crypto["payout_compatibility"]["status"] == "incompatible"
     assert crypto["payout_compatibility"]["recommended_for_owner"] is False
     assert crypto["score"] is not None  # Economics and payout compatibility remain separate.
+
+
+
+def test_retrieved_evidence_adapter_uses_shared_discovery_contract_and_preserves_provenance():
+    from types import SimpleNamespace
+    from app.income_discovery_runtime import RetrievedEvidenceIncomeAdapter
+
+    adapter = RetrievedEvidenceIncomeAdapter("public-search", [
+        SimpleNamespace(
+            source_id="search-result-17",
+            title="Remote contributor role",
+            url="https://jobs.example.org/roles/17",
+            content="Compensation is disclosed after selection.",
+            published_date="2026-12-20",
+        )
+    ])
+    result = asyncio.run(discover_income_leads("remote contributor role", [adapter]))
+
+    assert result["sources_queried"] == 1
+    assert result["records_received"] == 1
+    assert result["records_rejected"] == 0
+    assert len(result["leads"]) == 1
+    lead = result["leads"][0]
+    assert lead["source_name"] == "public-search"
+    assert lead["evidence_id"] == "search-result-17"
+    assert lead["published_at"] == "2026-12-20"
+    assert lead["retrieved_at"]
+    assert lead["gross_payout"] is None
+    assert lead["payout_currency"] is None
+    assert lead["lead_is_not_an_offer"] is True
+
+
+def test_lead_discovery_isolates_timeouts_and_redacts_adapter_exception_messages():
+    class SlowSource(FakeSource):
+        async def search(self, query, *, limit):
+            await asyncio.sleep(0.03)
+            return self.rows[:limit]
+
+    class SecretErrorSource(FakeSource):
+        async def search(self, query, *, limit):
+            raise RuntimeError("Authorization: Bearer do-not-disclose-this-token")
+
+    result = asyncio.run(discover_income_leads(
+        "remote paid work",
+        [
+            SlowSource("slow", [listing("https://jobs.example.org/slow")]),
+            FakeSource("healthy", [{
+                "title": "Contributor role",
+                "url": "https://jobs.example.org/healthy",
+                "description": "Paid contributor work.",
+            }]),
+            SecretErrorSource("secret-source"),
+        ],
+        adapter_timeout_seconds=0.005,
+        max_concurrent_sources=3,
+    ))
+
+    assert [lead["source_url"] for lead in result["leads"]] == [
+        "https://jobs.example.org/healthy"
+    ]
+    errors = {item["source"]: item["error"] for item in result["issues"]}
+    assert errors["slow"] == "timeout"
+    assert errors["secret-source"] == "RuntimeError"
+    assert "do-not-disclose-this-token" not in str(result)
+
+
+def test_lead_discovery_bounds_concurrent_source_calls():
+    class CountingSource(FakeSource):
+        active = 0
+        peak = 0
+
+        async def search(self, query, *, limit):
+            type(self).active += 1
+            type(self).peak = max(type(self).peak, type(self).active)
+            try:
+                await asyncio.sleep(0.01)
+                return self.rows[:limit]
+            finally:
+                type(self).active -= 1
+
+    sources = [
+        CountingSource(f"source-{i}", [{
+            "title": f"Role {i}",
+            "url": f"https://jobs.example.org/role-{i}",
+            "description": "Paid contributor work.",
+        }])
+        for i in range(5)
+    ]
+    result = asyncio.run(discover_income_leads(
+        "remote paid work",
+        sources,
+        max_concurrent_sources=2,
+    ))
+
+    assert len(result["leads"]) == 5
+    assert CountingSource.peak == 2
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"adapter_timeout_seconds": 0},
+        {"adapter_timeout_seconds": float("inf")},
+        {"adapter_timeout_seconds": True},
+        {"max_concurrent_sources": 0},
+        {"max_concurrent_sources": 9},
+        {"max_concurrent_sources": True},
+    ],
+)
+def test_lead_discovery_rejects_invalid_runtime_limits(kwargs):
+    with pytest.raises(ValueError):
+        asyncio.run(discover_income_leads("remote work", [], **kwargs))
+
+
+def test_lead_discovery_counts_malformed_source_records_and_rejects_bad_adapter_shape():
+    class MalformedSource:
+        name = "malformed"
+
+        async def search(self, query, *, limit):
+            return [
+                {"title": "Valid role", "url": "https://jobs.example.org/valid"},
+                "not-a-record",
+                {"title": "No public URL"},
+            ]
+
+    class InvalidResponse:
+        name = "invalid-response"
+
+        async def search(self, query, *, limit):
+            return {"unexpected": "mapping-shape"}
+
+    result = asyncio.run(discover_income_leads(
+        "remote paid work",
+        [MalformedSource(), InvalidResponse()],
+    ))
+
+    assert len(result["leads"]) == 1
+    assert result["records_received"] == 3
+    assert result["records_rejected"] == 2
+    assert result["issues"] == [
+        {"source": "invalid-response", "error": "invalid_response"}
+    ]
