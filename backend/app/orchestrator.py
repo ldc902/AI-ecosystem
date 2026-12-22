@@ -4767,6 +4767,23 @@ class AgentOrchestrator:
                             max_results=50,
                         )
                         income_leads = income_discovery["leads"]
+                        source_stats = income_discovery.get("source_stats", [])
+                        if source_stats:
+                            source_summaries = []
+                            for item in source_stats:
+                                summary = (
+                                    f"{item['source']}: {item['status']}, "
+                                    f"{item['records_received']} received, "
+                                    f"{item['unique_candidates']} unique, "
+                                    f"{item['duplicates']} duplicate(s), "
+                                    f"{item['rejected']} rejected"
+                                )
+                                if item.get("error"):
+                                    summary += f", issue={item['error']}"
+                                source_summaries.append(summary)
+                            research_notes.append(
+                                "Income source diagnostics: " + "; ".join(source_summaries) + "."
+                            )
                         if income_discovery["issues"]:
                             research_notes.append(
                                 "Income source adapter issues: "
