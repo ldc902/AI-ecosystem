@@ -330,3 +330,13 @@ The mandatory owner directive, general-purpose agent capability, plan-first exec
 ### Operational status
 
 Expired listings are now distinguishable from current leads in the scan and durable queue, but discovery remains dependent on the configured research provider and its structured evidence. Provider-specific paid-work source integrations, verified payout connectivity, production deployment hardening and end-to-end payment reconciliation remain outstanding. No verified revenue is claimed.
+### Final documentation-updated branch verification
+
+After the progress record and README were updated, the exact latest branch head `3e321c6d9509e25e8bcbbd509cfb7926bfd65ddd` passed full workflow [#51072106081](https://github.com/ldc902/AI-ecosystem/actions/runs/51072106081) with all five jobs successful:
+
+- **Backend:** 1,283 passed, 6 warnings, in 76.51 seconds.
+- **Database:** SQLite and PostgreSQL migration/recovery checks passed.
+- **Frontend:** TypeScript type-check, Next.js production and runtime checks, standalone Docker build and API proxy smoke test passed.
+- **Isolation:** sandbox policy and DNS-pinned public-browser egress checks passed.
+
+This verifies the documentation-updated branch tip as well as the preceding application-code revision. The PR remains a draft and no production deployment or revenue receipt is claimed.
