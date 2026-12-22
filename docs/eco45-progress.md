@@ -340,3 +340,46 @@ After the progress record and README were updated, the exact latest branch head 
 - **Isolation:** sandbox policy and DNS-pinned public-browser egress checks passed.
 
 This verifies the documentation-updated branch tip as well as the preceding application-code revision. The PR remains a draft and no production deployment or revenue receipt is claimed.
+
+
+## 2026-12-22 implementation: scheduled UTC income opportunity expiry maintenance
+
+The earlier expiry rule only changed a lead's lifecycle status when the source listing appeared in a later discovery refresh. A lead that was never rediscovered could therefore remain visible as an open research record after its explicit deadline. This update adds a background lifecycle sweep to the existing durable scheduler:
+
+- Added `expires_at_utc`, a nullable timezone-aware database column, plus an index on deadline and lifecycle status. Alembic revision `0065_income_opportunity_expiry_utc` backfills existing ISO date-only deadlines to midnight UTC on the following day and timezone-aware timestamps to UTC. Free-form and timezone-naive source values remain unknown.
+- The common expiry parser now exposes the normalized instant as well as the existing boolean check. Date-only deadlines remain valid through the full stated UTC date.
+- `expire_due_income_opportunities` performs one atomic indexed update per scheduler pass. It only changes `discovered`, `assessed`, `eligible`, and `applied` records to `expired`; accepted, in-progress, completed and payment states are excluded from the update.
+- The existing 15-second durable autonomy scheduler invokes the sweep within its normal database transaction, including passes when no recurring workflow is due. It does not call an external provider or execute a user task.
+- Partial refreshes preserve a previously known deadline. SQLite's timezone-less representation of the typed UTC column is restored to UTC only at the trusted persistence boundary; naive timestamps arriving from external sources remain unknown.
+- CI's migration-head assertion was advanced from revision 0064 to 0065.
+
+### Regression coverage
+
+Tests cover date-only and offset timestamp normalization, ambiguous inputs, migration backfill and downgrade, indexed sweeping of due open records, future/unknown deadlines, accepted-work preservation, and scheduler maintenance when there are no due workflows. The SQLite persistence regression also verifies that a partial refresh still honors an existing expiry deadline.
+
+### Implementation commits
+
+- `e028353694f668f6ae79fd299ac600904c2ddd6f` — normalize explicit expiry timestamps.
+- `30fd00a4a95c82ade196cd57ae8e49da11e2fad3` — add indexed lifecycle expiry sweep.
+- `c21f92bd241b1073c0754e73bf2dd97e9b0ecf47` — persist typed UTC deadlines.
+- `648d38f2dcdccf59805eaff1ca4807fd3d9df105` — run expiry maintenance through the durable scheduler.
+- `f5189fe71998820cad3f5671e7873d7fbc136703` — add backfill migration 0065.
+- `d7095a205dadc4eee40d6b8d1e7a28fca6bd09d8`, `5740abe3fe66f4c2211471c8aeace26a9b76c86b`, `6fdbda54eb3dcd2425106ee2a8e671414ecffc97`, and `9defe583caa3ffa2e4a17711bf8b7eb5f1a9fe31` — migration, parser, store and scheduler regression tests.
+- `821e7de93ae76614be6171613f083306b74315b8` — correct migration test fixture.
+- `cc34fb5fe978babf38cc2d52e64a205f56a93417` — update CI's expected Alembic head.
+- `39bca174a5962ced040cdbf8fa27422776fc9a59` — restore UTC semantics when SQLite reads the typed deadline column.
+
+### Validation
+
+The exact application-code head `39bca174a5962ced040cdbf8fa27422776fc9a59` passed full PR workflow [51081782406](https://github.com/ldc902/AI-ecosystem/actions/runs/51081782406), all five jobs successful:
+
+- Backend: **1,286 passed, 6 warnings**, in 69.28 seconds.
+- Database: SQLite and PostgreSQL migration, repeated-upgrade and recovery checks passed, including the new 0065 head.
+- Frontend: TypeScript, Next.js production build/runtime API rewrite, standalone Docker image and API proxy smoke checks passed.
+- Isolation: sandbox policy and DNS-pinned public-browser/no-direct-egress checks passed.
+
+This validates the code head before documentation updates. The documentation-updated head will receive its own full validation run.
+
+### Operational status
+
+This closes the stale-deadline lifecycle gap for stored income leads. It does not add a new paid-work provider or establish that a lead is eligible, accepted or paid. Live provider-backed execution, account setup, user-approved applications, provider payout connectivity, production deployment hardening and end-to-end reconciliation remain outstanding. **No verified revenue is claimed.**
