@@ -383,3 +383,15 @@ This validates the code head before documentation updates. The documentation-upd
 ### Operational status
 
 This closes the stale-deadline lifecycle gap for stored income leads. It does not add a new paid-work provider or establish that a lead is eligible, accepted or paid. Live provider-backed execution, account setup, user-approved applications, provider payout connectivity, production deployment hardening and end-to-end reconciliation remain outstanding. **No verified revenue is claimed.**
+
+
+### Final audit: scheduled-expiry documentation-head validation
+
+The README and this canonical progress record were present at exact branch head `e9e95b7eec99e83558deb03c7f271018868ce0a4`. Full workflow [#51082559788](https://github.com/ldc902/AI-ecosystem/actions/runs/51082559788) completed successfully across all five jobs:
+
+- **Backend:** 1,286 passed, 6 warnings, in 46.27 seconds.
+- **Database:** SQLite and PostgreSQL migration/recovery checks passed, including revision 0065 and the updated migration-head assertions.
+- **Frontend:** TypeScript type-check, Next.js production build/runtime API rewrite, standalone Docker image, and container/API proxy smoke tests passed.
+- **Isolation:** isolated sandbox policy and DNS-pinned public-browser/no-direct-egress checks passed.
+
+This audit entry records the documentation-updated head. The follow-on commit contains only this verification record; the resulting final head is checked separately by CI.
