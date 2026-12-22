@@ -262,3 +262,24 @@ Pull-request workflow [`51062415645`](https://github.com/ldc902/AI-ecosystem/act
 - Draft PR [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open against `main`. This work did not merge or deploy the branch.
 - The mandatory owner directive remains preserved. This UI work does not narrow general-purpose agent capability, planning-first task execution, memory/handoffs, delegation, workflow modes, repository ownership, or tool permissions.
 - No live paid work was accepted or delivered, no payout was processed, and no verified revenue is claimed. Live provider-specific income integrations, provider credentials, production deployment hardening, monitoring/backup/restore, security/load validation, and end-to-end payout reconciliation remain operational release gates.
+## 2026-12-22 implementation: per-source income discovery diagnostics
+
+The shared IncomeSourceAdapter discovery path now returns bounded, per-source quality telemetry in addition to aggregate counts:
+
+- Each adapter reports ok or error, records received, distinct valid candidates, duplicate URLs skipped, and malformed/unusable records rejected.
+- Provider failures remain isolated and expose only a safe error class/code; exception messages and credentials are not copied into diagnostics.
+- Aggregate output reports duplicate totals, the number of unique candidates before the result cap, and whether the cap truncated the returned lead list.
+- A malformed source record containing a numerically unrepresentable payout is counted as rejected instead of aborting the rest of the discovery scan.
+- The orchestrator includes a compact source-by-source summary in its research notes, allowing agents to distinguish an empty source, a provider failure, duplication, and poor-quality source records before deciding whether to broaden or retry research.
+
+Added regression coverage for mixed valid, duplicate, malformed, overflow and provider-failure results. The change does not narrow agent capability or authorize any application, external message, payment or other side effect.
+
+### Implementation commits
+
+- e7a1d90465695b431fa5665375528c70f1833e14 — source-level discovery metrics and malformed-record isolation.
+- 0e4379c441b0e1ed8bbb2090b8ebe6c923a7f1ab — regression tests for per-source metrics.
+- 77cfe1c54fd423d2a20f2305ca811b28b612761c — surface the metrics in agent run notes.
+
+### Validation boundary
+
+The preceding exact-head CI run [#51063008979](https://github.com/ldc902/AI-ecosystem/actions/runs/51063008979) passed all five jobs and 1,279 backend tests, but it predates this implementation. The workflow triggered on an intermediate implementation commit was cancelled after the branch advanced. A complete run against the final documentation-updated head is required before this change is described as CI-verified.
