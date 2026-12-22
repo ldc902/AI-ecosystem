@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 from datetime import datetime, timezone
 
 from sqlalchemy import select
@@ -274,13 +275,13 @@ def test_explicit_expiry_marks_only_open_income_leads_expired_on_refresh():
             async with factory() as session:
                 assessed = await session.get(
                     IncomeOpportunityLead,
-                    __import__("hashlib").sha256(
+                    hashlib.sha256(
                         b"https://jobs.example.org/assessed"
                     ).hexdigest(),
                 )
                 accepted = await session.get(
                     IncomeOpportunityLead,
-                    __import__("hashlib").sha256(
+                    hashlib.sha256(
                         b"https://jobs.example.org/accepted"
                     ).hexdigest(),
                 )
@@ -321,20 +322,20 @@ def test_explicit_expiry_marks_only_open_income_leads_expired_on_refresh():
                 }
 
             async with factory() as session:
-                rows = {
-                    row.name: row.status
-                    for row in (await session.scalars(select(IncomeOpportunityLead))).all()
-                }
-                assert rows["Remote paid research role"] == "expired"
+                assessed = await session.get(
+                    IncomeOpportunityLead,
+                    hashlib.sha256(b"https://jobs.example.org/assessed").hexdigest(),
+                )
+                assert assessed.status == "expired"
                 accepted = await session.get(
                     IncomeOpportunityLead,
-                    __import__("hashlib").sha256(
+                    hashlib.sha256(
                         b"https://jobs.example.org/accepted"
                     ).hexdigest(),
                 )
                 newly_expired = await session.get(
                     IncomeOpportunityLead,
-                    __import__("hashlib").sha256(
+                    hashlib.sha256(
                         b"https://jobs.example.org/newly-expired"
                     ).hexdigest(),
                 )
