@@ -349,3 +349,80 @@ def test_agent_execution_plan_migration_adds_and_removes_json_column(monkeypatch
             }
     finally:
         engine.dispose()
+
+
+
+def test_income_expiry_migration_backfills_only_explicit_unambiguous_deadlines(monkeypatch):
+    migration_path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic"
+        / "versions"
+        / "0065_income_opportunity_expiry_utc.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "migration_0065_income_opportunity_expiry_utc",
+        migration_path,
+    )
+    assert spec is not None and spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    engine = create_engine("sqlite:///:memory:")
+    metadata = MetaData()
+    leads = Table(
+        "income_opportunity_leads",
+        metadata,
+        Column("id", String(64), primary_key=True),
+        Column("expires_at", String(80), nullable=True),
+    )
+    try:
+        metadata.create_all(engine)
+        with engine.begin() as connection:
+            connection.execute(insert(leads), [
+                {"id": "date-only", "expires_at": "2026-12-22"},
+                {"id": "offset-time", "expires_at": "2026-12-22T11:00:00+02:00"},
+                {"id": "naive-time", "expires_at": "2026-12-22T11:00:00"},
+                {"id": "free-form", "expires_at": "Apply by end of month"},
+                {"id": "missing", "expires_at": None},
+            ])
+            monkeypatch.setattr(
+                migration,
+                "op",
+                Operations(MigrationContext.configure(connection)),
+            )
+            migration.upgrade()
+
+            migrated = Table(
+                "income_opportunity_leads",
+                MetaData(),
+                autoload_with=connection,
+            )
+            rows = {
+                row.id: row.expires_at_utc
+                for row in connection.execute(
+                    select(migrated.c.id, migrated.c.expires_at_utc)
+                )
+            }
+            assert rows["date-only"] == __import__("datetime").datetime(
+                2026, 12, 23
+            )
+            assert rows["offset-time"] == __import__("datetime").datetime(
+                2026, 12, 22, 9, 0
+            )
+            assert rows["naive-time"] is None
+            assert rows["free-form"] is None
+            assert rows["missing"] is None
+            assert "ix_income_opportunity_expiry_status" in {
+                index["name"] for index in inspect(connection).get_indexes(
+                    "income_opportunity_leads"
+                )
+            }
+
+            migration.downgrade()
+            assert "expires_at_utc" not in {
+                item["name"] for item in inspect(connection).get_columns(
+                    "income_opportunity_leads"
+                )
+            }
+    finally:
+        engine.dispose()
