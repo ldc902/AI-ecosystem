@@ -71,6 +71,7 @@ import {
   type AgentAutonomySchedule,
   type IncomeOpportunityLead,
   type IncomeOpportunitySummary,
+  type IncomeOpportunityListFilters,
   type IncomeOpportunityAssessmentInput,
   type IncomeOpportunityQualificationInput,
   type IncomeOpportunityPreparationInput,
@@ -2555,6 +2556,22 @@ function IncomePage ({
   const [summary, setSummary] = useState<IncomeOpportunitySummary | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
+  const [loadingMoreLeads, setLoadingMoreLeads] = useState(false)
+  const [hasMoreLeads, setHasMoreLeads] = useState(false)
+  const [filters, setFilters] = useState<IncomeOpportunityListFilters>({
+    sort_by: 'last_seen',
+    sort_order: 'desc'
+  })
+  const [filterDraft, setFilterDraft] = useState({
+    search: '',
+    status: '',
+    category: '',
+    currency: '',
+    economics: '',
+    minGrossPayout: '',
+    sortBy: 'last_seen' as NonNullable<IncomeOpportunityListFilters['sort_by']>,
+    sortOrder: 'desc' as NonNullable<IncomeOpportunityListFilters['sort_order']>
+  })
   const [error, setError] = useState('')
   const [scheduleBusy, setScheduleBusy] = useState(false)
   const [scheduleError, setScheduleError] = useState('')
@@ -2571,10 +2588,11 @@ function IncomePage ({
     setError('')
     try {
       const [leadResult, summaryResult] = await Promise.all([
-        api.incomeOpportunities(),
+        api.incomeOpportunities({ ...filters, limit: 100, offset: 0 }),
         api.incomeOpportunitySummary()
       ])
       setLeads(leadResult)
+      setHasMoreLeads(leadResult.length === 100)
       setSummary(summaryResult)
     } catch (issue) {
       setError(issue instanceof Error ? issue.message : 'Could not load income opportunities.')
@@ -2582,7 +2600,68 @@ function IncomePage ({
       setLoading(false)
       setRefreshing(false)
     }
-  }, [])
+  }, [filters])
+
+  const applyIncomeFilters = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const rawMinimum = filterDraft.minGrossPayout.trim()
+    const minimum = rawMinimum ? Number(rawMinimum) : undefined
+    if (rawMinimum && (!Number.isFinite(minimum) || minimum! < 0)) {
+      setError('Minimum payout must be a valid non-negative number.')
+      return
+    }
+    const next: IncomeOpportunityListFilters = {
+      sort_by: filterDraft.sortBy,
+      sort_order: filterDraft.sortOrder
+    }
+    if (filterDraft.search.trim()) next.search = filterDraft.search.trim()
+    if (filterDraft.status) next.status = filterDraft.status
+    if (filterDraft.category.trim()) next.category = filterDraft.category.trim()
+    if (filterDraft.currency.trim()) next.currency = filterDraft.currency.trim().toUpperCase()
+    if (filterDraft.economics) next.economics_complete = filterDraft.economics === 'complete'
+    if (minimum !== undefined) next.min_gross_payout = minimum
+    setFilters(next)
+    setError('')
+  }
+
+  const resetIncomeFilters = () => {
+    setFilterDraft({
+      search: '',
+      status: '',
+      category: '',
+      currency: '',
+      economics: '',
+      minGrossPayout: '',
+      sortBy: 'last_seen',
+      sortOrder: 'desc'
+    })
+    setFilters({ sort_by: 'last_seen', sort_order: 'desc' })
+    setError('')
+  }
+
+  const loadMoreIncomeLeads = async () => {
+    if (loadingMoreLeads || !hasMoreLeads || leads.length >= 10000) return
+    setLoadingMoreLeads(true)
+    setError('')
+    try {
+      const next = await api.incomeOpportunities({
+        ...filters,
+        limit: 100,
+        offset: leads.length
+      })
+      setLeads(previous => [...previous, ...next])
+      setHasMoreLeads(next.length === 100 && leads.length + next.length < 10000)
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not load more income opportunities.')
+    } finally {
+      setLoadingMoreLeads(false)
+    }
+  }
+
+  const hasActiveIncomeFilters = Boolean(
+    filters.search || filters.status || filters.category || filters.currency ||
+    filters.economics_complete !== undefined || filters.min_gross_payout !== undefined
+  )
 
   useEffect(() => {
     void refresh()
@@ -3165,10 +3244,110 @@ function IncomePage ({
         <div className='panel-heading'>
           <div>
             <div className='eyebrow'>DISCOVERY QUEUE</div>
-            <h2>Latest opportunities</h2>
+            <h2>Income opportunity backlog</h2>
           </div>
-          <span className='muted-count'>{leads.length} shown</span>
+          <span className='muted-count'>{leads.length} loaded</span>
         </div>
+        <form className='income-queue-filters' onSubmit={applyIncomeFilters}>
+          <div className='income-queue-filter-grid'>
+            <label>
+              Search evidence
+              <input
+                type='search'
+                maxLength={160}
+                value={filterDraft.search}
+                onChange={event => setFilterDraft(previous => ({ ...previous, search: event.target.value }))}
+                placeholder='Title, source, or evidence text'
+              />
+            </label>
+            <label>
+              Lifecycle status
+              <select
+                value={filterDraft.status}
+                onChange={event => setFilterDraft(previous => ({ ...previous, status: event.target.value }))}
+              >
+                <option value=''>All statuses</option>
+                {['discovered', 'assessed', 'eligible', 'prepared', 'approval_required', 'applied', 'accepted', 'in_progress', 'completed', 'approved_for_payment', 'received', 'reconciled', 'rejected', 'expired', 'withdrawn'].map(status => (
+                  <option value={status} key={status}>{status.replaceAll('_', ' ')}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Category
+              <input
+                type='text'
+                maxLength={80}
+                value={filterDraft.category}
+                onChange={event => setFilterDraft(previous => ({ ...previous, category: event.target.value }))}
+                placeholder='Exact category'
+              />
+            </label>
+            <label>
+              Payout currency
+              <input
+                type='text'
+                maxLength={8}
+                value={filterDraft.currency}
+                onChange={event => setFilterDraft(previous => ({ ...previous, currency: event.target.value.toUpperCase() }))}
+                placeholder='USD'
+              />
+            </label>
+            <label>
+              Disclosed economics
+              <select
+                value={filterDraft.economics}
+                onChange={event => setFilterDraft(previous => ({ ...previous, economics: event.target.value }))}
+              >
+                <option value=''>Any completeness</option>
+                <option value='complete'>Complete payout, hours and currency</option>
+                <option value='incomplete'>Missing one or more values</option>
+              </select>
+            </label>
+            <label>
+              Minimum advertised payout
+              <input
+                type='number'
+                min='0'
+                step='any'
+                value={filterDraft.minGrossPayout}
+                onChange={event => setFilterDraft(previous => ({ ...previous, minGrossPayout: event.target.value }))}
+                placeholder='No minimum'
+              />
+            </label>
+            <label>
+              Sort by
+              <select
+                value={filterDraft.sortBy}
+                onChange={event => setFilterDraft(previous => ({ ...previous, sortBy: event.target.value as NonNullable<IncomeOpportunityListFilters['sort_by']> }))}
+              >
+                <option value='last_seen'>Recently seen</option>
+                <option value='discovered'>Recently discovered</option>
+                <option value='gross_payout'>Advertised payout</option>
+                <option value='name'>Opportunity name</option>
+              </select>
+            </label>
+            <label>
+              Sort order
+              <select
+                value={filterDraft.sortOrder}
+                onChange={event => setFilterDraft(previous => ({ ...previous, sortOrder: event.target.value as NonNullable<IncomeOpportunityListFilters['sort_order']> }))}
+              >
+                <option value='desc'>Descending</option>
+                <option value='asc'>Ascending</option>
+              </select>
+            </label>
+          </div>
+          <div className='income-queue-filter-actions'>
+            <button className='button button-primary button-small' type='submit' disabled={refreshing}>
+              {refreshing ? <LoaderCircle className='spin' size={13} /> : <Search size={13} />}
+              Apply filters
+            </button>
+            <button className='button button-secondary button-small' type='button' onClick={resetIncomeFilters} disabled={refreshing}>
+              Clear filters
+            </button>
+            {hasActiveIncomeFilters && <span>Filtered results · opportunity counts above remain workspace-wide totals.</span>}
+          </div>
+        </form>
         {loading ? (
           <div className='loading-state income-loading'>
             <LoaderCircle className='spin' size={22} />
@@ -3177,13 +3356,13 @@ function IncomePage ({
         ) : leads.length === 0 ? (
           <Empty
             icon={<Wallet size={22} />}
-            title='No opportunities saved yet'
-            detail='Run an income-discovery workflow with enabled research agents. Public evidence will be saved here for assessment.'
-            action={
-              <button className='button button-primary button-small' onClick={() => onNavigate('workflow')}>
-                Open agent workflow
-              </button>
-            }
+            title={hasActiveIncomeFilters ? 'No matching opportunities' : 'No opportunities saved yet'}
+            detail={hasActiveIncomeFilters
+              ? 'No saved leads match these filters. Clear the filters or broaden your search.'
+              : 'Run an income-discovery workflow with enabled research agents. Public evidence will be saved here for assessment.'}
+            action={hasActiveIncomeFilters
+              ? <button className='button button-secondary button-small' onClick={resetIncomeFilters}>Clear filters</button>
+              : <button className='button button-primary button-small' onClick={() => onNavigate('workflow')}>Open agent workflow</button>}
           />
         ) : (
           <div className='income-lead-list'>
@@ -3407,6 +3586,19 @@ function IncomePage ({
                 </div>
               </article>
             ))}
+          </div>
+        )}
+        {!loading && hasMoreLeads && (
+          <div className='income-queue-load-more'>
+            <button
+              className='button button-secondary button-small'
+              type='button'
+              onClick={() => void loadMoreIncomeLeads()}
+              disabled={loadingMoreLeads}
+            >
+              {loadingMoreLeads ? <LoaderCircle className='spin' size={13} /> : <Plus size={13} />}
+              {loadingMoreLeads ? 'Loading more…' : 'Load next 100 opportunities'}
+            </button>
           </div>
         )}
       </div>
