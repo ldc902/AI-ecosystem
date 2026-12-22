@@ -10,6 +10,7 @@ from app.income_discovery_runtime import (
     build_income_evidence_context,
     discover_income_leads,
     normalize_income_leads_from_evidence,
+    deduplicate_income_evidence_sources,
 )
 
 
@@ -753,3 +754,35 @@ def test_discovery_counts_expired_records_without_treating_them_as_rejected():
     assert result["records_expired"] == 1
     assert result["source_stats"][0]["expired"] == 1
     assert [item["status"] for item in result["leads"]] == ["expired", "discovered"]
+
+
+def test_live_evidence_deduplication_preserves_case_and_meaningful_query_identity():
+    sources = [
+        {"url": "https://EXAMPLE.com/Work/A?utm_source=feed"},
+        {"url": "https://example.com/Work/A"},
+        {"url": "https://example.com/work/a"},
+        {"url": "https://example.com/Work/A?id=1"},
+        {"url": "https://example.com/Work/A?id=2"},
+        {"url": "http://127.0.0.1/private"},
+    ]
+    seen_urls = set()
+
+    distinct = deduplicate_income_evidence_sources(
+        sources,
+        seen_urls=seen_urls,
+    )
+
+    # Host case and tracking parameters are canonicalized, while path case and
+    # meaningful query parameters remain distinct; non-public URLs are dropped.
+    assert distinct == [sources[0], sources[2], sources[3], sources[4]]
+
+    # The same identity is retained across multiple research iterations.
+    later_sources = [
+        {"url": "https://example.com/Work/A?gclid=tracking"},
+        {"url": "https://example.com/Work/B"},
+    ]
+    later_distinct = deduplicate_income_evidence_sources(
+        later_sources,
+        seen_urls=seen_urls,
+    )
+    assert later_distinct == [later_sources[1]]
