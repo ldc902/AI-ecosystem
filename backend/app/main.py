@@ -1718,18 +1718,18 @@ async def list_income_opportunities(
     if normalized_search:
         # Escape SQL LIKE wildcards so user text is treated as a literal substring.
         escaped_search = (
-            normalized_search.replace("\\\\", "\\\\\\\\")
-            .replace("%", "\\\\%")
-            .replace("_", "\\\\_")
+            normalized_search.replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
         )
         pattern = f"%{escaped_search}%"
         statement = statement.where(or_(
-            IncomeOpportunityLead.name.ilike(pattern, escape="\\\\"),
-            IncomeOpportunityLead.category.ilike(pattern, escape="\\\\"),
-            IncomeOpportunityLead.source_name.ilike(pattern, escape="\\\\"),
-            IncomeOpportunityLead.source_url.ilike(pattern, escape="\\\\"),
-            IncomeOpportunityLead.evidence_title.ilike(pattern, escape="\\\\"),
-            IncomeOpportunityLead.evidence_excerpt.ilike(pattern, escape="\\\\"),
+            IncomeOpportunityLead.name.ilike(pattern, escape="\\"),
+            IncomeOpportunityLead.category.ilike(pattern, escape="\\"),
+            IncomeOpportunityLead.source_name.ilike(pattern, escape="\\"),
+            IncomeOpportunityLead.source_url.ilike(pattern, escape="\\"),
+            IncomeOpportunityLead.evidence_title.ilike(pattern, escape="\\"),
+            IncomeOpportunityLead.evidence_excerpt.ilike(pattern, escape="\\"),
         ))
 
     sort_columns = {
