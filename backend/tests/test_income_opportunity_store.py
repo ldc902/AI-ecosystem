@@ -233,3 +233,114 @@ def test_partial_refresh_preserves_previously_observed_income_evidence():
             await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_explicit_expiry_marks_only_open_income_leads_expired_on_refresh():
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        async with engine.begin() as connection:
+            await connection.run_sync(RunRecord.__table__.create)
+            await connection.run_sync(IncomeOpportunityLead.__table__.create)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        initial_time = datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc)
+        refresh_time = datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc)
+        try:
+            async with factory() as session:
+                session.add_all([
+                    RunRecord(id="expiry-run-a", prompt="Discover paid work", strategy="parallel", status="completed"),
+                    RunRecord(id="expiry-run-b", prompt="Refresh paid work", strategy="parallel", status="completed"),
+                ])
+                await session.commit()
+
+            async with factory() as session:
+                await persist_income_discovery_leads(
+                    session,
+                    run_id="expiry-run-a",
+                    leads=[
+                        _lead(
+                            "https://jobs.example.org/assessed",
+                            expires_at="2026-12-22",
+                        ),
+                        _lead(
+                            "https://jobs.example.org/accepted",
+                            expires_at="2026-12-24",
+                        ),
+                    ],
+                    now=initial_time,
+                )
+                await session.commit()
+
+            async with factory() as session:
+                assessed = await session.get(
+                    IncomeOpportunityLead,
+                    __import__("hashlib").sha256(
+                        b"https://jobs.example.org/assessed"
+                    ).hexdigest(),
+                )
+                accepted = await session.get(
+                    IncomeOpportunityLead,
+                    __import__("hashlib").sha256(
+                        b"https://jobs.example.org/accepted"
+                    ).hexdigest(),
+                )
+                assessed.status = "assessed"
+                accepted.status = "accepted"
+                await session.commit()
+
+            async with factory() as session:
+                result = await persist_income_discovery_leads(
+                    session,
+                    run_id="expiry-run-b",
+                    leads=[
+                        # The source's partial refresh omits the old expiry.
+                        _lead(
+                            "https://jobs.example.org/assessed",
+                            expires_at=None,
+                            evidence_excerpt="Partial refresh only.",
+                        ),
+                        # Even an expired provider listing must not regress accepted work.
+                        _lead(
+                            "https://jobs.example.org/accepted",
+                            expires_at="2026-12-21",
+                            evidence_excerpt="Provider later displayed a closed deadline.",
+                        ),
+                        _lead(
+                            "https://jobs.example.org/newly-expired",
+                            expires_at="2026-12-20",
+                        ),
+                    ],
+                    now=refresh_time,
+                )
+                await session.commit()
+                assert result == {
+                    "created": 1,
+                    "refreshed": 2,
+                    "rejected": 0,
+                    "processed": 3,
+                }
+
+            async with factory() as session:
+                rows = {
+                    row.name: row.status
+                    for row in (await session.scalars(select(IncomeOpportunityLead))).all()
+                }
+                assert rows["Remote paid research role"] == "expired"
+                accepted = await session.get(
+                    IncomeOpportunityLead,
+                    __import__("hashlib").sha256(
+                        b"https://jobs.example.org/accepted"
+                    ).hexdigest(),
+                )
+                newly_expired = await session.get(
+                    IncomeOpportunityLead,
+                    __import__("hashlib").sha256(
+                        b"https://jobs.example.org/newly-expired"
+                    ).hexdigest(),
+                )
+                assert accepted.status == "accepted"
+                assert newly_expired.status == "expired"
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
