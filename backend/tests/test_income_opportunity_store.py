@@ -155,3 +155,81 @@ def test_income_lead_store_deduplicates_tracking_variants_but_keeps_source_url_e
             await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_partial_refresh_preserves_previously_observed_income_evidence():
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        async with engine.begin() as connection:
+            await connection.run_sync(RunRecord.__table__.create)
+            await connection.run_sync(IncomeOpportunityLead.__table__.create)
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        try:
+            async with factory() as session:
+                session.add_all([
+                    RunRecord(id="run-a", prompt="Discover paid work", strategy="parallel", status="completed"),
+                    RunRecord(id="run-b", prompt="Refresh paid work", strategy="parallel", status="completed"),
+                ])
+                await session.commit()
+
+            original = _lead(
+                evidence_id="source-evidence-123",
+                evidence_title="Verified researcher listing",
+                evidence_excerpt="The source states that payment follows approved completion.",
+                published_at="2026-12-18",
+                expires_at="2027-01-15T23:59:00Z",
+                payment_terms="Paid after approved completion.",
+                payment_timing="Within 14 days.",
+                eligibility="Applicants in supported regions.",
+                location="Remote",
+                required_capabilities=["research", "analysis"],
+            )
+            async with factory() as session:
+                await persist_income_discovery_leads(
+                    session, run_id="run-a", leads=[original]
+                )
+                await session.commit()
+
+            # A later search hit for the same URL omits details that were
+            # explicitly present in the first source observation.
+            partial = _lead(
+                evidence_id=None,
+                evidence_title="",
+                evidence_excerpt="",
+                published_at=None,
+                expires_at=None,
+                payment_terms=None,
+                payment_timing=None,
+                eligibility=None,
+                location=None,
+                required_capabilities=[],
+            )
+            async with factory() as session:
+                result = await persist_income_discovery_leads(
+                    session, run_id="run-b", leads=[partial]
+                )
+                await session.commit()
+                assert result == {
+                    "created": 0,
+                    "refreshed": 1,
+                    "rejected": 0,
+                    "processed": 1,
+                }
+
+            async with factory() as session:
+                row = (await session.scalars(select(IncomeOpportunityLead))).one()
+                assert row.evidence_id == "source-evidence-123"
+                assert row.evidence_title == "Verified researcher listing"
+                assert row.evidence_excerpt == "The source states that payment follows approved completion."
+                assert row.published_at == "2026-12-18"
+                assert row.expires_at == "2027-01-15T23:59:00Z"
+                assert row.payment_terms == "Paid after approved completion."
+                assert row.payment_timing == "Within 14 days."
+                assert row.eligibility == "Applicants in supported regions."
+                assert row.location == "Remote"
+                assert row.required_capabilities == ["research", "analysis"]
+                assert row.last_run_id == "run-b"
+        finally:
+            await engine.dispose()
+
+    asyncio.run(scenario())
