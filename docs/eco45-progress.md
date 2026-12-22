@@ -176,3 +176,24 @@ The earlier attempt [51053732722](https://github.com/ldc902/AI-ecosystem/actions
 This is an income-pipeline data-quality improvement, not a live paid-work integration. The active Income Scout path still relies on the configured public-search provider; provider-specific job/research/bounty adapters and their credential/onboarding lifecycle remain to be implemented and tested against official provider terms. Source evidence still requires independent eligibility, payment-rail, fee, deadline, AI-assistance and applicant-restriction verification before a lead can be qualified.
 
 No application or outreach was submitted, no paid task was accepted or delivered, and no payout was processed or reconciled during this work. No verified revenue is claimed. Production deployment, live integration grants, operational monitoring, backup/restore, security/load review and end-to-end test-payout reconciliation remain release gates.
+
+## 2026-12-22 implementation: preserve known evidence across partial income-lead refreshes
+
+**Implementation commit:** [`4944bc1b0cb58d810838838f140275898cbc0d46`](https://github.com/ldc902/AI-ecosystem/commit/4944bc1b0cb58d810838838f140275898cbc0d46)  
+**Regression-test commit:** [`a0b637949e1dfa086320eff95680f236afc11a2f`](https://github.com/ldc902/AI-ecosystem/commit/a0b637949e1dfa086320eff95680f236afc11a2f)
+
+The income-opportunity upsert previously replaced several known fields with null or empty values when a later search result returned only a partial listing. That could silently remove earlier source evidence about payment terms, payment timing, eligibility, location, publication/expiry dates, evidence identifiers, and required capabilities.
+
+The persistence layer now follows a non-destructive refresh rule:
+
+- A newly supplied non-empty evidence value replaces the previous observation.
+- A missing or empty value does not erase an existing value.
+- Existing known payout, currency, and effort estimates continue to be retained when a refresh omits them.
+- A later partial sighting still updates the last-seen/run metadata.
+- The lifecycle status and verified-income flag remain untouched by discovery refreshes; a lead is not advanced to accepted work or received cash by a search result.
+
+Added an SQLite regression scenario that inserts a complete evidence record, refreshes the same canonical source URL with a partial result, and checks that the original evidence/payment/eligibility fields remain available while the latest run metadata advances. Existing tests still cover updating a non-empty evidence excerpt and preserving the first-observed original source URL.
+
+**CI checkpoint:** PR workflow [`51057975168`](https://github.com/ldc902/AI-ecosystem/actions/runs/51057975168) was queued for exact code/test head `a0b637949e1dfa086320eff95680f236afc11a2f` when this progress entry was prepared. The previous head's workflow [`51054814979`](https://github.com/ldc902/AI-ecosystem/actions/runs/51054814979) passed the backend suite, SQLite/PostgreSQL migration and recovery checks, sandbox policy smoke test, and isolated browser-egress smoke test; the frontend build was skipped by path filtering. The new partial-refresh change is **not yet counted as CI-verified** until workflow 51057975168 completes.
+
+This change improves evidence retention; it does not connect a paid-work marketplace, submit applications, accept assignments, or create revenue. Provider-specific work integrations, verified payout connectivity, production deployment hardening, and end-to-end payment reconciliation remain outstanding.
