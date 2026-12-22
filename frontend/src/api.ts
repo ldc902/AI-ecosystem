@@ -462,6 +462,19 @@ export type Metrics = {
   runs: number;
 };
 
+export type IncomeOpportunityListFilters = {
+  status?: string;
+  category?: string;
+  currency?: string;
+  economics_complete?: boolean;
+  search?: string;
+  min_gross_payout?: number;
+  sort_by?: "last_seen" | "discovered" | "gross_payout" | "name";
+  sort_order?: "asc" | "desc";
+  limit?: number;
+  offset?: number;
+};
+
 export type IncomeOpportunityAssessmentInput = {
   payout_currency: string | null;
   gross_payout: number | null;
@@ -844,7 +857,25 @@ export const api = {
   checkApplicationKey: () => request<{ authenticated: boolean }>("/auth/check"),
   capabilities: () => request<Capabilities>("/capabilities"),
   metrics: () => request<Metrics>("/metrics"),
-  incomeOpportunities: () => request<IncomeOpportunityLead[]>("/income-opportunities?limit=100"),
+  incomeOpportunities: (filters: IncomeOpportunityListFilters = {}) => {
+    const params = new URLSearchParams({
+      limit: String(filters.limit ?? 100),
+      offset: String(filters.offset ?? 0)
+    });
+    if (filters.status) params.set("status", filters.status);
+    if (filters.category) params.set("category", filters.category);
+    if (filters.currency) params.set("currency", filters.currency);
+    if (filters.economics_complete !== undefined) {
+      params.set("economics_complete", String(filters.economics_complete));
+    }
+    if (filters.search) params.set("search", filters.search);
+    if (filters.min_gross_payout !== undefined) {
+      params.set("min_gross_payout", String(filters.min_gross_payout));
+    }
+    if (filters.sort_by) params.set("sort_by", filters.sort_by);
+    if (filters.sort_order) params.set("sort_order", filters.sort_order);
+    return request<IncomeOpportunityLead[]>("/income-opportunities?" + params.toString());
+  },
   incomeOpportunitySummary: () => request<IncomeOpportunitySummary>("/income-opportunities/summary"),
   assessIncomeOpportunity: (id: string, body: IncomeOpportunityAssessmentInput) =>
     request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/assess", {
