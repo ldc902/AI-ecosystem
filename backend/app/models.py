@@ -621,6 +621,7 @@ class IncomeOpportunityLead(Base):
     __table_args__ = (
         Index("ix_income_opportunity_status_seen", "status", "last_seen_at"),
         Index("ix_income_opportunity_category_seen", "category", "last_seen_at"),
+        Index("ix_income_opportunity_expiry_status", "expires_at_utc", "status"),
         CheckConstraint(
             "gross_payout IS NULL OR gross_payout >= 0",
             name="ck_income_opportunity_nonnegative_payout",
@@ -643,6 +644,7 @@ class IncomeOpportunityLead(Base):
     evidence_excerpt: Mapped[str] = mapped_column(Text, nullable=False, default="")
     published_at: Mapped[str | None] = mapped_column(String(80), nullable=True)
     expires_at: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    expires_at_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     gross_payout: Mapped[Decimal | None] = mapped_column(Numeric(24, 6), nullable=True)
     payout_currency: Mapped[str | None] = mapped_column(String(8), nullable=True)
     estimated_hours: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
