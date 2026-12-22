@@ -10,12 +10,16 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping
 
-from sqlalchemy import func
+from sqlalchemy import case, func
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.income_discovery_runtime import canonicalize_income_source_url, normalize_income_lead
+from app.income_discovery_runtime import (
+    canonicalize_income_source_url,
+    income_expiry_is_past,
+    normalize_income_lead,
+)
 from app.models import IncomeOpportunityLead
 
 
@@ -92,6 +96,14 @@ async def persist_income_discovery_leads(
 
         lead_id = hashlib.sha256(canonical_url.encode("utf-8")).hexdigest()
         existing = await session.get(IncomeOpportunityLead, lead_id)
+        # Re-evaluate explicit expiry against the current persistence time. A
+        # partial refresh may omit expires_at, so retain and honor the prior value.
+        expiry_value = normalized.get("expires_at") or (
+            existing.expires_at if existing is not None else None
+        )
+        normalized["status"] = (
+            "expired" if income_expiry_is_past(expiry_value, now=current) else "discovered"
+        )
         payout = _decimal_or_none(normalized.get("gross_payout"))
         hours = _decimal_or_none(normalized.get("estimated_hours"), positive=True)
         capabilities = normalized.get("required_capabilities")
@@ -119,7 +131,7 @@ async def persist_income_discovery_leads(
             "economics_complete": bool(
                 payout is not None and hours is not None and normalized.get("payout_currency")
             ),
-            "status": "discovered",
+            "status": normalized["status"],
             "actual_income_verified": False,
             "first_run_id": run_id,
             "last_run_id": run_id,
@@ -140,9 +152,7 @@ async def persist_income_discovery_leads(
             raise RuntimeError(f"Income lead persistence is not supported for database dialect '{dialect}'.")
 
         excluded = statement.excluded
-        statement = statement.on_conflict_do_update(
-            index_elements=[IncomeOpportunityLead.id],
-            set_={
+        updates = {
                 "source_name": excluded.source_name,
                 # A partial search hit must not erase facts/evidence already captured
                 # from a prior source response. Non-empty new observations still win.
@@ -174,7 +184,22 @@ async def persist_income_discovery_leads(
                 "last_run_id": excluded.last_run_id,
                 "last_seen_at": excluded.last_seen_at,
                 "updated_at": excluded.updated_at,
-            },
+        }
+        if normalized["status"] == "expired":
+            # An explicit deadline may close an open lead, but must never roll
+            # accepted or in-progress work back to an expired research record.
+            updates["status"] = case(
+                (
+                    IncomeOpportunityLead.status.in_(
+                        ("discovered", "assessed", "eligible", "applied")
+                    ),
+                    "expired",
+                ),
+                else_=IncomeOpportunityLead.status,
+            )
+        statement = statement.on_conflict_do_update(
+            index_elements=[IncomeOpportunityLead.id],
+            set_=updates,
         )
         await session.execute(statement)
         if existing is None:
