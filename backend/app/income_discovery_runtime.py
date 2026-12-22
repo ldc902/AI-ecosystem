@@ -633,6 +633,7 @@ async def discover_income_leads(
     seen: set[str] = set()
     records_received = 0
     records_rejected = 0
+    records_expired = 0
     duplicates_skipped = 0
     for adapter, rows, error in responses:
         name = adapter_name(adapter)
@@ -643,6 +644,7 @@ async def discover_income_leads(
             "unique_candidates": 0,
             "duplicates": 0,
             "rejected": 0,
+            "expired": 0,
         }
         if error:
             stats["error"] = error
@@ -661,6 +663,9 @@ async def discover_income_leads(
                 records_rejected += 1
                 stats["rejected"] += 1
                 continue
+            if lead["status"] == "expired":
+                records_expired += 1
+                stats["expired"] += 1
             try:
                 key = canonicalize_income_source_url(lead["source_url"])
             except ValueError:
@@ -683,6 +688,7 @@ async def discover_income_leads(
         "source_stats": source_stats,
         "records_received": records_received,
         "records_rejected": records_rejected,
+        "records_expired": records_expired,
         "duplicates_skipped": duplicates_skipped,
         "unique_candidates": len(leads),
         "results_truncated": len(leads) > max_results,
