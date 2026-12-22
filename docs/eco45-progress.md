@@ -474,3 +474,50 @@ The implementation, regression tests, README and progress-record update at exact
 - **Isolation:** isolated sandbox-container policy and public-browser egress smoke tests passed.
 
 The added test verifies that the live intake path now uses the same canonical URL identity as lead persistence. Existing source adapters remain read-only and bounded. This validation does not test the owner's live Tavily credential, spend search quota, prove an opportunity's eligibility, create an accepted assignment, or establish a payout. No verified revenue is claimed.
+
+
+## 2026-12-22 scheduled audit: income states, mailbox evidence and latest CI
+
+### Income opportunity state ledger
+
+Every stage is tracked separately. Absence of a later state is not inferred from a lead or an email reply.
+
+| Opportunity | Lead | Outreach sent | Application submitted | Acceptance | Work completed | Client acceptance | Payment approved | Payment initiated | Funds received |
+|---|---|---|---|---|---|---|---|---|---|
+| Mindrift all-access AI tasks | Confirmed public-source lead | No | No | No | No | No | No | No | No |
+| Testlio freelance tester | Confirmed public-source lead | Yes — owner-authored inquiry to Support on 2026-12-21; still no reply | No | No | No | No | No | No | No |
+| ReqProof independent review inquiry | Historical lead, explicitly withdrawn | Yes — initial scope inquiry and withdrawal on 2026-12-06 | No | No | No | No | No | No | No |
+
+ReqProof replied on 2026-12-07 asking why the inquiry was withdrawn. The owner had explicitly instructed the recipient to disregard the inquiry and stated no response to its questions was needed. No follow-up was sent and the opportunity remains withdrawn.
+
+### Fresh primary-source payment and eligibility recheck
+
+- Mindrift's official FAQ, fetched 2026-12-22: https://mindrift.ai/faq. It describes all-access task categories, project-dependent task rewards, and payment only after completion and approval.
+- Mindrift payment FAQ, fetched 2026-12-22: https://mindrift.zendesk.com/hc/en-us/articles/16401813336732-Payment-FAQ. Payoneer requires a USD 20 threshold and charges a USD 1 withdrawal fee; Tipalti has a USD 5 threshold, with fees depending on country/currency and shown before withdrawal. Fees and limits: https://mindrift.zendesk.com/hc/en-us/articles/31894339303708-Payment-methods-fees-and-limits. Task acceptance and project guidelines must be checked by the contributor. The platform's rules require original work and allow AI tools only where the specific project instructions permit them: https://mindrift.zendesk.com/hc/en-us/articles/16401667983260-Payment-structure.
+- Testlio's current official Freelancer Services Agreement: https://www.testlio.com/fsa. It is binding upon acceptance and requires the freelancer's true identity and a personal payment receipt method. The existing inquiry remains unanswered; no agreement was accepted.
+- No marketplace account, application, paid assignment, deliverable, approval, payout or bank credit was verified.
+
+### Connected mailbox and owner action
+
+Gmail search and draft access worked. The Gmail profile lookup returned no identity fields, so the authenticated sending identity could not be independently resolved. No outbound message or application was sent.
+
+Mailbox evidence:
+- The owner-authored Testlio Support inquiry dated 2026-12-21 remains a one-message sent thread; no reply is present.
+- Payoneer sent an email-verification message on 2026-12-21 and a further request for personal/business information on 2026-12-22. These are onboarding/security prompts, not payment receipts. Verification codes were not used, copied into records, or disclosed; no links were opened and no profile details were submitted.
+- An existing owner-notification Gmail draft was retrieved and updated in this run. It explains the unresolved mailbox identity, Mindrift task/payout terms and fees, Testlio's unanswered inquiry, and the Payoneer owner-only verification/information request. It remains a draft and was not sent.
+- Searches for payment/payout/receipt/earnings and Payoneer/Tipalti messages found no trustworthy evidence of a platform payment or bank receipt. No email was treated as proof of revenue.
+
+### Latest branch, PR and CI verification
+
+- Re-read the mandatory owner directive and the sole current progress record on eco45; no directive edits were made.
+- PR #88: https://github.com/ldc902/AI-ecosystem/pull/88 remains open, draft, unmerged, and mergeable; base is main. No merge or deployment was performed.
+- Exact eco45 head: 7e6172e580749ec592e8bae585b20eb4c2371a82.
+- Exact-head GitHub Actions run #51093596678: https://github.com/ldc902/AI-ecosystem/actions/runs/51093596678 completed successfully. All five jobs passed: component detection, backend tests, database migration/recovery within backend, frontend typecheck/production/runtime smoke tests, isolated public-browser egress, and isolated sandbox smoke test.
+- Backend: 1,290 passed, 6 warnings. No test failure was reported in this exact-head run.
+- This validates CI at the branch head; it does not prove live provider credentials, marketplace account eligibility, task availability, production deployment, accepted work or revenue.
+
+### Next highest-impact engineering milestone
+
+The canonical source-evidence intake and queue lifecycle are now covered by the exact-head full CI run. The next high-value implementation is the provider-agnostic execution bridge: register concrete source adapters with the Income Scout and general agent tool catalog, persist per-source provenance and normalized opportunity records, then carry approved assignments into deliverable evidence and payer acceptance. TaskForce remains a standalone unconnected client; Mindrift and Testlio remain manually gated leads. Do not bypass owner identity, agreement, fee, payout or task-specific AI-use requirements.
+
+Current financial result: no accepted assignment, completed paid work, payment approval, initiated payout or funds received. No verified revenue is claimed.
