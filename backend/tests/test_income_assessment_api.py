@@ -1334,14 +1334,14 @@ def test_invoice_reconciliation_excludes_reversed_history_when_accepting_replace
     invoice["reconciliations"] = [
         {
             "reconciliation_id": "reversed-recon",
-            "ledger_entry_id": "reversed-receipt",
+            "ledger_entry_id": "10000000-0000-0000-0000-000000000010",
             "amount": "50.00",
             "currency": "USD",
             "status": "reversed",
         },
         {
             "reconciliation_id": "remaining-recon",
-            "ledger_entry_id": "remaining-receipt",
+            "ledger_entry_id": "10000000-0000-0000-0000-000000000011",
             "amount": "60.00",
             "currency": "USD",
             "status": "received",
@@ -1352,18 +1352,18 @@ def test_invoice_reconciliation_excludes_reversed_history_when_accepting_replace
     lead.actual_income_verified = False
 
     reversed_receipt = _fake_verified_ledger_entry(
-        "reversed-receipt", "50.00",
+        "10000000-0000-0000-0000-000000000010", "50.00",
         status="reversed",
         invoice_id=invoice["invoice_id"],
         income_opportunity_id=lead.id,
     )
     remaining_receipt = _fake_verified_ledger_entry(
-        "remaining-receipt", "60.00",
+        "10000000-0000-0000-0000-000000000011", "60.00",
         invoice_id=invoice["invoice_id"],
         income_opportunity_id=lead.id,
     )
     replacement_receipt = _fake_verified_ledger_entry(
-        "replacement-receipt", "50.00",
+        "10000000-0000-0000-0000-000000000012", "50.00",
     )
     invoice_session = FakeInvoiceSession(
         lead, [reversed_receipt, remaining_receipt, replacement_receipt]
