@@ -507,6 +507,34 @@ def build_income_evidence_context(query: str, sources: Sequence[Any]) -> str:
 
 
 
+
+
+def _income_query_terms(query: str) -> set[str]:
+    """Extract meaningful local-match terms without sending query data elsewhere."""
+    stop_words = {
+        "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in",
+        "is", "it", "of", "on", "or", "the", "to", "with", "find", "search",
+        "look", "looking", "show", "discover", "list", "recommend", "browse",
+        "job", "jobs", "employment", "career", "careers", "hiring", "position",
+        "positions", "role", "roles", "remote", "work", "home", "full", "time",
+        "part", "contract", "opportunity", "opportunities", "income", "paid",
+    }
+    return {
+        term for term in re.findall(r"[a-z0-9+#.]{2,}", _clean_text(query, 1000).casefold())
+        if term not in stop_words
+    }
+
+
+def _income_search_matches(searchable: str, query_terms: set[str]) -> bool:
+    if not query_terms:
+        return True
+    normalized = str(searchable or "").casefold()
+    return any(
+        re.search(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])", normalized)
+        for term in query_terms
+    )
+
+
 class RemoteOkIncomeAdapter:
     """Read-only adapter for Remote OK's public jobs JSON feed.
 
@@ -560,18 +588,7 @@ class RemoteOkIncomeAdapter:
         if "please link back" not in legal_notice or "remote ok" not in legal_notice:
             raise ValueError("Remote OK attribution notice was missing; source intake was stopped.")
 
-        stop_words = {
-            "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in",
-            "is", "it", "of", "on", "or", "the", "to", "with", "find", "search",
-            "look", "looking", "show", "discover", "list", "recommend", "browse",
-            "job", "jobs", "employment", "career", "careers", "hiring", "position",
-            "positions", "role", "roles", "remote", "work", "home", "full", "time",
-            "part", "contract", "opportunity", "opportunities", "income", "paid",
-        }
-        query_terms = {
-            term for term in re.findall(r"[a-z0-9+#.]{2,}", _clean_text(query, 1000).casefold())
-            if term not in stop_words
-        }
+        query_terms = _income_query_terms(query)
 
         results: list[dict[str, Any]] = []
         for raw in payload[1:]:
@@ -603,10 +620,7 @@ class RemoteOkIncomeAdapter:
             tags = [_clean_text(tag, 80) for tag in tags_value if _clean_text(tag, 80)][:20]
             description = _plain_text(raw.get("description"), 6000)
             searchable = " ".join((title, company, location, " ".join(tags), description)).casefold()
-            if query_terms and not any(
-                re.search(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])", searchable)
-                for term in query_terms
-            ):
+            if not _income_search_matches(searchable, query_terms):
                 continue
 
             excerpt_parts = []
@@ -633,6 +647,157 @@ class RemoteOkIncomeAdapter:
                 "evidence_excerpt": " | ".join(excerpt_parts)[:1200],
                 "description": description,
                 "published_at": _clean_text(raw.get("date"), 80) or None,
+                "location": location or None,
+                "eligibility": eligibility,
+                "required_capabilities": tags,
+            })
+            if len(results) >= limit:
+                break
+        return results
+
+
+
+class ArbeitnowIncomeAdapter:
+    """Read-only adapter for Arbeitnow's public job-board JSON API.
+
+    Results retain the original Arbeitnow job URL and the visible source name.
+    The API's first page is sufficient for this bounded adapter; it does not
+    paginate, apply to jobs, contact employers, or infer undisclosed economics.
+    """
+
+    name = "Arbeitnow"
+    API_URL = "https://www.arbeitnow.com/api/job-board-api"
+    MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+
+    def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        self._transport = transport
+
+    async def search(self, query: str, *, limit: int) -> Sequence[Mapping[str, Any]]:
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 50:
+            raise ValueError("Arbeitnow result limits must be between 1 and 50.")
+        timeout = httpx.Timeout(12.0, connect=5.0)
+        chunks: list[bytes] = []
+        total_bytes = 0
+        async with httpx.AsyncClient(
+            timeout=timeout,
+            follow_redirects=False,
+            transport=self._transport,
+            headers={
+                "Accept": "application/json",
+                "User-Agent": "AI-Ecosystem-IncomeScout/1.0",
+            },
+        ) as client:
+            async with client.stream("GET", self.API_URL) as response:
+                response.raise_for_status()
+                content_length = response.headers.get("content-length", "")
+                if content_length.isdecimal() and int(content_length) > self.MAX_RESPONSE_BYTES:
+                    raise ValueError("Arbeitnow feed exceeded the response-size limit.")
+                async for chunk in response.aiter_bytes():
+                    total_bytes += len(chunk)
+                    if total_bytes > self.MAX_RESPONSE_BYTES:
+                        raise ValueError("Arbeitnow feed exceeded the response-size limit.")
+                    chunks.append(chunk)
+
+        try:
+            payload = json.loads(b"".join(chunks))
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise ValueError("Arbeitnow feed did not return valid JSON.") from exc
+        if not isinstance(payload, Mapping) or not isinstance(payload.get("data"), list):
+            raise ValueError("Arbeitnow feed did not match its documented response shape.")
+
+        query_terms = _income_query_terms(query)
+        remote_requested = bool(re.search(
+            r"\bremote\b|\bwork[\s-]?from[\s-]?home\b|\bwfh\b",
+            _clean_text(query, 1000),
+            flags=re.IGNORECASE,
+        ))
+        results: list[dict[str, Any]] = []
+        for raw in payload["data"][:300]:
+            if not isinstance(raw, Mapping):
+                continue
+            try:
+                source_url = _valid_http_url(raw.get("url"))
+                parsed_url = urlsplit(source_url)
+                port = parsed_url.port
+            except (TypeError, ValueError):
+                continue
+            hostname = (parsed_url.hostname or "").casefold()
+            if (
+                parsed_url.scheme.casefold() != "https"
+                or hostname not in {"arbeitnow.com", "www.arbeitnow.com"}
+                or port not in {None, 443}
+                or not parsed_url.path.startswith("/jobs/")
+            ):
+                continue
+
+            title = _clean_text(raw.get("title"), 240)
+            if not title:
+                continue
+            is_remote = raw.get("remote") is True
+            if remote_requested and not is_remote:
+                continue
+            company = _clean_text(raw.get("company_name"), 180)
+            location = _clean_text(raw.get("location"), 200)
+            tags_value = raw.get("tags")
+            if not isinstance(tags_value, (list, tuple)):
+                tags_value = []
+            tags = [_clean_text(tag, 80) for tag in tags_value if _clean_text(tag, 80)][:20]
+            job_types_value = raw.get("job_types")
+            if not isinstance(job_types_value, (list, tuple)):
+                job_types_value = []
+            job_types = [
+                _clean_text(item, 80) for item in job_types_value if _clean_text(item, 80)
+            ][:10]
+            description = _plain_text(raw.get("description"), 6000)
+            searchable = " ".join((
+                title, company, location, " ".join(tags), " ".join(job_types), description
+            ))
+            if not _income_search_matches(searchable, query_terms):
+                continue
+
+            published_at = None
+            created_at = raw.get("created_at")
+            if isinstance(created_at, (int, float)) and not isinstance(created_at, bool):
+                try:
+                    published_at = datetime.fromtimestamp(
+                        float(created_at), tz=timezone.utc
+                    ).isoformat()
+                except (OverflowError, OSError, ValueError):
+                    published_at = None
+
+            excerpt_parts = []
+            if company:
+                excerpt_parts.append("Company: " + company)
+            if location:
+                excerpt_parts.append("Listing location: " + location)
+            excerpt_parts.append("Remote listing: " + ("yes" if is_remote else "no"))
+            if job_types:
+                excerpt_parts.append("Job type: " + ", ".join(job_types))
+            if tags:
+                excerpt_parts.append("Tags: " + ", ".join(tags))
+            if description:
+                excerpt_parts.append(description)
+            eligibility = (
+                "The source marks this listing as remote. Applicant-country, work-authorisation, "
+                "and cross-border eligibility have not been independently verified."
+                if is_remote
+                else (
+                    f"Listing location: {location}. Applicant-country and work-authorisation "
+                    "eligibility have not been independently verified."
+                    if location
+                    else "Applicant-country and work-authorisation eligibility have not been independently verified."
+                )
+            )
+            results.append({
+                "name": title,
+                "title": title,
+                "category": "remote_employment" if is_remote else "employment",
+                "url": source_url,
+                "source_id": _clean_text(raw.get("slug"), 120) or None,
+                "evidence_title": title,
+                "evidence_excerpt": " | ".join(excerpt_parts)[:1200],
+                "description": description,
+                "published_at": published_at,
                 "location": location or None,
                 "eligibility": eligibility,
                 "required_capabilities": tags,

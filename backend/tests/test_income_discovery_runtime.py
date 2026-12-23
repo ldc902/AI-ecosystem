@@ -914,3 +914,158 @@ def test_remote_ok_adapter_does_not_follow_redirects():
     adapter = RemoteOkIncomeAdapter(transport=httpx.MockTransport(handler))
     with pytest.raises(httpx.HTTPStatusError):
         asyncio.run(adapter.search("remote jobs", limit=10))
+
+
+
+def test_arbeitnow_adapter_preserves_source_attribution_and_unknown_economics():
+    from datetime import datetime, timezone
+    from app.income_discovery_runtime import ArbeitnowIncomeAdapter
+
+    feed = {
+        "data": [
+            {
+                "slug": "ai-review-analyst-123",
+                "company_name": "Example Research",
+                "title": "AI Review Analyst",
+                "description": "<p>Review and evaluate AI outputs.</p><script>secret()</script>",
+                "remote": True,
+                "url": "https://www.arbeitnow.com/jobs/companies/example/ai-review-analyst-123",
+                "tags": ["AI evaluation", "research"],
+                "job_types": ["contract"],
+                "location": "Remote",
+                "created_at": 1790000000,
+            },
+            {
+                "slug": "ai-research-engineer-456",
+                "company_name": "Example Labs",
+                "title": "AI Research Engineer",
+                "description": "Develop research tooling.",
+                "remote": False,
+                "url": "https://www.arbeitnow.com/jobs/companies/example/ai-research-engineer-456",
+                "tags": ["AI", "engineering"],
+                "job_types": ["full-time"],
+                "location": "Berlin",
+                "created_at": 1790000001,
+            },
+            {
+                "slug": "offsite-copy-789",
+                "title": "AI Review Analyst",
+                "remote": True,
+                "url": "https://example.org/jobs/copy",
+                "tags": ["AI"],
+            },
+        ],
+        "links": {"next": "https://www.arbeitnow.com/api/job-board-api?page=2"},
+        "meta": {"current_page": 1, "per_page": 300},
+    }
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json=feed, request=request)
+
+    adapter = ArbeitnowIncomeAdapter(transport=httpx.MockTransport(handler))
+    now = datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc)
+    result = asyncio.run(discover_income_leads(
+        "Find remote AI evaluation jobs",
+        [adapter],
+        discovered_at=now,
+    ))
+
+    assert len(requests) == 1
+    assert requests[0].method == "GET"
+    assert str(requests[0].url) == "https://www.arbeitnow.com/api/job-board-api"
+    assert result["sources_queried"] == 1
+    assert result["source_stats"][0]["source"] == "Arbeitnow"
+    assert result["source_stats"][0]["records_received"] == 1
+    assert len(result["leads"]) == 1
+    lead = result["leads"][0]
+    assert lead["name"] == "AI Review Analyst"
+    assert lead["source_name"] == "Arbeitnow"
+    assert lead["source_url"] == "https://www.arbeitnow.com/jobs/companies/example/ai-review-analyst-123"
+    assert lead["evidence_id"] == "ai-review-analyst-123"
+    assert lead["published_at"] == datetime.fromtimestamp(1790000000, tz=timezone.utc).isoformat()
+    assert lead["location"] == "Remote"
+    assert "not been independently verified" in lead["eligibility"]
+    assert lead["required_capabilities"] == ["AI evaluation", "research"]
+    assert "Example Research" in lead["evidence_excerpt"]
+    assert "secret()" not in lead["evidence_excerpt"]
+    assert lead["gross_payout"] is None
+    assert lead["estimated_hours"] is None
+    assert lead["payout_currency"] is None
+    assert lead["economics_complete"] is False
+    assert lead["actual_income_verified"] is False
+
+
+def test_arbeitnow_adapter_keeps_non_remote_roles_for_non_remote_queries():
+    from app.income_discovery_runtime import ArbeitnowIncomeAdapter
+
+    feed = {
+        "data": [{
+            "slug": "engineering-manager-123",
+            "company_name": "Example Systems",
+            "title": "Engineering Manager",
+            "description": "Manage a software engineering team.",
+            "remote": False,
+            "url": "https://www.arbeitnow.com/jobs/companies/example/engineering-manager-123",
+            "tags": ["engineering", "management"],
+            "job_types": ["full-time"],
+            "location": "London",
+            "created_at": 1790000000,
+        }]
+    }
+
+    def handler(request):
+        return httpx.Response(200, json=feed, request=request)
+
+    adapter = ArbeitnowIncomeAdapter(transport=httpx.MockTransport(handler))
+    results = asyncio.run(adapter.search("Find engineering jobs", limit=10))
+    assert len(results) == 1
+    assert results[0]["name"] == "Engineering Manager"
+    assert results[0]["category"] == "employment"
+
+
+@pytest.mark.parametrize("limit", [0, 51, True, 1.5])
+def test_arbeitnow_adapter_rejects_invalid_limits(limit):
+    from app.income_discovery_runtime import ArbeitnowIncomeAdapter
+
+    adapter = ArbeitnowIncomeAdapter(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"data": []}, request=request)
+    ))
+    with pytest.raises(ValueError, match="limits"):
+        asyncio.run(adapter.search("remote jobs", limit=limit))
+
+
+def test_arbeitnow_adapter_rejects_redirects_and_unexpected_feed_shapes():
+    from app.income_discovery_runtime import ArbeitnowIncomeAdapter
+
+    redirect = ArbeitnowIncomeAdapter(transport=httpx.MockTransport(
+        lambda request: httpx.Response(
+            302,
+            headers={"Location": "https://example.org/redirect-target"},
+            request=request,
+        )
+    ))
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(redirect.search("remote jobs", limit=10))
+
+    malformed = ArbeitnowIncomeAdapter(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"jobs": []}, request=request)
+    ))
+    with pytest.raises(ValueError, match="response shape"):
+        asyncio.run(malformed.search("remote jobs", limit=10))
+
+
+def test_arbeitnow_adapter_enforces_response_size_limit():
+    from app.income_discovery_runtime import ArbeitnowIncomeAdapter
+
+    adapter = ArbeitnowIncomeAdapter(transport=httpx.MockTransport(
+        lambda request: httpx.Response(
+            200,
+            headers={"Content-Length": str(5 * 1024 * 1024)},
+            content=b"{}",
+            request=request,
+        )
+    ))
+    with pytest.raises(ValueError, match="response-size"):
+        asyncio.run(adapter.search("remote jobs", limit=10))

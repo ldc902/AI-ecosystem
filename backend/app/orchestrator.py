@@ -88,6 +88,7 @@ from app.income_discovery_runtime import (
     deduplicate_income_evidence_sources,
     RetrievedEvidenceIncomeAdapter,
     RemoteOkIncomeAdapter,
+    ArbeitnowIncomeAdapter,
     is_remote_job_search_task,
     discover_income_leads,
 )
@@ -4773,7 +4774,10 @@ class AgentOrchestrator:
                             RetrievedEvidenceIncomeAdapter("tavily_public_search", web_evidence)
                         )
                     if should_search_remote_jobs:
-                        income_source_adapters.append(RemoteOkIncomeAdapter())
+                        income_source_adapters.extend((
+                            RemoteOkIncomeAdapter(),
+                            ArbeitnowIncomeAdapter(),
+                        ))
                     if income_source_adapters:
                         income_discovery = await discover_income_leads(
                             actual_prompt,

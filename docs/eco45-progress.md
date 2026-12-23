@@ -628,3 +628,22 @@ This is an operator-readiness improvement. It does not make any provider request
 - The final documentation-only audit commit follows this validated implementation head. Full CI will also be checked for that exact final branch head.
 - The owner directive remains byte-for-byte unchanged. The eco45 documentation directory contains only the mandatory directive and this canonical progress record; superseded progress records remain absent from eco45.
 - PR [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open and draft against main. No merge, production deployment, or external financial action was performed. **No verified revenue is claimed.**
+
+
+## 2026-12-23 implementation: expanded public job-source coverage
+
+### Arbeitnow read-only feed adapter
+
+Explicit job/employment searches now fan out to a second independent public job feed in addition to Remote OK and any already-retrieved general web evidence.
+
+- Added ArbeitnowIncomeAdapter using the documented fixed HTTPS endpoint https://www.arbeitnow.com/api/job-board-api; it requires no API key or account registration.
+- The adapter reads only the first page (up to the documented 300-entry page), applies a bounded local relevance match, and excludes non-remote roles when the query explicitly requests remote work.
+- Listing URLs are accepted only when they are HTTPS URLs on the Arbeitnow origin and within the job-listing path. Redirects are disabled, request timeouts are bounded, and the response is capped at 4 MiB.
+- It retains the source's original job URL, visible source name, stable slug as evidence ID, company, location, remote indicator, job types, tags, sanitized description and explicit publication timestamp.
+- The public API does not establish that an owner is eligible to apply and does not consistently disclose compensation, payout currency, effort, payment terms or expiry. These values remain unknown; remote status is not treated as applicant eligibility. No salary is inferred.
+- The orchestrator queries the source only for explicit job/employment search intent. It never applies, contacts an employer, creates an account or accepts terms.
+- Regression tests use httpx.MockTransport; no live API request is made in CI.
+
+The provider's [official API documentation](https://www.arbeitnow.com/blog/job-board-api) describes its public JSON endpoint, first-page data array (up to 300 records), pagination links, and hourly feed updates. Its [API terms](https://www.arbeitnow.com/terms) require a link back to Arbeitnow; the integration retains a direct listing URL on the provider's domain and identifies Arbeitnow as the source.
+
+This expands public-source coverage but does not establish that a listing is currently accepting applicants, that any candidate is eligible, that a payer will accept work, or that an opportunity will generate payment. **No verified revenue is claimed.** Full CI validation is pending.
