@@ -804,6 +804,8 @@ The previous income-research contract listed several income categories, but the 
 This is a planning and research capability improvement, not proof that any model has customers, product-market fit or revenue. No prospects were contacted, no content was published, no inventory or subscriptions were purchased, no contracts were accepted and no funds were transferred. No verified revenue is claimed.
 
 ### Verification
-- Implementation and test validation: pending CI for the new commit.
-- Final README and canonical progress-head validation: pending CI.
-- The owner directive is preserved unchanged. The docs directory continues to contain only the mandatory directive and this single canonical progress record. No older progress record is reintroduced.
+- Exact implementation/test head `0fe52c166e55e6d6d245971efd9f6fb9eee780b8` passed [full CI workflow #51354277581](https://github.com/ldc902/AI-ecosystem/actions/runs/51354277581). All five jobs succeeded: affected-component detection; backend; frontend production/runtime/container; isolated sandbox policy; and isolated public-browser egress validation.
+- Backend suite: **1,324 passed, 6 warnings in 68.45 seconds**. SQLite migrations, repeated PostgreSQL migrations, partial migration recovery, and legacy migration-version upgrade all passed. Frontend type-check, Next.js production build, API-rewrite/runtime smoke test and standalone container/API-proxy smoke test passed. Sandbox policy and DNS-pinned public-browser/no-direct-egress checks passed.
+- This strategy change adds no database schema and does not alter invoice, payout, transaction-guard or external-action permission behavior. Tests use the existing local/mocked execution paths; no live market/provider calls, prospect contact, publishing, purchasing, investment, contracts, or financial transfers occurred.
+- Final README/progress documentation-head CI: pending.
+- The owner directive is unchanged (SHA `1164d257c9d5863977121f2f2809a189baaa44fb`). The docs directory contains only the mandatory owner directive and this canonical progress record; no obsolete progress records remain.
