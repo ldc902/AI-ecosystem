@@ -174,7 +174,7 @@ def test_commercial_pilot_reference_is_idempotent_and_terms_cannot_be_rewritten(
 def test_commercial_pilot_requires_private_product_and_owner_confirmation():
     with pytest.raises(HTTPException) as private_error:
         asyncio.run(main.record_workspace_product_commercial_pilot(
-            "product-public", _payload(), FakeSession(_product(created_by_agent_id=None))
+            "product-public", _payload(), FakeSession(_product(id="product-public", created_by_agent_id=None))
         ))
     assert private_error.value.status_code == 409
     session = FakeSession(_product())
