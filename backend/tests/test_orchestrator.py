@@ -13799,3 +13799,164 @@ def test_agent_can_read_only_its_own_product_validation_evidence():
 
     asyncio.run(scenario())
 
+
+
+def test_agent_builds_multi_channel_go_to_market_pack_in_its_own_private_product():
+    class ProductGoToMarketLLM:
+        def __init__(self):
+            self.turn = 0
+
+        @staticmethod
+        def result(call):
+            return {
+                "tool_calls": [call],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            self.turn += 1
+            if self.turn == 1:
+                definition = next(
+                    item for item in kwargs["tools"]
+                    if item["function"]["name"] == "build_product_go_to_market_pack"
+                )
+                description = definition["function"]["description"]
+                assert "multi-channel go-to-market execution pack" in description
+                assert "does not publish" in description
+                return self.result({
+                    "id": "build-private-product-gtm-pack",
+                    "name": "build_product_go_to_market_pack",
+                    "arguments": json.dumps({
+                        "product_id": "gtm-private-product-1",
+                        "business_model": "saas",
+                        "target_customer": "Small operations teams with recurring reporting workloads",
+                        "problem": "Teams spend hours combining reports from separate business systems",
+                        "offer": "A reporting workflow that combines recurring reports into one review process",
+                        "differentiator": "Designed around the team's existing reporting steps rather than a generic dashboard",
+                        "pricing_model": "subscription",
+                        "price_and_terms": "Monthly subscription; final price requires buyer and cost validation.",
+                        "channels": ["search_content", "marketplaces", "partnerships", "direct_sales"],
+                        "constraints": ["Keep initial tests small"],
+                        "launch_window_days": 21,
+                    }),
+                })
+
+            tool_result = next(
+                item for item in kwargs["tool_history"]
+                if item.get("role") == "tool"
+                and item.get("name") == "build_product_go_to_market_pack"
+            )
+            output = json.loads(tool_result["content"])
+            assert output["success"] is True
+            assert output["status"] == "prepared_not_launched"
+            assert len(output["channels"]) == 4
+            assert output["market_demand_verified"] is False
+            assert output["revenue_verified"] is False
+            assert output["external_actions_performed"] is False
+            assert len(output["file_paths"]) == 7
+            return {
+                "tool_calls": [],
+                "content": (
+                    "A versioned four-channel go-to-market pack was saved to the agent's "
+                    "private product workspace. It contains draft assets and a measurement "
+                    "template; no campaign was launched and no revenue is claimed."
+                ),
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": "The private go-to-market pack is prepared.",
+                },
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _create_agents()
+        agent, other_agent = agents[0], agents[1]
+        agent.query = (
+            "Prepare a multi-channel go-to-market plan for my reporting product, "
+            "including search, marketplace, partnership, and targeted sales experiments."
+        )
+        own_product = WorkspaceProduct(
+            id="gtm-private-product-1",
+            name="Recurring Reporting Toolkit",
+            description="A private reporting workflow product.",
+            files={"README.md": "# Recurring Reporting Toolkit"},
+            created_by_agent_id=agent.id,
+            created_by_agent_name=agent.name,
+        )
+        other_product = WorkspaceProduct(
+            id="gtm-private-product-2",
+            name="Other Agent Product",
+            description="A separate private workspace product.",
+            files={"README.md": "# Other"},
+            created_by_agent_id=other_agent.id,
+            created_by_agent_name=other_agent.name,
+        )
+        evidence = WorkspaceProductValidationEvidence(
+            id="gtm-validation-evidence-1",
+            product_id=own_product.id,
+            event_type="problem_interview",
+            outcome="positive",
+            buyer_segment="Small operations teams",
+            buyer_count=3,
+            evidence_note="Owner-attested observations describe recurring reporting friction.",
+            evidence_url=None,
+            occurred_at=datetime(2026, 12, 22, tzinfo=timezone.utc),
+            owner_confirmed=True,
+            event_source="owner_attestation",
+        )
+        llm = ProductGoToMarketLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, other_agent, own_product, other_product, evidence])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+            )
+            assert run.status == "completed", run.result
+            assert llm.turn == 2
+            assert "no revenue is claimed" in run.result
+
+            saved = await session.get(WorkspaceProduct, own_product.id)
+            generated_paths = [
+                path for path in (saved.files or {})
+                if path.startswith("go-to-market/plans/")
+            ]
+            assert len(generated_paths) == 7
+            plan_path = next(path for path in generated_paths if path.endswith("/channel-experiments.json"))
+            plan = json.loads(saved.files[plan_path])
+            assert plan["business_model"] == "saas"
+            assert plan["validation_evidence"]["record_count"] == 1
+            assert plan["validation_evidence"]["independently_verified"] is False
+            assert plan["execution_status"] == "prepared_not_launched"
+            assert plan["market_demand_verified"] is False
+
+            actions = list((await session.scalars(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.tool_name == "build_product_go_to_market_pack",
+                )
+            )).all())
+            assert len(actions) == 1
+            assert actions[0].status == "executed"
+
+            from app.orchestrator import _require_agent_product_ownership
+            with pytest.raises(ValueError, match="different or unassigned"):
+                _require_agent_product_ownership(saved, other_agent)
+        await engine.dispose()
+
+    asyncio.run(scenario())

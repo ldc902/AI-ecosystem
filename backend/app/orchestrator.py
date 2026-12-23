@@ -166,6 +166,7 @@ from app.github_git import (
     submit_github_pull_request_review,
     supports_github_remote,
 )
+from app.go_to_market import build_product_go_to_market_pack, go_to_market_plan_matches_task
 from app.products import (
     MAX_PRODUCT_FILES, MAX_PRODUCT_FILE_BYTES, MAX_PRODUCT_TOTAL_BYTES,
     decode_binary_product_file, is_binary_product_file, product_file_size,
@@ -958,6 +959,7 @@ _AGENT_CAPABILITY_TOOL_GROUPS = (
     (
         "Business development, sales and lawful monetization",
         frozenset({
+            "build_product_go_to_market_pack",
             "analyze_business_unit_economics",
             "analyze_affiliate_marketing_economics",
             "analyze_affiliate_campaign_performance",
@@ -5642,6 +5644,67 @@ class AgentOrchestrator:
                                     "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50},
                                 },
                                 "required": ["product_id"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    },
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "build_product_go_to_market_pack",
+                            "description": (
+                                "Create and save a multi-channel go-to-market execution pack inside a product in this agent's own private product warehouse. "
+                                "Use after choosing a business model and defining the offer, target customer, problem, differentiator and pricing approach. "
+                                "Select at least three materially different acquisition channels. The pack contains channel hypotheses, step-by-step tests, required assets, measurement fields and guardrails, plus draft landing-page, marketplace, partner and targeted-sales materials. "
+                                "It incorporates the product's existing owner-attested validation outcome counts but never treats them as independent market proof. "
+                                "Each deterministic plan version is saved in a new go-to-market/plans/<plan-id>/ folder, preserving earlier plans. "
+                                "The spend ceiling is only a planning input and never authorizes expenditure. The tool does not publish, deploy, advertise, contact buyers, send messages, accept commitments, create invoices, or move money. "
+                                "Use only for a task that asks for go-to-market, marketing, customer acquisition, channel strategy, launch planning, or sales-preparation work; a new private product created in the same broad business-building run may receive a first internal plan. "
+                                "Products owned by other agents cannot be modified."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "product_id": {"type": "string", "minLength": 1, "maxLength": 36},
+                                    "business_model": {
+                                        "type": "string",
+                                        "enum": ["saas", "digital_product", "productized_service", "ecommerce", "marketplace", "licensing", "affiliate", "professional_service", "other"],
+                                    },
+                                    "target_customer": {"type": "string", "minLength": 8, "maxLength": 500},
+                                    "problem": {"type": "string", "minLength": 8, "maxLength": 700},
+                                    "offer": {"type": "string", "minLength": 8, "maxLength": 700},
+                                    "differentiator": {"type": "string", "minLength": 8, "maxLength": 500},
+                                    "pricing_model": {
+                                        "type": "string",
+                                        "enum": ["subscription", "one_time", "usage_based", "commission", "quote", "freemium", "free_trial", "unknown"],
+                                    },
+                                    "price_and_terms": {"type": "string", "minLength": 2, "maxLength": 300},
+                                    "channels": {
+                                        "type": "array",
+                                        "minItems": 3,
+                                        "maxItems": 8,
+                                        "uniqueItems": True,
+                                        "items": {
+                                            "type": "string",
+                                            "enum": ["search_content", "communities", "marketplaces", "partnerships", "referrals", "direct_sales", "paid_acquisition", "integrations", "launch_platforms"],
+                                        },
+                                    },
+                                    "constraints": {
+                                        "type": "array",
+                                        "maxItems": 12,
+                                        "items": {"type": "string", "minLength": 2, "maxLength": 300},
+                                    },
+                                    "launch_window_days": {"type": "integer", "minimum": 7, "maximum": 90, "default": 14},
+                                    "spend_ceiling": {
+                                        "type": "string",
+                                        "maxLength": 100,
+                                        "description": "Optional planning ceiling such as 'USD 100'. It is not permission to spend.",
+                                    },
+                                },
+                                "required": [
+                                    "product_id", "business_model", "target_customer", "problem",
+                                    "offer", "differentiator", "pricing_model", "price_and_terms", "channels",
+                                ],
                                 "additionalProperties": False,
                             },
                         },
@@ -11207,6 +11270,125 @@ class AgentOrchestrator:
                                                 f"Read {tool_result['summary']['record_count']} owner-attested validation observation(s) "
                                                 f"for private product '{product.name}'. The records do not establish paid customers or revenue."
                                             )
+                                        elif tool_name == "build_product_go_to_market_pack":
+                                            product_id = str(arguments.get("product_id") or "").strip()
+                                            if not product_id:
+                                                raise ValueError("product_id is required.")
+                                            product = await session.get(WorkspaceProduct, product_id)
+                                            if product is None:
+                                                raise ValueError("Workspace product was not found.")
+                                            _require_agent_product_ownership(product, agent)
+                                            task_for_plan = str(run.prompt or "") + "\n" + actual_prompt
+                                            first_run_business_plan = (
+                                                product.run_id == run.id
+                                                and is_business_building_income_task(task_for_plan)
+                                            )
+                                            if not go_to_market_plan_matches_task(task_for_plan) and not first_run_business_plan:
+                                                tool_result = {
+                                                    "blocked": True,
+                                                    "status": "blocked",
+                                                    "message": (
+                                                        "The current task does not request go-to-market or acquisition planning for this existing product. "
+                                                        "No product files were changed."
+                                                    ),
+                                                }
+                                                await record_product_action(
+                                                    tool_name,
+                                                    "build_product_go_to_market_pack",
+                                                    {"product_id": product.id},
+                                                    "blocked",
+                                                    json.dumps(tool_result, ensure_ascii=False),
+                                                    "No matching go-to-market intent was found in the original workflow task.",
+                                                    path=f"/api/v1/products/{product.id}/files",
+                                                )
+                                            else:
+                                                validation_records = list((await session.scalars(
+                                                    select(WorkspaceProductValidationEvidence)
+                                                    .where(
+                                                        WorkspaceProductValidationEvidence.product_id == product.id
+                                                    )
+                                                    .order_by(
+                                                        WorkspaceProductValidationEvidence.occurred_at.desc(),
+                                                        WorkspaceProductValidationEvidence.recorded_at.desc(),
+                                                        WorkspaceProductValidationEvidence.id.asc(),
+                                                    )
+                                                    .limit(26)
+                                                )).all())
+                                                from app.business_validation import summarize_product_validation_evidence
+                                                validation_summary = summarize_product_validation_evidence(
+                                                    product,
+                                                    validation_records[:25],
+                                                    has_more=len(validation_records) > 25,
+                                                )
+                                                generated = build_product_go_to_market_pack(
+                                                    product,
+                                                    business_model=arguments.get("business_model"),
+                                                    target_customer=arguments.get("target_customer"),
+                                                    problem=arguments.get("problem"),
+                                                    offer=arguments.get("offer"),
+                                                    differentiator=arguments.get("differentiator"),
+                                                    pricing_model=arguments.get("pricing_model"),
+                                                    price_and_terms=arguments.get("price_and_terms"),
+                                                    channels=arguments.get("channels"),
+                                                    constraints=arguments.get("constraints") or [],
+                                                    launch_window_days=arguments.get("launch_window_days", 14),
+                                                    spend_ceiling=arguments.get("spend_ceiling"),
+                                                    validation_summary=validation_summary,
+                                                )
+                                                merged_files = {
+                                                    **(product.files or {}),
+                                                    **generated["files"],
+                                                }
+                                                safe_files = validate_product_files(merged_files)
+                                                product.files = safe_files
+                                                product.run_id = run.id
+                                                product.updated_at = datetime.now(timezone.utc)
+                                                await session.flush()
+                                                tool_result = {
+                                                    "success": True,
+                                                    "status": "prepared_not_launched",
+                                                    "product_id": product.id,
+                                                    "product_name": product.name,
+                                                    "plan_id": generated["plan_id"],
+                                                    "business_model": generated["plan"]["business_model"],
+                                                    "channels": [
+                                                        item["channel_id"] for item in generated["plan"]["channels"]
+                                                    ],
+                                                    "validation_evidence": generated["plan"]["validation_evidence"],
+                                                    "file_count": len(generated["files"]),
+                                                    "file_paths": generated["file_paths"],
+                                                    "measurement_status": "template_created_no_actual_results",
+                                                    "market_demand_verified": False,
+                                                    "sales_verified": False,
+                                                    "revenue_verified": False,
+                                                    "external_actions_performed": False,
+                                                    "message": (
+                                                        "Saved a versioned multi-channel go-to-market pack in this agent's private product workspace. "
+                                                        "The assets are drafts and experiments, not launched campaigns or verified market demand. "
+                                                        "No publishing, outreach, advertising spend, invoice, or payment action occurred."
+                                                    ),
+                                                }
+                                                await record_product_action(
+                                                    tool_name,
+                                                    "build_product_go_to_market_pack",
+                                                    {
+                                                        "product_id": product.id,
+                                                        "business_model": generated["plan"]["business_model"],
+                                                        "channels": tool_result["channels"],
+                                                        "launch_window_days": generated["plan"]["launch_window_days"],
+                                                        "spend_ceiling_supplied": bool(arguments.get("spend_ceiling")),
+                                                        "plan_id": generated["plan_id"],
+                                                        "file_paths": generated["file_paths"],
+                                                    },
+                                                    "executed",
+                                                    json.dumps(tool_result, ensure_ascii=False, default=str),
+                                                    path=f"/api/v1/products/{product.id}/files",
+                                                )
+                                                research_notes.append(
+                                                    f"Saved a {len(tool_result['channels'])}-channel go-to-market pack "
+                                                    f"for private product '{product.name}' ({generated['plan_id']}). "
+                                                    "It is prepared but not launched; no market demand or revenue is verified."
+                                                )
                                         elif tool_name == "list_workspace_assets":
                                             requested_limit = int(arguments.get("limit") or 20)
                                             safe_limit = max(1, min(requested_limit, 40))
