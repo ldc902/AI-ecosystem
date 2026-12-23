@@ -195,8 +195,9 @@ def test_income_research_query_anchors_short_goals_to_actionable_opportunities()
 
     query = build_income_research_query("Let's make money", "Let's make money")
     assert "User income goal: Let's make money" in query
-    assert "actionable, lawful, current ways to earn income" in query
+    assert "business and revenue opportunities" in query
     assert "Do not default to" in query
+    assert "remote jobs" not in query
     assert "software or SaaS" in query
     assert "commerce and distribution" in query
     assert "buyer and demand evidence" in query
@@ -214,7 +215,7 @@ def test_income_research_query_anchors_short_goals_to_actionable_opportunities()
         "Remote jobs in film production with salary and applicant eligibility",
     )
     assert "Research direction: Remote jobs in film production" in relevant_film_jobs
-    assert "explicitly requested paid-work" in relevant_film_jobs
+    assert "explicitly requested employment" in relevant_film_jobs
 
 
 @pytest.mark.parametrize(
