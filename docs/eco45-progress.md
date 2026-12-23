@@ -698,4 +698,13 @@ A review of the authenticated payout relay found that the ledger recorded a late
 
 - The invoice reconciliation path now excludes historical reconciliation rows explicitly marked `reversed`, so a replacement receipt can settle the reopened balance without deleting reversal history.
 
-The change does not create a payment provider integration or issue, refund, transfer, or withdraw funds. It only reconciles timestamped, HMAC-authenticated inbound payout events already accepted by the configured webhook relay. CI validation for this implementation and documentation is pending. **No verified new revenue is claimed.**
+The change does not create a payment provider integration or issue, refund, transfer, or withdraw funds. It only reconciles timestamped, HMAC-authenticated inbound payout events already accepted by the configured webhook relay.
+
+The exact implementation head `599184b3ae48d297ddab4ad9a9e4006ae3424e99` passed full CI workflow [#51335254023](https://github.com/ldc902/AI-ecosystem/actions/runs/51335254023). All five jobs succeeded: component detection; backend tests and database migration/recovery; Next.js type-check, production build, runtime and container/API-proxy checks; isolated sandbox policy; and DNS-pinned public-browser/no-direct-egress validation. Backend: **1,317 passed, 6 warnings in 63.56 seconds**.
+
+- The reversal tests verify that the original credited event remains auditable while the current ledger status changes to reversed, including reversal-before-credit ordering and suppression of late credit callbacks.
+- The SQLite-backed regression verifies that a partial invoice reopens to the correct amount due while other still-received transactions remain counted.
+- Invoice amounts retain the invoice's decimal scale after recalculation; invoice reconciliation excludes reversed historical line items and accepts a new, independently verified replacement receipt.
+- The readiness and income discovery paths were not exercised against live providers or feeds. No provider calls, applications, external messages, financial transfers or withdrawals were performed.
+
+**No verified new revenue is claimed.**
