@@ -837,3 +837,35 @@ All scoring inputs in automated tests are supplied fixtures; evidence URLs are v
 - Exact implementation/test head `962253d76c06b964be666d3f2bf3dfb063630932` passed workflow #51358884217 as described above.
 - The README plus canonical progress-record head `c48fb2cc50694c2d16881127e8f5c30676692177` passed [full CI workflow #51359565591](https://github.com/ldc902/AI-ecosystem/actions/runs/51359565591): all five jobs succeeded; backend **1,335 passed, 6 warnings in 70.85 seconds**; SQLite/PostgreSQL migration and recovery, frontend type-check/production/runtime/container, isolated sandbox and public-browser egress checks also passed.
 - The owner directive remains unchanged. `docs/` continues to contain only the mandatory directive and this canonical progress record.
+
+
+## 2026-12-23 scheduled audit: current income states and eco45 head
+
+### Income opportunities and evidence
+
+Connected Gmail search and draft-list operations succeeded. Gmail profile identity resolution returned an empty profile object, so the sending identity is not independently verified. No outgoing message or application was sent in this run.
+
+- **Testlio:** lead = yes; outreach sent = yes (owner-authored inquiry dated 2026-12-21); application submitted = no; acceptance = no; work completed = no; client acceptance = no; payment approved = no; payment initiated = no; funds received = no. The only reply, dated 2026-12-22, is a support notice that response times are delayed from 2026-12-22 through 2026-12-31 and asks users not to submit duplicate tickets. No follow-up was sent. Official guidance says applications are made through the logged-in work board and acceptance may be immediate or after review: [work opportunities](https://support.testlio.com/support/solutions/articles/39000006672-work-opportunities). Approved tasks are paid weekly: [freelancing and payments](https://support.testlio.com/support/solutions/articles/39000006785-freelancing-at-testlio).
+- **Mindrift:** lead = yes; outreach sent = no; application submitted = no; acceptance = no; work completed = no; client acceptance = no; payment approved = no; payment initiated = no; funds received = no. Current official FAQ says all-access tasks are available after account registration, but AI-generated content must not be submitted unless the specific project guidelines explicitly allow it. Payment is twice monthly only for completed and approved tasks. No account, identity step, task or payout method was initiated. Source: [Mindrift FAQ](https://mindrift.ai/faq).
+- **Outlier:** lead = yes; outreach sent = no; application submitted = no; acceptance = no; work completed = no; client acceptance = no; payment approved = no; payment initiated = no; funds received = no. Its official FAQ, last updated 2026-11-17, describes expert onboarding with skill screening and identity verification, and weekly Tuesday payment for completed work through PayPal, AirTM or ACH bank transfer. No owner qualifications, account or payout route are established. Source: [Outlier FAQ](https://outlier.ai/faq).
+- **uTest:** lead = yes; outreach sent = no; application submitted = no; acceptance = no; work completed = no; client acceptance = no; payment approved = no; payment initiated = no; funds received = no. Official support documents PayPal, Payoneer and direct-to-bank transfer powered by Wise, with country-dependent availability, and payments twice monthly. No country eligibility or account payout option was verified. Source: [uTest payment support](https://support.utest.com/csp/csp/csp?id=kb_article_view&sysparm_article=KB0010036).
+- **Payoneer onboarding:** the mailbox contains an email verification message and a later request for additional personal/business information. These are account-onboarding prompts, not income or payment evidence. No codes or links were used and no personal information was submitted.
+
+No trusted payment-provider statement, bank transaction record or reconciled receipt was found in the searched mailbox. **Verified funds received: none.** Forecasts, public pay rates, pending onboarding and potential opportunities are not revenue.
+
+### eco45 repository and CI audit
+
+- Re-read the mandatory owner directive and this sole canonical progress file. The docs directory contains only direct-instructions-from-the-owner.md and eco45-progress.md; the owner directive remains unchanged.
+- Current branch head at audit: 557c4fc2b61a1297961adb9cb4c56ba30c85149c, commit message: “Complete private business deliverable guidance and integration coverage”.
+- PR [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open, draft and unmerged.
+- Branch comparison: 131 commits ahead of current main, 0 behind; merge base d3d126b06947a466c59bb6b853ef632149ad9f75.
+- Latest complete successful workflow for the preceding implementation head 0fe52c166e55e6d6d245971efd9f6fb9eee780b8: [run #51354277581](https://github.com/ldc902/AI-ecosystem/actions/runs/51354277581), all five jobs succeeded; backend 1,324 passed with 6 warnings; database migration/recovery, frontend type-check/build/runtime/container, sandbox and public-browser egress checks passed.
+- Current head 557c4fc2b61a1297961adb9cb4c56ba30c85149c is being validated by [run #51366304156](https://github.com/ldc902/AI-ecosystem/actions/runs/51366304156). At audit time, component detection had passed, while backend, frontend and browser checks were in progress and sandbox was queued. Do not describe this current head as CI-passed until all five jobs complete successfully.
+- Recent work broadens monetization beyond job listings with a diversified revenue strategy contract and a structured business-model evaluator; latest commit adds private business deliverable guidance and integration coverage. These are system capabilities, not proof of customers, contracts, sales or cash.
+- No production deployment, live marketplace application, accepted assignment, external contract, payment or transfer was performed.
+
+### Owner-only blockers and next step
+
+Mailbox search/draft access is available, but Gmail profile identity resolution returned no fields. The existing Testlio support reply says response delays continue through 2026-12-31 and requests no duplicate tickets; no follow-up is appropriate during that period. Mindrift explicitly restricts AI-generated submissions unless a task permits them. Outlier and uTest require owner-specific onboarding/eligibility and payout checks. No application can truthfully be submitted without owner-controlled account, profile and verification steps.
+
+The next engineering priority remains operational integration of the evidence-preserving revenue strategy and business-model evaluator with provider adapters, agent execution, private deliverable storage and client/payment lifecycle. Preserve the state separation: lead, outreach, application, acceptance, completion, client acceptance, payment approval, payment initiation and receipt. A receipt must be supported by trusted provider or bank evidence. No spend, fee, contract, identity/tax attestation, or money movement is authorized.
