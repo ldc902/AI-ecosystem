@@ -235,7 +235,7 @@ jobs:
                   revision = await connection.fetchval(
                       "SELECT version_num FROM alembic_version"
                   )
-                  assert revision == "0068_workspace_product_commercial_pilots", revision
+                  assert revision == "0069_product_channel_performance", revision
               finally:
                   await connection.close()
 
@@ -316,7 +316,7 @@ jobs:
                       "WHERE table_name = 'alembic_version' "
                       "AND column_name = 'version_num'"
                   )
-                  assert revision == "0068_workspace_product_commercial_pilots", revision
+                  assert revision == "0069_product_channel_performance", revision
                   assert column_length == 128, column_length
                   auto_spawn_type = await connection.fetchval(
                       "SELECT data_type FROM information_schema.columns "
