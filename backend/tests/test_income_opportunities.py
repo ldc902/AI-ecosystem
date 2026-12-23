@@ -4,6 +4,7 @@ from app.income_opportunities import (
     INCOME_ACTIVITY_CATEGORIES,
     INCOME_DISCOVERY_PRINCIPLES,
     build_income_discovery_contract,
+    build_revenue_strategy_contract,
     classify_income_activity_categories,
     is_income_related_task,
     evaluate_income_opportunity,
@@ -90,7 +91,36 @@ def test_contract_does_not_claim_score_proves_realized_income():
     contract = build_income_discovery_contract("Earn money in any lawful way.")
     assert "cash actually received" in contract
     assert "not authorization" in contract
+    assert "Diversified revenue strategy" in contract
+    assert "3–5 materially different revenue models" in contract
+    assert "verified net profit" in contract
     assert len(INCOME_DISCOVERY_PRINCIPLES) >= 7
+
+
+def test_revenue_strategy_contract_compares_independent_business_models():
+    contract = build_revenue_strategy_contract("Build a business that can generate recurring income.")
+    for phrase in (
+        "Software and SaaS",
+        "Digital products and intellectual property",
+        "Productized services",
+        "Commerce and distribution",
+        "Marketplace and brokerage",
+        "Partnerships, affiliates, content, and licensing",
+        "buyer/user",
+        "source-backed demand evidence",
+        "contribution margin",
+        "validation experiment",
+        "Unknown inputs remain unknown",
+        "verified net profit",
+    ):
+        assert phrase in contract
+    assert "Employment and paid contracts" not in contract
+
+
+def test_revenue_strategy_includes_employment_only_when_task_requests_paid_work():
+    contract = build_revenue_strategy_contract("Find paid jobs and remote contract work.")
+    assert "Employment and paid contracts" in contract
+    assert "owning or building a business" in contract
 
 
 
@@ -107,6 +137,9 @@ def test_income_intent_detects_more_everyday_work_and_side_income_phrases(task):
 
 def test_income_intent_detects_english_non_business_goals():
     assert is_income_related_task("Find paid work without starting a business.")
+    assert is_income_related_task("I want to start a SaaS business.")
+    assert is_income_related_task("Find business ideas I can launch with a digital product.")
+    assert is_income_related_task("Build and monetize a software product.")
     assert not is_income_related_task("Explain how photosynthesis works.")
 
 @pytest.mark.parametrize(
@@ -163,9 +196,11 @@ def test_income_research_query_anchors_short_goals_to_actionable_opportunities()
     query = build_income_research_query("Let's make money", "Let's make money")
     assert "User income goal: Let's make money" in query
     assert "actionable, lawful, current ways to earn income" in query
-    assert "remote jobs" in query
-    assert "payout methods" in query
-    assert "rather than entertainment or media-title matches" in query
+    assert "Do not default to" in query
+    assert "software or SaaS" in query
+    assert "commerce and distribution" in query
+    assert "buyer and demand evidence" in query
+    assert "payout availability" in query
 
     documentary_drift = build_income_research_query(
         "Let's make money",
@@ -179,6 +214,7 @@ def test_income_research_query_anchors_short_goals_to_actionable_opportunities()
         "Remote jobs in film production with salary and applicant eligibility",
     )
     assert "Research direction: Remote jobs in film production" in relevant_film_jobs
+    assert "explicitly requested paid-work" in relevant_film_jobs
 
 
 @pytest.mark.parametrize(

@@ -789,3 +789,21 @@ Exact implementation and regression-test CI results will be recorded after valid
 - The docs directory contains only the mandatory owner directive and eco45-progress.md; no obsolete progress records remain.
 - PR #88 is still open and draft. No merge, production deployment, external applications, outreach or financial action was performed. **No verified revenue is claimed.**
 
+## 2026-12-23 implementation: diversified revenue strategy engine
+
+The previous income-research contract listed several income categories, but the generated research query still foregrounded remote job listings. That bias did not reflect the intended broader objective of creating and operating diverse revenue-generating products and businesses.
+
+- Added a kernel-level diversified revenue strategy contract to the existing income task context. For broad income goals it asks agents to shortlist 3–5 materially different paths, including software/SaaS, digital products and IP, productized services, commerce/distribution, marketplace/brokerage, partnerships/affiliates/content/licensing, and resource/infrastructure provision. Paid jobs and contracts are included as a distinct path when the user explicitly requests paid work.
+- Requires each candidate to identify a real buyer, source-backed demand, problem and alternative, value proposition, monetization event/pricing unit, acquisition channel, delivery plan, setup and recurring costs, variable costs/contribution margin, time to first sale and cash, competition, rights/compliance, payout terms, and the next low-cost validation experiment.
+- Separates sourced opportunities from agent-generated business hypotheses. Agents must label uncertainty, keep unknown economics unknown, compare cash requirements/repeatability/scalability and downside, and track the progression from hypothesis through buyer validation, delivery, receivable, reconciled cash and verified net profit.
+- The kernel now instructs agents not to stop at a list of job openings: create an executable plan for a product, service or business deliverable when available tools permit, while still respecting credentials, permissions, budget and external-action approval requirements.
+- Rebalanced build_income_research_query: broad monetization goals now research diverse product, service, commerce, marketplace, partner, content and licensing opportunities instead of defaulting to job boards. Job-focused queries still prioritize paid-work sources when the user asks for them.
+- Expanded income-intent detection to recognize explicit business-building requests such as starting or launching a business or SaaS product. Ordinary software/product tasks that are not monetization requests remain outside the income workflow.
+- Added unit tests for business-model breadth, the separation of paid-work intent, explicit SaaS/business intent, and broad-versus-job-specific research guidance. The orchestrator already injects build_income_discovery_contract during its mandatory pre-action planning phase, so the new strategy contract is shared across independent and connected agents without adding a second orchestration path.
+
+This is a planning and research capability improvement, not proof that any model has customers, product-market fit or revenue. No prospects were contacted, no content was published, no inventory or subscriptions were purchased, no contracts were accepted and no funds were transferred. No verified revenue is claimed.
+
+### Verification
+- Implementation and test validation: pending CI for the new commit.
+- Final README and canonical progress-head validation: pending CI.
+- The owner directive is preserved unchanged. The docs directory continues to contain only the mandatory directive and this single canonical progress record. No older progress record is reintroduced.
