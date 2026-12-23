@@ -708,3 +708,20 @@ The exact implementation head `599184b3ae48d297ddab4ad9a9e4006ae3424e99` passed 
 - The readiness and income discovery paths were not exercised against live providers or feeds. No provider calls, applications, external messages, financial transfers or withdrawals were performed.
 
 **No verified new revenue is claimed.**
+
+
+## 2026-12-23 implementation: concurrency-safe payout transaction processing
+
+### First-time credit and reversal webhooks are serialized
+
+The reversal-aware ledger still had an empty-set race: `SELECT ... FOR UPDATE` cannot lock a provider transaction when neither event has inserted a ledger row yet. Two concurrent first-time webhooks for the same transaction could therefore both inspect an empty history and commit contradictory transaction states.
+
+- Added `IncomeLedgerTransactionGuard`, keyed by the provider and provider transaction ID, with Alembic migration `0066_income_transaction_guards`.
+- Each authenticated payout event now performs an idempotent dialect-specific insert into the guard table and then selects that exact guard row `FOR UPDATE` before reading or changing provider-event history. The lock stays within the caller's event transaction and serializes both existing and first-time transaction events.
+- PostgreSQL uses its native `INSERT ... ON CONFLICT DO NOTHING` followed by a row lock. SQLite uses the corresponding atomic upsert and its serialized write transaction. Unsupported database dialects fail closed rather than silently processing unguarded financial events.
+- Added concurrent first-credit/first-reversal integration tests using separate database sessions against both a file-backed SQLite database and the PostgreSQL service in CI. Both tests verify that two committed events for the same transaction finish with a reversed current state, while preserving the original credit's verified evidence and excluding the amount from cash-in totals.
+- Updated the CI migration-head checks to expect revision `0066_income_transaction_guards`, and documented the transaction lock in the README.
+
+Exact implementation and test head `4ca9c12b85830383e838f74ddd2d31e3cdb33049` passed full CI workflow [#51340489699](https://github.com/ldc902/AI-ecosystem/actions/runs/51340489699). All five jobs passed: component detection; backend tests and SQLite/PostgreSQL migrations/recovery; Next.js type-check, production build, runtime and container/API-proxy checks; isolated sandbox policy; and DNS-pinned public-browser/no-direct-egress validation. Backend: **1,319 passed, 6 warnings in 47.91 seconds**. The logs explicitly show both the SQLite and PostgreSQL concurrent reversal tests passed.
+
+This is transaction-state consistency work, not a new payment-provider integration. It does not create or initiate payments, applications, external messages, refunds, transfers or withdrawals. No live payment-provider/webhook traffic was used. **No verified new revenue is claimed.**
