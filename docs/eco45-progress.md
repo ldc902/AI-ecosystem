@@ -900,3 +900,12 @@ The exact current parent branch snapshot `75f7f9e725304e699f124e3ba921eb779ee7b5
 - Isolated sandbox policy and DNS-pinned public-browser/no-direct-egress checks: passed.
 
 This validates the current branch implementation and tests, not a live business. The private bundle remains an internal artifact until separately tested and validated. No product-market fit, buyer commitment, paying customer, sale, received income or verified profit is claimed.
+
+### Final documentation-head CI and retry
+
+The latest README/progress-record commit at the time, `289918914f0c2900dd1b136209863fd8f65a1826`, was checked by [workflow #51367463013](https://github.com/ldc902/AI-ecosystem/actions/runs/51367463013). The first attempt failed only at the existing `test_independent_dag_branches_execute_concurrently_before_fan_in` assertion (`max_active_calls` observed as 1 instead of the expected minimum of 2); the other four jobs passed. The failed backend job was rerun without changing code or tests. **Attempt 2 completed successfully and the overall workflow is green**:
+
+- All five jobs passed: affected-component detection, backend, frontend production/runtime/container, isolated sandbox, and isolated public-browser egress.
+- Backend: **1,348 passed, 6 warnings in 56.89 seconds**.
+- SQLite/PostgreSQL migration and recovery checks passed.
+- No unrelated concurrency-test change was made; the initial scheduling assertion did not reproduce on the retry.
