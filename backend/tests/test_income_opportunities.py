@@ -174,6 +174,12 @@ def test_paid_work_contract_does_not_force_an_unrelated_business_product():
     assert "NEW private validation bundle" not in contract
 
 
+def test_paid_work_without_job_word_does_not_force_business_product_creation():
+    contract = build_revenue_strategy_contract("Find paid work without starting a business.")
+    assert "do not create an unrelated speculative" in contract
+    assert "NEW private validation bundle" not in contract
+
+
 
 @pytest.mark.parametrize(
     "task",

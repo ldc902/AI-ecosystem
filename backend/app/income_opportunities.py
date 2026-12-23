@@ -330,7 +330,7 @@ def build_revenue_strategy_contract(task: str) -> str:
     normalized = " ".join(str(task or "").split())
     explicit_paid_work = bool(re.search(
         r"\b(?:job|jobs|employment|salary|wage|freelance|freelancer|contract work|"
-        r"client work|paid task|microtask|bounty|paid research|paid testing)\b",
+        r"client work|paid work|paid tasks?|microtasks?|bount(?:y|ies)|paid research|paid testing)\b",
         normalized,
         re.IGNORECASE,
     ))
