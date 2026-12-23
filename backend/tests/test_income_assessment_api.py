@@ -1323,14 +1323,6 @@ def test_invoice_partial_and_full_reconciliation_use_verified_unclaimed_receipts
     assert second.income_opportunity_id == lead.id
 
 
-@pytest.mark.parametrize(
-    "overrides",
-    [
-        {"signature_verified": False},
-        {"actual_income_verified": False},
-        {"status": "pending"},
-    ],
-)
 def test_invoice_reconciliation_excludes_reversed_history_when_accepting_replacement_receipt():
     lead, session, _ = _completed_delivery_opportunity()
     _prepare_approve_and_issue_invoice(lead, session)
@@ -1393,6 +1385,14 @@ def test_invoice_reconciliation_excludes_reversed_history_when_accepting_replace
     assert lead.actual_income_verified is True
 
 
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"signature_verified": False},
+        {"actual_income_verified": False},
+        {"status": "pending"},
+    ],
+)
 def test_invoice_reconciliation_rejects_unverified_or_unsettled_receipts(overrides):
     lead, session, _ = _completed_delivery_opportunity()
     _prepare_approve_and_issue_invoice(lead, session)
