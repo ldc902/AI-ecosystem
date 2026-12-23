@@ -325,6 +325,15 @@ def test_readiness_endpoint_reports_real_private_repository_coverage(monkeypatch
     assert response.status_code == 200
     assert report["status"] == "ready"
     assert report["execution_ready"] is True
+    assert report["checks"]["job_search"] == {
+        "adapter_status": "available",
+        "available_sources": list(BUILT_IN_JOB_SEARCH_SOURCES),
+        "authentication_required": False,
+        "explicit_job_search_intent_required": True,
+        "scan_readiness_status": "ready",
+        "scan_ready": True,
+        "live_connectivity": "not_tested",
+    }
     assert report["checks"]["agent_kernel"]["enabled_agents"] == 4
     assert report["checks"]["model_providers"] == {
         "status": "configured",
