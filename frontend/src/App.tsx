@@ -8504,7 +8504,6 @@ function ProductValidationPanel ({ product }: { product: WorkspaceProductDetail 
   }
 
   const positiveCount = events.filter(item => item.outcome === 'positive').length
-  const neutralCount = events.filter(item => item.outcome === 'neutral' || item.outcome === 'inconclusive').length
   const negativeCount = events.filter(item => item.outcome === 'negative').length
   const representedBuyers = events.reduce((total, item) => total + item.buyer_count, 0)
 

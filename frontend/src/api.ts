@@ -221,9 +221,10 @@ export type ProductValidationEvidenceInput = {
   owner_confirmed: true;
 };
 
-export type ProductValidationEvidence = ProductValidationEvidenceInput & {
+export type ProductValidationEvidence = Omit<ProductValidationEvidenceInput, "occurred_at"> & {
   id: string;
   product_id: string;
+  occurred_at: string;
   recorded_at: string;
   event_source: "owner_attestation";
 };
