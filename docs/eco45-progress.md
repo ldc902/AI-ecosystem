@@ -933,3 +933,12 @@ Exact code and CI head `9593b9a0b45008b3237f83ea0768e5bd1e5015a1` passed [full C
 - Isolated sandbox policy and DNS-pinned public-browser/no-direct-egress checks passed.
 
 This is a verified evidence-capture capability, not verified demand or revenue. The next engineering step is a controlled, explicit bridge from a real accepted paid pilot/commitment to the existing delivery and invoicing lifecycle, then to the authenticated receipt ledger; exploratory positive feedback must never trigger that transition automatically.
+
+### Exact documentation-head CI verification
+
+README and the canonical progress record at `ae74af20be921cfdcb49cf97718f3d32b1fbfbf0` passed [full CI workflow #51372911216](https://github.com/ldc902/AI-ecosystem/actions/runs/51372911216). **All five jobs succeeded**: changed-component detection; backend; frontend type-check/production/runtime/container; isolated sandbox; and isolated public-browser DNS-pinned/no-direct-egress verification.
+
+- Backend: **1,355 passed, 6 warnings in 65.09 seconds**.
+- SQLite migration, repeated PostgreSQL migration, partial migration recovery and legacy Alembic-version upgrade passed with revision `0067_product_validation_evidence`.
+- The backend validation-evidence API/schema/migration tests and frontend Buyer evidence log were included in the successful run.
+- This exact-head pass validates implementation, documentation and test workflow. It does not validate live buyers, demand, product-market fit or revenue.
