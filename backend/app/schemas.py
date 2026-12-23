@@ -1392,6 +1392,115 @@ class WorkspaceProductValidationEvidenceOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class WorkspaceProductCommercialPilotIn(BaseModel):
+    agreement_reference: str = Field(min_length=2, max_length=120)
+    title: str = Field(min_length=3, max_length=240)
+    buyer_segment: str = Field(min_length=2, max_length=200)
+    scope_of_work: str = Field(min_length=20, max_length=5000)
+    amount: Decimal = Field(gt=0, le=Decimal("1000000000000000"), max_digits=24, decimal_places=6)
+    currency: str = Field(min_length=3, max_length=3)
+    payment_terms: str = Field(min_length=5, max_length=1000)
+    milestones: list[str] = Field(min_length=1, max_length=12)
+    accepted_at: datetime
+    evidence_note: str = Field(min_length=20, max_length=2000)
+    evidence_url: str | None = Field(default=None, max_length=2000)
+    owner_confirmed: bool
+
+    @field_validator("agreement_reference")
+    @classmethod
+    def clean_commercial_pilot_reference(cls, value: str) -> str:
+        return _clean_text(value, "Agreement reference", 2)
+
+    @field_validator("title", "buyer_segment", "scope_of_work", "payment_terms", "evidence_note")
+    @classmethod
+    def clean_commercial_pilot_text(cls, value: str, info) -> str:
+        minimums = {
+            "title": 3, "buyer_segment": 2, "scope_of_work": 20,
+            "payment_terms": 5, "evidence_note": 20,
+        }
+        cleaned = _clean_text(value, info.field_name.replace("_", " ").title(), minimums[info.field_name])
+        if info.field_name == "buyer_segment" and (
+            re.search(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b", cleaned)
+            or re.search(r"(?:\+?\d[\d .()/-]{6,}\d)", cleaned)
+        ):
+            raise ValueError("Use an anonymised buyer segment; do not store buyer contact details.")
+        return cleaned
+
+    @field_validator("currency")
+    @classmethod
+    def normalize_commercial_pilot_currency(cls, value: str) -> str:
+        cleaned = value.strip().upper()
+        if len(cleaned) != 3 or not cleaned.isalpha():
+            raise ValueError("Commercial pilot currency must be a three-letter code.")
+        return cleaned
+
+    @field_validator("milestones")
+    @classmethod
+    def clean_commercial_pilot_milestones(cls, value: list[str]) -> list[str]:
+        cleaned = [" ".join(item.split()) for item in value if isinstance(item, str) and item.strip()]
+        if not cleaned or len(cleaned) > 12 or any(len(item) > 240 for item in cleaned):
+            raise ValueError("Provide 1 to 12 non-empty milestones, each no longer than 240 characters.")
+        return cleaned
+
+    @field_validator("accepted_at")
+    @classmethod
+    def commercial_pilot_acceptance_has_timezone(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Paid-pilot acceptance time must include a timezone.")
+        return value.astimezone(timezone.utc)
+
+    @field_validator("evidence_url")
+    @classmethod
+    def validate_commercial_pilot_evidence_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        try:
+            parsed = urlsplit(cleaned)
+            hostname = (parsed.hostname or "").rstrip(".").casefold()
+            _ = parsed.port
+        except ValueError as exc:
+            raise ValueError("Agreement evidence URL must be a safe public HTTPS URL.") from exc
+        if (
+            parsed.scheme != "https" or not hostname or parsed.username or parsed.password
+            or parsed.query or parsed.fragment or hostname == "localhost"
+            or hostname.endswith((".localhost", ".local", ".internal"))
+        ):
+            raise ValueError("Agreement evidence URL must be HTTPS without credentials, query strings or fragments.")
+        try:
+            address = ipaddress.ip_address(hostname)
+        except ValueError:
+            address = None
+        if address is not None and (
+            address.is_private or address.is_loopback or address.is_link_local
+            or address.is_multicast or address.is_reserved or address.is_unspecified
+        ):
+            raise ValueError("Private or non-public agreement evidence URLs are not accepted.")
+        return cleaned
+
+
+class WorkspaceProductCommercialPilotOut(BaseModel):
+    id: str
+    product_id: str
+    income_opportunity_id: str
+    agreement_reference: str
+    title: str
+    buyer_segment: str
+    scope_of_work: str
+    amount: Decimal
+    currency: str
+    payment_terms: str
+    milestones: list[str]
+    accepted_at: datetime
+    evidence_note: str
+    evidence_url: str | None
+    owner_confirmed: bool
+    event_source: str
+    recorded_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class WorkspaceProductFileDeleteItem(BaseModel):
     product_id: str = Field(min_length=1, max_length=36)
     path: str = Field(min_length=1, max_length=240)

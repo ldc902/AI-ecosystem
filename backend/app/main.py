@@ -12,7 +12,7 @@ import mimetypes
 import re
 import secrets
 from urllib.parse import urlencode
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import httpx
 
@@ -41,6 +41,7 @@ from app.models import (
     ServiceNotification, WorkflowDiagram, WorkflowSession, WorkspaceAgentConfiguration, WorkspaceAsset,
     WorkspaceProduct, WorkspaceRepository, WorkspaceRepositoryFile, WorkspaceOAuthAccount,
     WorkspaceProductValidationEvidence,
+    WorkspaceProductCommercialPilot,
     IncomeOpportunityLead,
     IncomeLedgerEntry,
 )
@@ -110,6 +111,8 @@ from app.schemas import (
     WorkspaceProductSummaryOut,
     WorkspaceProductValidationEvidenceIn,
     WorkspaceProductValidationEvidenceOut,
+    WorkspaceProductCommercialPilotIn,
+    WorkspaceProductCommercialPilotOut,
     WorkspaceAssetSummaryOut,
     WorkspaceRepositoryCreate,
     WorkspaceRepositoryFileOut,
@@ -5579,6 +5582,275 @@ async def record_workspace_product_validation_evidence(
         raise HTTPException(status_code=409, detail="The validation evidence could not be recorded.") from exc
     await session.refresh(evidence)
     return evidence
+
+
+@app.get(
+    "/api/v1/products/{product_id}/commercial-pilots",
+    response_model=list[WorkspaceProductCommercialPilotOut],
+)
+async def list_workspace_product_commercial_pilots(
+    product_id: str,
+    limit: int = 50,
+    session: AsyncSession = Depends(get_session),
+):
+    """List owner-attested paid pilots linked to one agent-owned private product."""
+    if not 1 <= limit <= 100:
+        raise HTTPException(status_code=400, detail="Commercial-pilot limit must be between 1 and 100.")
+    product = await session.get(WorkspaceProduct, product_id)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found.")
+    if not product.created_by_agent_id:
+        raise HTTPException(
+            status_code=409,
+            detail="Commercial pilots require a product assigned to an agent's private workspace.",
+        )
+    statement = (
+        select(WorkspaceProductCommercialPilot)
+        .where(WorkspaceProductCommercialPilot.product_id == product_id)
+        .order_by(
+            WorkspaceProductCommercialPilot.accepted_at.desc(),
+            WorkspaceProductCommercialPilot.recorded_at.desc(),
+        )
+        .limit(limit)
+    )
+    return list((await session.scalars(statement)).all())
+
+
+@app.post(
+    "/api/v1/products/{product_id}/commercial-pilots",
+    response_model=WorkspaceProductCommercialPilotOut,
+    status_code=201,
+)
+async def record_workspace_product_commercial_pilot(
+    product_id: str,
+    payload: WorkspaceProductCommercialPilotIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """Record an already accepted paid pilot and connect it to normal delivery/invoicing."""
+    product = await session.get(WorkspaceProduct, product_id, with_for_update=True)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found.")
+    if not product.created_by_agent_id:
+        raise HTTPException(
+            status_code=409,
+            detail="Commercial pilots require a product assigned to an agent's private workspace.",
+        )
+    if payload.owner_confirmed is not True:
+        raise HTTPException(
+            status_code=422,
+            detail="Explicit owner confirmation of an already accepted paid agreement is required.",
+        )
+
+    canonical_reference = payload.agreement_reference.casefold()
+    pilot_id = str(uuid5(
+        NAMESPACE_URL,
+        f"ai-ecosystem:product-commercial-pilot:{product.id}:{canonical_reference}",
+    ))
+    existing = await session.get(WorkspaceProductCommercialPilot, pilot_id)
+    if existing is not None:
+        existing_accepted_at = existing.accepted_at
+        if existing_accepted_at.tzinfo is None:
+            existing_accepted_at = existing_accepted_at.replace(tzinfo=timezone.utc)
+        else:
+            existing_accepted_at = existing_accepted_at.astimezone(timezone.utc)
+        same_terms = (
+            existing.product_id == product.id
+            and existing.agreement_reference.casefold() == canonical_reference
+            and existing.title == payload.title
+            and existing.buyer_segment == payload.buyer_segment
+            and existing.scope_of_work == payload.scope_of_work
+            and Decimal(str(existing.amount)) == payload.amount
+            and existing.currency == payload.currency
+            and existing.payment_terms == payload.payment_terms
+            and list(existing.milestones or []) == payload.milestones
+            and existing_accepted_at == payload.accepted_at
+            and existing.evidence_note == payload.evidence_note
+            and existing.evidence_url == payload.evidence_url
+            and existing.owner_confirmed is True
+        )
+        if same_terms:
+            return existing
+        raise HTTPException(
+            status_code=409,
+            detail="This product already has a paid pilot with that agreement reference and different terms.",
+        )
+
+    lead_id = hashlib.sha256(
+        f"ai-ecosystem:product-commercial-pilot:{product.id}:{pilot_id}".encode("utf-8")
+    ).hexdigest()
+    if await session.get(IncomeOpportunityLead, lead_id) is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="A conflicting income workflow already uses this commercial-pilot reference.",
+        )
+
+    recorded_at = datetime.now(timezone.utc)
+    accepted_at = payload.accepted_at.astimezone(timezone.utc)
+    attempt_id = str(uuid4())
+    amount_text = format(payload.amount, "f")
+    private_destination = f"private-product-pilot://{pilot_id}"
+    preparation = {
+        "destination_url": private_destination,
+        "recipient_name": payload.buyer_segment,
+        "subject": payload.title,
+        "proposed_compensation": f"{payload.currency} {amount_text}",
+        "payment_terms": payload.payment_terms,
+        "opening": (
+            "The owner reports that this paid pilot has already been accepted by the buyer. "
+            "The ecosystem did not send the proposal or contact the buyer."
+        ),
+        "proposal_body": payload.scope_of_work,
+        "delivery_plan": (
+            "Deliver the owner-recorded accepted scope through the agreed milestones. "
+            "Record evidence for each milestone before preparing an invoice."
+        ),
+        "milestones": list(payload.milestones),
+        "risks_and_assumptions": (
+            "Acceptance is owner-attested, not independently verified. Contract value is "
+            "not earned cash; only a reconciled trusted receipt can establish received income."
+        ),
+    }
+    draft_hash = _income_opportunity_preparation_hash(preparation)
+    attempt = {
+        "attempt_id": attempt_id,
+        "draft_hash": draft_hash,
+        "destination_url": private_destination,
+        "status": "owner_reported_submitted",
+        "started_at": accepted_at.isoformat(),
+        "owner_confirmed": True,
+        "evidence_note": payload.evidence_note,
+        "external_submission_performed": True,
+        "outcome": "submitted",
+        "reported_at": accepted_at.isoformat(),
+        "outcome_evidence": payload.evidence_note,
+        "outcome_source": "owner_attestation",
+        "submission_method": "owner_reported_external_agreement",
+    }
+    preparation.update({
+        "version": 1,
+        "draft_hash": draft_hash,
+        "prepared_at": accepted_at.isoformat(),
+        "approval": {
+            "status": "consumed_for_handoff",
+            "owner_confirmed": True,
+            "draft_hash": draft_hash,
+            "destination_url": private_destination,
+            "evidence_note": "Owner confirmed that the exact paid-pilot agreement was accepted.",
+            "approved_at": accepted_at.isoformat(),
+            "scope": "Record an already accepted paid pilot; no outbound submission.",
+            "submission_performed": False,
+            "consumed_at": accepted_at.isoformat(),
+            "attempt_id": attempt_id,
+        },
+        "approval_history": [],
+        "submission_attempt": attempt,
+        "submission_attempts": [attempt],
+    })
+    acceptance = {
+        "response_id": str(uuid4()),
+        "attempt_id": attempt_id,
+        "response": "accepted",
+        "owner_confirmed": True,
+        "evidence_note": payload.evidence_note,
+        "recorded_at": recorded_at.isoformat(),
+        "response_source": "owner_attestation",
+        "acceptance_type": "already_accepted_paid_pilot",
+    }
+    pilot_assessment = {
+        "version": 1,
+        "assessment_status": "incomplete",
+        "missing_fields": ["estimated_hours", "direct_cost", "platform_fees", "delivery_effort"],
+        "inputs": {
+            "source_verified": False,
+            "acceptance_source": "owner_attestation",
+            "amount_is_contract_value_not_received_cash": True,
+        },
+        "score": None,
+        "actual_income_verified": False,
+        "score_is_not_authorization": True,
+        "commercial_origin": "private_workspace_product",
+        "product_id": product.id,
+        "commercial_pilot": {
+            "pilot_id": pilot_id,
+            "agreement_reference": payload.agreement_reference,
+            "title": payload.title,
+            "buyer_segment": payload.buyer_segment,
+            "scope_of_work": payload.scope_of_work,
+            "amount": amount_text,
+            "currency": payload.currency,
+            "payment_terms": payload.payment_terms,
+            "milestones": list(payload.milestones),
+            "accepted_at": accepted_at.isoformat(),
+            "owner_confirmed": True,
+            "event_source": "owner_attestation",
+        },
+        "preparation": preparation,
+        "client_response": acceptance,
+        "client_response_history": [acceptance],
+    }
+    lead = IncomeOpportunityLead(
+        id=lead_id,
+        name=payload.title,
+        category="product_pilot",
+        source_name="private_product_commercial_pilot",
+        source_url="",
+        evidence_id=pilot_id,
+        evidence_title="Owner-attested accepted paid pilot",
+        evidence_excerpt=payload.evidence_note,
+        published_at=None,
+        expires_at=None,
+        expires_at_utc=None,
+        gross_payout=payload.amount,
+        payout_currency=payload.currency,
+        estimated_hours=None,
+        payment_terms=payload.payment_terms,
+        payment_timing=None,
+        eligibility="Already accepted according to owner attestation; not independently verified.",
+        location=None,
+        required_capabilities=[],
+        economics_complete=False,
+        status="accepted",
+        actual_income_verified=False,
+        assessment=pilot_assessment,
+        assessment_evidence=payload.evidence_note,
+        assessed_at=accepted_at,
+        first_run_id=None,
+        last_run_id=None,
+        discovered_at=accepted_at,
+        last_seen_at=accepted_at,
+        created_at=recorded_at,
+        updated_at=recorded_at,
+    )
+    pilot = WorkspaceProductCommercialPilot(
+        id=pilot_id,
+        product_id=product.id,
+        income_opportunity_id=lead_id,
+        agreement_reference=payload.agreement_reference,
+        title=payload.title,
+        buyer_segment=payload.buyer_segment,
+        scope_of_work=payload.scope_of_work,
+        amount=payload.amount,
+        currency=payload.currency,
+        payment_terms=payload.payment_terms,
+        milestones=list(payload.milestones),
+        accepted_at=accepted_at,
+        evidence_note=payload.evidence_note,
+        evidence_url=payload.evidence_url,
+        owner_confirmed=True,
+        event_source="owner_attestation",
+    )
+    session.add(lead)
+    session.add(pilot)
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="The paid pilot conflicted with an existing agreement reference; refresh and review its status.",
+        ) from exc
+    await session.refresh(pilot)
+    return pilot
 
 
 @app.patch(

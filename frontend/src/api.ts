@@ -229,6 +229,31 @@ export type ProductValidationEvidence = Omit<ProductValidationEvidenceInput, "oc
   event_source: "owner_attestation";
 };
 
+export type ProductCommercialPilotInput = {
+  agreement_reference: string;
+  title: string;
+  buyer_segment: string;
+  scope_of_work: string;
+  amount: string;
+  currency: string;
+  payment_terms: string;
+  milestones: string[];
+  accepted_at: string;
+  evidence_note: string;
+  evidence_url: string | null;
+  owner_confirmed: true;
+};
+
+export type ProductCommercialPilot = Omit<ProductCommercialPilotInput, "amount"> & {
+  amount: string | number;
+  id: string;
+  product_id: string;
+  income_opportunity_id: string;
+  event_source: "owner_attestation";
+  recorded_at: string;
+};
+
+
 export type WorkspaceRepositoryFile = {
   path: string;
   mime_type: string;
@@ -1267,6 +1292,15 @@ export const api = {
   recordProductValidationEvidence: (id: string, body: ProductValidationEvidenceInput) =>
     request<ProductValidationEvidence>(
       "/products/" + encodeURIComponent(id) + "/validation-evidence",
+      { method: "POST", body: JSON.stringify(body) }
+    ),
+  productCommercialPilots: (id: string) =>
+    request<ProductCommercialPilot[]>(
+      "/products/" + encodeURIComponent(id) + "/commercial-pilots?limit=100"
+    ),
+  createProductCommercialPilot: (id: string, body: ProductCommercialPilotInput) =>
+    request<ProductCommercialPilot>(
+      "/products/" + encodeURIComponent(id) + "/commercial-pilots",
       { method: "POST", body: JSON.stringify(body) }
     ),
   renameProductFile: (id: string, body: { old_path: string; new_path: string }) =>

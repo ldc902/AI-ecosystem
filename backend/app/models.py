@@ -399,6 +399,46 @@ class WorkspaceProductValidationEvidence(Base):
     )
 
 
+class WorkspaceProductCommercialPilot(Base):
+    """Owner-attested accepted paid pilot linked to the standard delivery/invoice workflow."""
+
+    __tablename__ = "workspace_product_commercial_pilots"
+    __table_args__ = (
+        UniqueConstraint("product_id", "agreement_reference", name="uq_product_commercial_pilot_reference"),
+        UniqueConstraint("income_opportunity_id", name="uq_product_commercial_pilot_income_opportunity"),
+        Index("ix_product_commercial_pilots_product_accepted", "product_id", "accepted_at"),
+        CheckConstraint("amount > 0", name="ck_product_commercial_pilot_positive_amount"),
+        CheckConstraint(
+            "length(currency) = 3 AND currency = upper(currency)",
+            name="ck_product_commercial_pilot_currency",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    product_id: Mapped[str] = mapped_column(ForeignKey("workspace_products.id", ondelete="CASCADE"), nullable=False)
+    income_opportunity_id: Mapped[str] = mapped_column(
+        ForeignKey("income_opportunity_leads.id", ondelete="RESTRICT"), nullable=False
+    )
+    agreement_reference: Mapped[str] = mapped_column(String(120), nullable=False)
+    title: Mapped[str] = mapped_column(String(240), nullable=False)
+    buyer_segment: Mapped[str] = mapped_column(String(200), nullable=False)
+    scope_of_work: Mapped[str] = mapped_column(Text, nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(24, 6), nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    payment_terms: Mapped[str] = mapped_column(String(1000), nullable=False)
+    milestones: Mapped[list] = mapped_column(JSON, nullable=False)
+    accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    evidence_note: Mapped[str] = mapped_column(Text, nullable=False)
+    evidence_url: Mapped[str | None] = mapped_column(String(2000), nullable=True)
+    owner_confirmed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    event_source: Mapped[str] = mapped_column(
+        String(32), default="owner_attestation", server_default="owner_attestation", nullable=False
+    )
+    recorded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, server_default=func.now(), nullable=False
+    )
+
+
 class WorkspaceAsset(Base):
     """Binary image, video or audio assets returned by agent-connected services."""
 

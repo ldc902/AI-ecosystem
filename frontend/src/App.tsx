@@ -100,6 +100,8 @@ import {
   type ProductValidationEvidenceEventType,
   type ProductValidationEvidenceInput,
   type ProductValidationEvidenceOutcome,
+  type ProductCommercialPilot,
+  type ProductCommercialPilotInput,
   type WorkspaceRepositorySummary,
   type WorkspaceAssetSummary,
   type Metrics,
@@ -8454,8 +8456,29 @@ function WorkspaceResourceIcon({ kind, size = 15 }: { kind: WorkspaceResourceKin
 }
 
 
+function localDateTimeInputValue () {
+  const value = new Date()
+  value.setMinutes(value.getMinutes() - value.getTimezoneOffset())
+  return value.toISOString().slice(0, 16)
+}
+
 function ProductValidationPanel ({ product }: { product: WorkspaceProductDetail }) {
   const [events, setEvents] = useState<ProductValidationEvidence[]>([])
+  const [pilots, setPilots] = useState<ProductCommercialPilot[]>([])
+  const [pilotDraft, setPilotDraft] = useState({
+    agreement_reference: '',
+    title: '',
+    buyer_segment: '',
+    scope_of_work: '',
+    amount: '',
+    currency: 'USD',
+    payment_terms: '',
+    milestones: '',
+    accepted_at: localDateTimeInputValue(),
+    evidence_note: '',
+    evidence_url: '',
+    owner_confirmed: false
+  })
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -8475,7 +8498,14 @@ function ProductValidationPanel ({ product }: { product: WorkspaceProductDetail 
     setLoading(true)
     setError('')
     try {
-      setEvents(await api.productValidationEvidence(product.id))
+      const [validationEvents, commercialPilots] = await Promise.all([
+        api.productValidationEvidence(product.id),
+        product.created_by_agent_id
+          ? api.productCommercialPilots(product.id)
+          : Promise.resolve([])
+      ])
+      setEvents(validationEvents)
+      setPilots(commercialPilots)
     } catch (issue) {
       setError(issue instanceof Error ? issue.message : 'Could not load validation evidence.')
     } finally {
@@ -8541,6 +8571,53 @@ function ProductValidationPanel ({ product }: { product: WorkspaceProductDetail 
       await reload()
     } catch (issue) {
       setError(issue instanceof Error ? issue.message : 'Could not save the validation observation.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const submitCommercialPilot = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!product.created_by_agent_id || !pilotDraft.owner_confirmed) return
+    setSaving(true)
+    setError('')
+    setNotice('')
+    try {
+      const acceptedAt = new Date(pilotDraft.accepted_at)
+      if (!Number.isFinite(acceptedAt.getTime())) throw new Error('Enter a valid agreement acceptance time.')
+      const payload: ProductCommercialPilotInput = {
+        agreement_reference: pilotDraft.agreement_reference.trim(),
+        title: pilotDraft.title.trim(),
+        buyer_segment: pilotDraft.buyer_segment.trim(),
+        scope_of_work: pilotDraft.scope_of_work.trim(),
+        amount: pilotDraft.amount.trim(),
+        currency: pilotDraft.currency.trim().toUpperCase(),
+        payment_terms: pilotDraft.payment_terms.trim(),
+        milestones: pilotDraft.milestones.split(/\r?\n/).map(item => item.trim()).filter(Boolean),
+        accepted_at: acceptedAt.toISOString(),
+        evidence_note: pilotDraft.evidence_note.trim(),
+        evidence_url: pilotDraft.evidence_url.trim() || null,
+        owner_confirmed: true
+      }
+      const saved = await api.createProductCommercialPilot(product.id, payload)
+      setPilotDraft({
+        agreement_reference: '',
+        title: '',
+        buyer_segment: '',
+        scope_of_work: '',
+        amount: '',
+        currency: 'USD',
+        payment_terms: '',
+        milestones: '',
+        accepted_at: localDateTimeInputValue(),
+        evidence_note: '',
+        evidence_url: '',
+        owner_confirmed: false
+      })
+      setNotice('Accepted paid pilot recorded. Find income workflow ' + saved.income_opportunity_id + ' in the Income workspace to continue delivery and invoicing; no cash receipt was recorded.')
+      await reload()
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not record the accepted paid pilot.')
     } finally {
       setSaving(false)
     }
@@ -8695,6 +8772,113 @@ function ProductValidationPanel ({ product }: { product: WorkspaceProductDetail 
           ))
         ) : (
           <p>No buyer-validation observations have been recorded for this product.</p>
+        )}
+      </div>
+
+      <div className='product-validation-events product-commercial-pilots'>
+        <strong>Accepted paid pilots</strong>
+        <p>
+          Record only a paid agreement the buyer has already accepted. This does not send a proposal,
+          contact a buyer, issue an invoice or mark money as received.
+        </p>
+        {product.created_by_agent_id ? (
+          <form className='product-validation-form' onSubmit={event => void submitCommercialPilot(event)}>
+            <div className='product-validation-form-heading'>
+              <strong>Connect an accepted pilot to delivery and invoicing</strong>
+              <span>Use an anonymised buyer segment and agreement reference. Do not enter personal contact details.</span>
+            </div>
+            <div className='product-validation-fields'>
+              <label>
+                <span>Agreement reference</span>
+                <input required minLength={2} maxLength={120} value={pilotDraft.agreement_reference}
+                  onChange={event => setPilotDraft(current => ({ ...current, agreement_reference: event.target.value }))} />
+              </label>
+              <label>
+                <span>Pilot title</span>
+                <input required minLength={3} maxLength={240} value={pilotDraft.title}
+                  onChange={event => setPilotDraft(current => ({ ...current, title: event.target.value }))} />
+              </label>
+              <label>
+                <span>Anonymised buyer segment</span>
+                <input required minLength={2} maxLength={200} placeholder='e.g. Independent design studios'
+                  value={pilotDraft.buyer_segment}
+                  onChange={event => setPilotDraft(current => ({ ...current, buyer_segment: event.target.value }))} />
+              </label>
+              <label>
+                <span>Agreed amount</span>
+                <input required type='number' min='0.000001' step='0.000001' value={pilotDraft.amount}
+                  onChange={event => setPilotDraft(current => ({ ...current, amount: event.target.value }))} />
+              </label>
+              <label>
+                <span>Currency</span>
+                <input required minLength={3} maxLength={3} value={pilotDraft.currency}
+                  onChange={event => setPilotDraft(current => ({ ...current, currency: event.target.value }))} />
+              </label>
+              <label>
+                <span>Acceptance date and time</span>
+                <input required type='datetime-local' value={pilotDraft.accepted_at}
+                  onChange={event => setPilotDraft(current => ({ ...current, accepted_at: event.target.value }))} />
+              </label>
+              <label>
+                <span>Payment terms</span>
+                <input required minLength={5} maxLength={1000} value={pilotDraft.payment_terms}
+                  placeholder='e.g. Deposit, then balance on accepted delivery'
+                  onChange={event => setPilotDraft(current => ({ ...current, payment_terms: event.target.value }))} />
+              </label>
+              <label>
+                <span>Public agreement evidence link (optional)</span>
+                <input type='url' placeholder='https://…' value={pilotDraft.evidence_url}
+                  onChange={event => setPilotDraft(current => ({ ...current, evidence_url: event.target.value }))} />
+              </label>
+            </div>
+            <label className='product-validation-note'>
+              <span>Agreed scope of work</span>
+              <textarea required minLength={20} maxLength={5000} rows={3} value={pilotDraft.scope_of_work}
+                onChange={event => setPilotDraft(current => ({ ...current, scope_of_work: event.target.value }))} />
+            </label>
+            <label className='product-validation-note'>
+              <span>Agreed delivery milestones (one per line)</span>
+              <textarea required rows={3} value={pilotDraft.milestones}
+                placeholder={'Prototype and review\nFinal deliverable and handoff'}
+                onChange={event => setPilotDraft(current => ({ ...current, milestones: event.target.value }))} />
+            </label>
+            <label className='product-validation-note'>
+              <span>What confirms that the agreement was accepted?</span>
+              <textarea required minLength={20} maxLength={2000} rows={3} value={pilotDraft.evidence_note}
+                placeholder='Describe the acceptance evidence you reviewed; do not paste confidential terms or contact details.'
+                onChange={event => setPilotDraft(current => ({ ...current, evidence_note: event.target.value }))} />
+            </label>
+            <label className='product-validation-confirm'>
+              <input type='checkbox' checked={pilotDraft.owner_confirmed}
+                onChange={event => setPilotDraft(current => ({ ...current, owner_confirmed: event.target.checked }))} />
+              <span>I confirm this is a real, already accepted paid agreement and the terms above match it.</span>
+            </label>
+            <div className='product-validation-actions'>
+              <button className='button button-primary button-small' type='submit' disabled={saving || !pilotDraft.owner_confirmed}>
+                {saving ? 'Recording pilot…' : 'Record accepted paid pilot'}
+              </button>
+              <span>Creates a delivery record only. It does not create an invoice or verified cash.</span>
+            </div>
+          </form>
+        ) : (
+          <div className='product-validation-empty'>A private agent-owned product is required to record a commercial pilot.</div>
+        )}
+        {pilots.length ? pilots.map(pilot => (
+          <article className='product-validation-event' key={pilot.id}>
+            <div className='product-validation-event-meta'>
+              <strong>{pilot.title}</strong>
+              <span className='product-validation-outcome outcome-positive'>Owner-attested accepted</span>
+              <time dateTime={pilot.accepted_at}>{new Date(pilot.accepted_at).toLocaleString()}</time>
+            </div>
+            <div className='product-validation-event-segment'>
+              {pilot.currency} {pilot.amount} · {pilot.buyer_segment}
+            </div>
+            <p>{pilot.scope_of_work}</p>
+            <p>Payment terms: {pilot.payment_terms}</p>
+            <small>Income workflow: {pilot.income_opportunity_id} · Agreement {pilot.agreement_reference}</small>
+          </article>
+        )) : (
+          <p>No accepted paid pilots have been recorded for this product.</p>
         )}
       </div>
     </section>

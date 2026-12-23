@@ -962,3 +962,18 @@ The product workspace could already store append-only, owner-attested buyer obse
 - SQLite migration, repeated PostgreSQL migration, partial-migration recovery and legacy migration-version upgrade passed. No database schema migration was needed for this feature.
 - The README and canonical progress record are updated for this implementation. The owner directive remains byte-for-byte identical to main; docs/ contains only the mandatory owner directive and this canonical progress record.
 - PR #88 remains open, draft and unmerged. No production deployment or verified revenue is claimed.
+
+
+## 2026-12-23 implementation: connect accepted product pilots to delivery and invoicing
+
+The business-building workflow can create private prototypes and record exploratory buyer evidence, but an already accepted paid pilot previously had no direct bridge into the existing delivery and invoice lifecycle. This change links an owner-confirmed accepted pilot to the canonical income workflow; it does not create a second invoice or cash ledger.
+
+- Added migration `0068_workspace_product_commercial_pilots` and a durable `WorkspaceProductCommercialPilot` model linked to an agent-owned private product and exactly one `IncomeOpportunityLead`.
+- Added product-scoped GET/POST commercial-pilot APIs. The owner must explicitly confirm that a real paid agreement has already been accepted. Required terms include a stable agreement reference, anonymised buyer segment, agreed scope, positive amount and ISO currency, payment terms, acceptance timestamp, evidence note and one to twelve delivery milestones. Optional evidence URLs are HTTPS-only and reject embedded credentials, query strings, fragments and private/local destinations.
+- Repeated submissions for the same product/agreement reference are idempotent when all terms match and rejected with HTTP 409 when terms differ. Products must belong to an agent's private workspace.
+- A confirmed pilot creates a linked income workflow lead at `accepted`, with a hash-bound delivery plan and owner-attested acceptance event. The existing delivery-start, milestone completion, invoice preparation/approval/issuance and trusted-receipt reconciliation paths are reused.
+- Contract value is a commitment/receivable, not received cash. The linked lead keeps `actual_income_verified=false`; estimated hours remain unknown and economics remain incomplete rather than being fabricated. No payment-ledger row is inserted by the commercial-pilot API.
+- Added backend tests for schema/timezone/evidence validation, private-product ownership, explicit owner confirmation, duplicate-reference idempotency, changed-term rejection, migration constraints and the accepted-pilot-to-delivery-start path. The Products workspace adds a form and list for already accepted paid pilots; it does not send proposals or contact buyers.
+- Updated the README and CI migration-head assertions to revision `0068_workspace_product_commercial_pilots`. The docs directory remains limited to the unchanged owner directive and this single canonical progress record.
+- No buyer contact, proposal submission, contract acceptance, publication, invoice sending, purchase, account action, payment or transfer was performed by the implementation. The API records only owner-attested facts entered after a real agreement has already been accepted; it does not independently verify contract validity, buyer demand, sales or revenue.
+- Exact implementation and final documentation-head CI results will be appended after the workflow completes.
