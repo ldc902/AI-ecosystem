@@ -616,3 +616,15 @@ The branch already contained two bounded, sequential all-agent preflight tools, 
 - Updated the README with the all-agent task-path and read-only tool-dispatch commands, batch sizes, offset continuation, model-usage implications, persisted run/audit behavior, and explicit limits. This also documents that the read-only tool preflight does not test arbitrary connected integrations or write actions.
 
 This is an operator-readiness improvement. It does not make any provider request during CI, grant new tools, relax agent permissions, send messages, modify products, or change income-opportunity/payment states. Full CI validation for the implementation and documentation is pending. No verified revenue is claimed.
+
+
+### Final implementation-head validation: resilient agent preflight batches
+
+- The code, regression tests, README and initial progress update at exact implementation head 8022c410ad959c884663f57544e6e76aef3a5b59 passed full GitHub Actions workflow [#51325799258](https://github.com/ldc902/AI-ecosystem/actions/runs/51325799258).
+- All five jobs succeeded: affected-component detection, backend tests and database migration/recovery, Next.js type-check/production/runtime/container tests, isolated sandbox policy, and DNS-pinned public-browser/no-direct-egress validation.
+- Backend suite: **1,297 passed, 6 warnings in 60.56 seconds**.
+- Both all-agent preflight runners were regression-tested to continue after a single unexpected per-agent exception, keep the failure attached to its agent, redact raw exception messages, and retain correct batch aggregates.
+- The implementation-head CI did not invoke configured model providers, the Remote OK feed, Tavily, connected external tools, or any employment/payment action. Preflight commands documented in the README are operator-invoked and may incur normal model-provider usage when run by the operator.
+- The final documentation-only audit commit follows this validated implementation head. Full CI will also be checked for that exact final branch head.
+- The owner directive remains byte-for-byte unchanged. The eco45 documentation directory contains only the mandatory directive and this canonical progress record; superseded progress records remain absent from eco45.
+- PR [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open and draft against main. No merge, production deployment, or external financial action was performed. **No verified revenue is claimed.**
