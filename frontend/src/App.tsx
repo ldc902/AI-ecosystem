@@ -96,6 +96,10 @@ import {
   type ToolCatalogEntry,
   type WorkspaceProductSummary,
   type WorkspaceProductDetail,
+  type ProductValidationEvidence,
+  type ProductValidationEvidenceEventType,
+  type ProductValidationEvidenceInput,
+  type ProductValidationEvidenceOutcome,
   type WorkspaceRepositorySummary,
   type WorkspaceAssetSummary,
   type Metrics,
@@ -8449,6 +8453,255 @@ function WorkspaceResourceIcon({ kind, size = 15 }: { kind: WorkspaceResourceKin
   return <Package size={size} />
 }
 
+
+function ProductValidationPanel ({ product }: { product: WorkspaceProductDetail }) {
+  const [events, setEvents] = useState<ProductValidationEvidence[]>([])
+  const [loading, setLoading] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [draft, setDraft] = useState({
+    event_type: 'problem_interview' as ProductValidationEvidenceEventType,
+    outcome: 'inconclusive' as ProductValidationEvidenceOutcome,
+    buyer_segment: '',
+    buyer_count: '1',
+    evidence_note: '',
+    evidence_url: '',
+    occurred_at: '',
+    owner_confirmed: false
+  })
+
+  const reload = useCallback(async () => {
+    setLoading(true)
+    setError('')
+    try {
+      setEvents(await api.productValidationEvidence(product.id))
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not load validation evidence.')
+    } finally {
+      setLoading(false)
+    }
+  }, [product.id])
+
+  useEffect(() => {
+    void reload()
+  }, [reload])
+
+  const eventLabels: Record<ProductValidationEvidenceEventType, string> = {
+    problem_interview: 'Problem interview',
+    prototype_demo: 'Prototype demonstration',
+    pricing_feedback: 'Pricing feedback',
+    pilot_interest: 'Pilot interest',
+    pilot_proposal: 'Pilot proposal',
+    delivery_feedback: 'Delivery feedback'
+  }
+
+  const outcomeLabels: Record<ProductValidationEvidenceOutcome, string> = {
+    positive: 'Positive signal',
+    neutral: 'Neutral',
+    negative: 'Negative signal',
+    inconclusive: 'Inconclusive'
+  }
+
+  const positiveCount = events.filter(item => item.outcome === 'positive').length
+  const neutralCount = events.filter(item => item.outcome === 'neutral' || item.outcome === 'inconclusive').length
+  const negativeCount = events.filter(item => item.outcome === 'negative').length
+  const representedBuyers = events.reduce((total, item) => total + item.buyer_count, 0)
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!product.created_by_agent_id || !draft.owner_confirmed) return
+    setSaving(true)
+    setError('')
+    setNotice('')
+    try {
+      const payload: ProductValidationEvidenceInput = {
+        event_type: draft.event_type,
+        outcome: draft.outcome,
+        buyer_segment: draft.buyer_segment.trim(),
+        buyer_count: Number(draft.buyer_count),
+        evidence_note: draft.evidence_note.trim(),
+        evidence_url: draft.evidence_url.trim() || null,
+        occurred_at: draft.occurred_at
+          ? new Date(draft.occurred_at).toISOString()
+          : null,
+        owner_confirmed: true
+      }
+      await api.recordProductValidationEvidence(product.id, payload)
+      setDraft({
+        event_type: 'problem_interview',
+        outcome: 'inconclusive',
+        buyer_segment: '',
+        buyer_count: '1',
+        evidence_note: '',
+        evidence_url: '',
+        occurred_at: '',
+        owner_confirmed: false
+      })
+      setNotice('Observation added to the append-only product evidence log.')
+      await reload()
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not save the validation observation.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <section className='product-validation-panel' aria-label='Buyer validation evidence'>
+      <div className='product-validation-heading'>
+        <div>
+          <div className='eyebrow'>BUSINESS VALIDATION</div>
+          <h3>Buyer evidence log</h3>
+          <p>Record actual, anonymised observations about this saved product or service prototype.</p>
+        </div>
+        <button type='button' className='button button-secondary button-small' disabled={loading} onClick={() => void reload()}>
+          {loading ? 'Refreshing…' : 'Refresh evidence'}
+        </button>
+      </div>
+
+      <div className='product-validation-stats'>
+        <div><strong>{events.length}</strong><span>Observations</span></div>
+        <div><strong>{positiveCount}</strong><span>Positive signals</span></div>
+        <div><strong>{negativeCount}</strong><span>Negative signals</span></div>
+        <div><strong>{representedBuyers}</strong><span>Buyer-reports represented</span></div>
+      </div>
+      <p className='product-validation-disclaimer'>
+        These are owner-attested records, not independently verified demand, a contract, a sale or revenue.
+        Counts are recorded observations, not unique verified customers.
+      </p>
+
+      {product.created_by_agent_id ? (
+        <form className='product-validation-form' onSubmit={event => void submit(event)}>
+          <div className='product-validation-form-heading'>
+            <strong>Add a validation observation</strong>
+            <span>Do not enter buyer names, email addresses, phone numbers or confidential customer data.</span>
+          </div>
+          <div className='product-validation-fields'>
+            <label>
+              <span>Observation type</span>
+              <select
+                value={draft.event_type}
+                onChange={event => setDraft(current => ({ ...current, event_type: event.target.value as ProductValidationEvidenceEventType }))}
+              >
+                {Object.entries(eventLabels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+              </select>
+            </label>
+            <label>
+              <span>Outcome</span>
+              <select
+                value={draft.outcome}
+                onChange={event => setDraft(current => ({ ...current, outcome: event.target.value as ProductValidationEvidenceOutcome }))}
+              >
+                {Object.entries(outcomeLabels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+              </select>
+            </label>
+            <label>
+              <span>Buyer segment</span>
+              <input
+                required
+                minLength={2}
+                maxLength={200}
+                value={draft.buyer_segment}
+                placeholder='e.g. Small operations teams'
+                onChange={event => setDraft(current => ({ ...current, buyer_segment: event.target.value }))}
+              />
+            </label>
+            <label>
+              <span>Number represented</span>
+              <input
+                required
+                type='number'
+                min={1}
+                max={1000}
+                step={1}
+                value={draft.buyer_count}
+                onChange={event => setDraft(current => ({ ...current, buyer_count: event.target.value }))}
+              />
+            </label>
+            <label>
+              <span>Observation date (optional)</span>
+              <input
+                type='datetime-local'
+                value={draft.occurred_at}
+                onChange={event => setDraft(current => ({ ...current, occurred_at: event.target.value }))}
+              />
+            </label>
+            <label>
+              <span>Public evidence link (optional)</span>
+              <input
+                type='url'
+                placeholder='https://…'
+                value={draft.evidence_url}
+                onChange={event => setDraft(current => ({ ...current, evidence_url: event.target.value }))}
+              />
+            </label>
+          </div>
+          <label className='product-validation-note'>
+            <span>What was observed?</span>
+            <textarea
+              required
+              minLength={20}
+              maxLength={2000}
+              rows={3}
+              value={draft.evidence_note}
+              placeholder='Summarise the actual feedback, what was tested, and any important limitations.'
+              onChange={event => setDraft(current => ({ ...current, evidence_note: event.target.value }))}
+            />
+          </label>
+          <label className='product-validation-confirm'>
+            <input
+              type='checkbox'
+              checked={draft.owner_confirmed}
+              onChange={event => setDraft(current => ({ ...current, owner_confirmed: event.target.checked }))}
+            />
+            <span>I confirm this is a truthful summary of evidence I reviewed.</span>
+          </label>
+          <div className='product-validation-actions'>
+            <button className='button button-primary button-small' type='submit' disabled={saving || !draft.owner_confirmed}>
+              {saving ? 'Saving observation…' : 'Add to evidence log'}
+            </button>
+            <span>Saving a record does not contact buyers or change payment status.</span>
+          </div>
+        </form>
+      ) : (
+        <div className='product-validation-empty'>
+          This product is not assigned to an agent's private workspace, so validation evidence cannot be attached.
+        </div>
+      )}
+
+      {error && <div className='product-validation-message error'>{error}</div>}
+      {notice && <div className='product-validation-message'>{notice}</div>}
+      <div className='product-validation-events'>
+        <strong>Recorded observations</strong>
+        {loading && !events.length ? (
+          <p>Loading evidence…</p>
+        ) : events.length ? (
+          events.map(item => (
+            <article className='product-validation-event' key={item.id}>
+              <div className='product-validation-event-meta'>
+                <strong>{eventLabels[item.event_type]}</strong>
+                <span className={'product-validation-outcome outcome-' + item.outcome}>{outcomeLabels[item.outcome]}</span>
+                <time dateTime={item.occurred_at}>{new Date(item.occurred_at).toLocaleString()}</time>
+              </div>
+              <div className='product-validation-event-segment'>
+                {item.buyer_segment} · {item.buyer_count} represented
+              </div>
+              <p>{item.evidence_note}</p>
+              {item.evidence_url && (
+                <a href={item.evidence_url} target='_blank' rel='noreferrer'>Open public evidence source</a>
+              )}
+              <small>Owner-attested · logged {new Date(item.recorded_at).toLocaleString()}</small>
+            </article>
+          ))
+        ) : (
+          <p>No buyer-validation observations have been recorded for this product.</p>
+        )}
+      </div>
+    </section>
+  )
+}
+
 function ProductsPage ({
   products,
   agents,
@@ -9704,6 +9957,7 @@ function ProductsPage ({
             </div>
             <button type='button' className='icon-button' aria-label='Close repository source' onClick={() => { setSelectedProduct(null); setSelectedFilePath('') }}><X size={16} /></button>
           </div>
+          <ProductValidationPanel product={selectedProduct} />
           {previewDocument && (
             <div className='product-preview'>
               <div className='product-preview-heading'>

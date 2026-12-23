@@ -5381,3 +5381,163 @@ input:focus, textarea:focus, select:focus {
   .income-queue-filter-grid { grid-template-columns: 1fr; }
   .income-queue-filters { padding: 11px; }
 }
+
+.product-validation-panel {
+  display: grid;
+  gap: 13px;
+  margin: 15px 0 18px;
+  padding: 14px;
+  border: 1px solid rgba(138,160,199,.18);
+  border-radius: 10px;
+  background: rgba(5,12,22,.28);
+}
+.product-validation-heading,
+.product-validation-form-heading,
+.product-validation-event-meta,
+.product-validation-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.product-validation-heading > div,
+.product-validation-form-heading > strong {
+  min-width: 0;
+}
+.product-validation-heading h3 {
+  margin: 3px 0;
+  color: #dbe6f7;
+  font-size: 14px;
+}
+.product-validation-heading p,
+.product-validation-form-heading span,
+.product-validation-actions > span,
+.product-validation-disclaimer,
+.product-validation-events > p,
+.product-validation-empty {
+  margin: 0;
+  color: #91a4c1;
+  font-size: 10px;
+  line-height: 1.55;
+}
+.product-validation-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.product-validation-stats > div {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  padding: 9px;
+  border: 1px solid rgba(138,160,199,.13);
+  border-radius: 7px;
+  background: rgba(12,22,39,.35);
+}
+.product-validation-stats strong {
+  color: #d9e5f7;
+  font: 17px "DM Mono", monospace;
+}
+.product-validation-stats span {
+  color: #8fa2bf;
+  font-size: 9px;
+}
+.product-validation-disclaimer {
+  padding: 8px 10px;
+  border-left: 2px solid rgba(201,160,92,.6);
+  background: rgba(80,57,23,.13);
+}
+.product-validation-form {
+  display: grid;
+  gap: 11px;
+  padding: 12px;
+  border: 1px solid rgba(138,160,199,.13);
+  border-radius: 8px;
+  background: rgba(3,8,15,.23);
+}
+.product-validation-form-heading strong,
+.product-validation-events > strong {
+  color: #cbd9ee;
+  font-size: 11px;
+}
+.product-validation-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.product-validation-fields label,
+.product-validation-note {
+  display: grid;
+  gap: 5px;
+  color: #a9bad2;
+  font-size: 10px;
+}
+.product-validation-fields input,
+.product-validation-fields select,
+.product-validation-note textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid rgba(138,160,199,.2);
+  border-radius: 6px;
+  color: #dce7f7;
+  background: rgba(12,22,39,.68);
+  font: 11px "DM Sans", sans-serif;
+}
+.product-validation-note textarea {
+  resize: vertical;
+  line-height: 1.5;
+}
+.product-validation-confirm {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: #b7c6dc;
+  font-size: 10px;
+}
+.product-validation-confirm input { margin-top: 2px; }
+.product-validation-actions { justify-content: flex-start; }
+.product-validation-message {
+  padding: 8px 10px;
+  border: 1px solid rgba(74,173,139,.23);
+  border-radius: 6px;
+  color: #a8d6c4;
+  font-size: 10px;
+}
+.product-validation-message.error {
+  border-color: rgba(220,117,128,.28);
+  color: #e7a1a8;
+}
+.product-validation-events { display: grid; gap: 8px; }
+.product-validation-event {
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid rgba(138,160,199,.13);
+  border-radius: 7px;
+  background: rgba(12,22,39,.24);
+}
+.product-validation-event-meta { justify-content: flex-start; }
+.product-validation-event-meta strong { color: #d4e0f2; font-size: 10px; }
+.product-validation-event-meta time,
+.product-validation-event small {
+  color: #778da9;
+  font: 9px "DM Mono", monospace;
+}
+.product-validation-outcome {
+  padding: 3px 6px;
+  border: 1px solid rgba(138,160,199,.2);
+  border-radius: 5px;
+  color: #bac8dc;
+  font-size: 9px;
+}
+.product-validation-outcome.outcome-positive { color: #9fceb7; border-color: rgba(93,174,133,.3); }
+.product-validation-outcome.outcome-negative { color: #dfa1a7; border-color: rgba(220,117,128,.3); }
+.product-validation-event-segment { color: #9eb1cb; font-size: 10px; }
+.product-validation-event p { margin: 0; color: #c1cee0; font-size: 10px; line-height: 1.55; }
+.product-validation-event a { color: #9ebaf0; font-size: 10px; }
+@media (max-width: 640px) {
+  .product-validation-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .product-validation-fields { grid-template-columns: 1fr; }
+}

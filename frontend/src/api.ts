@@ -196,6 +196,38 @@ export type WorkspaceProductDetail = WorkspaceProductSummary & {
   files: Record<string, string>;
 };
 
+export type ProductValidationEvidenceEventType =
+  | "problem_interview"
+  | "prototype_demo"
+  | "pricing_feedback"
+  | "pilot_interest"
+  | "pilot_proposal"
+  | "delivery_feedback";
+
+export type ProductValidationEvidenceOutcome =
+  | "positive"
+  | "neutral"
+  | "negative"
+  | "inconclusive";
+
+export type ProductValidationEvidenceInput = {
+  event_type: ProductValidationEvidenceEventType;
+  outcome: ProductValidationEvidenceOutcome;
+  buyer_segment: string;
+  buyer_count: number;
+  evidence_note: string;
+  evidence_url: string | null;
+  occurred_at: string | null;
+  owner_confirmed: true;
+};
+
+export type ProductValidationEvidence = ProductValidationEvidenceInput & {
+  id: string;
+  product_id: string;
+  recorded_at: string;
+  event_source: "owner_attestation";
+};
+
 export type WorkspaceRepositoryFile = {
   path: string;
   mime_type: string;
@@ -1227,6 +1259,15 @@ export const api = {
   },
   products: () => request<WorkspaceProductSummary[]>("/products?limit=100"),
   product: (id: string) => request<WorkspaceProductDetail>("/products/" + encodeURIComponent(id)),
+  productValidationEvidence: (id: string) =>
+    request<ProductValidationEvidence[]>(
+      "/products/" + encodeURIComponent(id) + "/validation-evidence?limit=100"
+    ),
+  recordProductValidationEvidence: (id: string, body: ProductValidationEvidenceInput) =>
+    request<ProductValidationEvidence>(
+      "/products/" + encodeURIComponent(id) + "/validation-evidence",
+      { method: "POST", body: JSON.stringify(body) }
+    ),
   renameProductFile: (id: string, body: { old_path: string; new_path: string }) =>
     request<WorkspaceProductDetail>(
       "/products/" + encodeURIComponent(id) + "/files/rename",
