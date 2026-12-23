@@ -909,3 +909,27 @@ The latest README/progress-record commit at the time, `289918914f0c2900dd1b13620
 - Backend: **1,348 passed, 6 warnings in 56.89 seconds**.
 - SQLite/PostgreSQL migration and recovery checks passed.
 - No unrelated concurrency-test change was made; the initial scheduling assertion did not reproduce on the retry.
+
+## 2026-12-23 implementation: owner-attested buyer-validation evidence for private products
+
+The private validation bundle needed a durable way to record what happened when a prototype or sample was reviewed by potential buyers. The existing income lifecycle correctly requires a submitted opportunity and owner-reported client acceptance; it is not suitable for exploratory product interviews or prototype feedback. Those business-validation observations are now stored separately and do not advance the paid-work or payment lifecycle.
+
+- Added migration `0067_product_validation_evidence` and the `WorkspaceProductValidationEvidence` table, linked to `workspace_products` with cascade cleanup and an indexed product/recorded-time lookup.
+- Evidence records are append-only and store event type (problem interview, prototype demo, pricing feedback, pilot interest, pilot proposal or delivery feedback), outcome (positive, neutral, negative or inconclusive), anonymised buyer segment, represented buyer count, evidence note, optional public HTTPS source, occurrence/recorded timestamps, and an explicit owner-attestation marker.
+- Added `GET /api/v1/products/{product_id}/validation-evidence` and `POST /api/v1/products/{product_id}/validation-evidence`. Only products assigned to an agent's private workspace are eligible. The write requires `owner_confirmed=true`; missing products, unassigned products, unsupported event/outcome values, out-of-range counts and timezone-naive occurrence times are rejected.
+- Evidence URLs are HTTPS-only and reject credentials, query strings, fragments, localhost/local/internal hosts and private or reserved IP addresses. No request is made to the URL. The UI warns against recording buyer names, email addresses, phone numbers or confidential customer details.
+- Added a Buyer evidence log to the Products workspace with a manual observation form, positive/negative/neutral/inconclusive counts and chronological evidence history. It labels entries as owner-attested and explicitly says that these records are not independently verified demand, unique verified customers, contract acceptance, sale or revenue.
+- Kept commercial states separate: a product-validation observation does not create an income lead, submit an offer, record accepted work, start delivery, issue an invoice, create a ledger event or mark funds received. The existing client-response, invoice and authenticated payout reconciliation paths are unchanged.
+- Added tests for schema/timezone and public-URL validation, owner confirmation, private-product assignment, missing-product handling, chronological listing and migration/index/foreign-key/downgrade behavior. Advanced both CI migration-head assertions to `0067_product_validation_evidence`.
+- No live interviews, demos, buyer contact, prospect outreach, external evidence fetch, proposal, contract, invoice, customer commitment or payment occurred. The feature records only owner-entered evidence when it exists; no buyer evidence is being claimed by this implementation.
+
+### Verification
+
+Exact code and CI head `9593b9a0b45008b3237f83ea0768e5bd1e5015a1` passed [full CI workflow #51371975096](https://github.com/ldc902/AI-ecosystem/actions/runs/51371975096). **All five jobs succeeded**:
+
+- Backend: **1,355 passed, 6 warnings in 67.91 seconds**.
+- SQLite migration, repeated PostgreSQL migration, partial migration recovery and legacy Alembic-version upgrade passed, including the new revision 0067.
+- Frontend type-check, Next.js production build/runtime, and standalone container/API-proxy smoke tests passed.
+- Isolated sandbox policy and DNS-pinned public-browser/no-direct-egress checks passed.
+
+This is a verified evidence-capture capability, not verified demand or revenue. The next engineering step is a controlled, explicit bridge from a real accepted paid pilot/commitment to the existing delivery and invoicing lifecycle, then to the authenticated receipt ledger; exploratory positive feedback must never trigger that transition automatically.
