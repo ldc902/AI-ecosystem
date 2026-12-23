@@ -705,3 +705,23 @@ class IncomeLedgerEntry(Base):
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
+
+class IncomeLedgerTransactionGuard(Base):
+    """Stable serialization row for all provider events on one transaction.
+
+    The row is inserted idempotently and then selected FOR UPDATE in the same
+    database transaction as the payout event. This closes the empty-set locking
+    gap where two first-time events otherwise have no ledger row to lock.
+    """
+
+    __tablename__ = "income_ledger_transaction_guards"
+
+    provider: Mapped[str] = mapped_column(String(100), primary_key=True)
+    provider_transaction_id: Mapped[str] = mapped_column(String(200), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        server_default=func.now(),
+        nullable=False,
+    )
+

@@ -7,7 +7,7 @@ import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.income_ledger import get_income_ledger_summary, record_verified_payout_event
-from app.models import Base, IncomeLedgerEntry, IncomeOpportunityLead
+from app.models import Base, IncomeLedgerEntry, IncomeLedgerTransactionGuard, IncomeOpportunityLead
 
 
 class FakeSession:
@@ -28,9 +28,25 @@ class FakeSession:
         self.added_entries = []
         self.added = None
         self.scalar_calls = 0
+        self.transaction_guard = None
+        self.guard_read = False
+
+    def get_bind(self):
+        return SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
+
+    async def execute(self, statement):
+        if self.transaction_guard is None:
+            self.transaction_guard = SimpleNamespace(
+                provider="Example Provider",
+                provider_transaction_id="txn-001",
+            )
+        return SimpleNamespace()
 
     async def scalar(self, statement):
         self.scalar_calls += 1
+        if not self.guard_read:
+            self.guard_read = True
+            return self.transaction_guard
         return self.existing
 
     async def scalars(self, statement):
@@ -544,4 +560,68 @@ def test_sqlite_partial_reversal_reopens_invoice_and_excludes_only_reversed_rece
     assert invoice["paid_at"] is None
     assert invoice["reconciliations"][0]["status"] == "reversed"
     assert summary["received_by_currency"] == {"USD": "60.000000"}
+    assert summary["reversed_events"] == 1
+
+
+def test_concurrent_first_credit_and_reversal_are_serialized_for_the_same_transaction(tmp_path):
+    async def scenario():
+        database_path = tmp_path / "income-transaction-race.sqlite3"
+        engine = create_async_engine(
+            f"sqlite+aiosqlite:///{database_path}",
+            connect_args={"timeout": 30},
+        )
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+
+            credit_event = payout_event(
+                event_id="evt-concurrent-credit",
+                event_type="payout.settled",
+                destination_status="settled",
+            )
+            reversal_event = payout_event(
+                event_id="evt-concurrent-reversal",
+                event_type="payout.reversed",
+                destination_status="reversed",
+                actual_income_verified=False,
+            )
+
+            async def record(event):
+                async with sessions() as session:
+                    async with session.begin():
+                        return await record_verified_payout_event(session, event)
+
+            results = await asyncio.gather(record(credit_event), record(reversal_event))
+            async with sessions() as session:
+                entries = list((await session.scalars(
+                    select(IncomeLedgerEntry).where(
+                        IncomeLedgerEntry.provider == "Example Provider",
+                        IncomeLedgerEntry.provider_transaction_id == "txn-001",
+                    ).order_by(IncomeLedgerEntry.provider_event_id)
+                )).all())
+                guards = list((await session.scalars(
+                    select(IncomeLedgerTransactionGuard).where(
+                        IncomeLedgerTransactionGuard.provider == "Example Provider",
+                        IncomeLedgerTransactionGuard.provider_transaction_id == "txn-001",
+                    )
+                )).all())
+                summary = await get_income_ledger_summary(session)
+                return results, entries, guards, summary
+        finally:
+            await engine.dispose()
+
+    results, entries, guards, summary = asyncio.run(scenario())
+
+    assert len(results) == 2
+    assert len(entries) == 2
+    assert len(guards) == 1
+    # Regardless of which first-time webhook obtains the guard first, the
+    # reversal is terminal by the time both transactions have committed.
+    assert {entry.status for entry in entries} == {"reversed"}
+    original_credit = next(
+        entry for entry in entries if entry.provider_event_id == "evt-concurrent-credit"
+    )
+    assert original_credit.actual_income_verified is True
+    assert summary["received_by_currency"] == {}
     assert summary["reversed_events"] == 1

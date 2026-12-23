@@ -7,9 +7,11 @@ from typing import Any, Mapping
 from uuid import uuid4
 
 from sqlalchemy import func, or_, select
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import IncomeLedgerEntry, IncomeOpportunityLead
+from app.models import IncomeLedgerEntry, IncomeLedgerTransactionGuard, IncomeOpportunityLead
 
 
 class IncomeLedgerEventConflict(ValueError):
@@ -24,6 +26,50 @@ def _decimal_amount(value: Any) -> Decimal:
     if not result.is_finite() or result <= 0:
         raise ValueError("Payout amount must be a finite positive decimal.")
     return result
+
+
+async def _acquire_transaction_guard(
+    session: AsyncSession,
+    *,
+    provider: str,
+    transaction_id: str,
+) -> None:
+    """Serialize all events for a provider transaction, including its first event.
+
+    Locking existing ledger rows is insufficient when a transaction has no rows
+    yet. The permanent composite-key guard is created with an atomic upsert and
+    then locked. PostgreSQL row locks and SQLite's write transaction both ensure
+    a concurrent first credit/reversal waits until the previous event commits.
+    """
+    dialect = session.get_bind().dialect.name
+    values = {
+        "provider": provider,
+        "provider_transaction_id": transaction_id,
+    }
+    if dialect == "postgresql":
+        statement = postgresql_insert(IncomeLedgerTransactionGuard).values(**values)
+    elif dialect == "sqlite":
+        statement = sqlite_insert(IncomeLedgerTransactionGuard).values(**values)
+    else:
+        raise RuntimeError(
+            f"Income transaction serialization is not supported for database dialect '{dialect}'."
+        )
+    await session.execute(statement.on_conflict_do_nothing(
+        index_elements=[
+            IncomeLedgerTransactionGuard.provider,
+            IncomeLedgerTransactionGuard.provider_transaction_id,
+        ]
+    ))
+    guard = await session.scalar(
+        select(IncomeLedgerTransactionGuard)
+        .where(
+            IncomeLedgerTransactionGuard.provider == provider,
+            IncomeLedgerTransactionGuard.provider_transaction_id == transaction_id,
+        )
+        .with_for_update()
+    )
+    if guard is None:
+        raise RuntimeError("Unable to acquire the income transaction serialization guard.")
 
 
 def _transaction_entry_matches(
@@ -263,6 +309,14 @@ async def record_verified_payout_event(
         raise ValueError("Only credited or settled payout events can be verified as received.")
     received = destination_status in {"credited", "settled"} and event.get("actual_income_verified") is True
     occurred_at = occurred_at.astimezone(timezone.utc)
+
+    # Always acquire this key before reading the event/transaction history.
+    # The stable row exists even when there is not yet an event row to lock.
+    await _acquire_transaction_guard(
+        session,
+        provider=provider,
+        transaction_id=transaction_id,
+    )
 
     existing = await session.scalar(
         select(IncomeLedgerEntry).where(
