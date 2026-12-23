@@ -41,6 +41,7 @@ from app.models import (
     IntegrationConnection, Provider, RunRecord, ServiceNotification,
     WorkspaceAgentConfiguration, WorkspaceAsset, WorkspaceProduct, WorkflowDiagram,
     WorkspaceRepository, WorkspaceRepositoryFile, WorkspaceOAuthAccount,
+    WorkspaceProductValidationEvidence,
 )
 from app.schemas import (
     MAX_WORKFLOW_AGENTS,
@@ -940,6 +941,7 @@ _AGENT_CAPABILITY_TOOL_GROUPS = (
         frozenset({
             "create_or_update_workspace_product",
             "list_workspace_products",
+            "get_workspace_product_validation_evidence",
             "read_workspace_product_file",
             "run_workspace_product_check",
             "run_workspace_powershell",
@@ -5616,6 +5618,30 @@ class AgentOrchestrator:
                             "parameters": {
                                 "type": "object",
                                 "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 20, "default": 10}},
+                                "additionalProperties": False,
+                            },
+                        },
+                    },
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "get_workspace_product_validation_evidence",
+                            "description": (
+                                "Read the accumulated owner-attested validation observations for one product in this agent's own private product warehouse. "
+                                "Use after list_workspace_products when reassessing a product, offer, pricing hypothesis, or business model. "
+                                "Returns dated problem interviews, prototype demos, pricing feedback, pilot interest/proposals and delivery feedback, with outcome summaries. "
+                                "These records are owner-reported observations, not independently verified interviews, unique buyers, signed commitments, paid customers, sales, approved payments, or revenue. "
+                                "Buyer counts can overlap across observations and must not be added as unique people. A positive outcome or pilot-interest record is not an acceptance or purchase. "
+                                "This tool is read-only and cannot contact buyers, publish offers, change product files, accept commitments, issue invoices, or move money. "
+                                "Products owned by other agents cannot be inspected."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "product_id": {"type": "string", "minLength": 1, "maxLength": 36},
+                                    "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50},
+                                },
+                                "required": ["product_id"],
                                 "additionalProperties": False,
                             },
                         },
@@ -11137,6 +11163,49 @@ class AgentOrchestrator:
                                             )
                                             research_notes.append(
                                                 f"Listed {len(products)} internal product bundle(s)."
+                                            )
+                                        elif tool_name == "get_workspace_product_validation_evidence":
+                                            product_id = str(arguments.get("product_id") or "").strip()
+                                            if not product_id:
+                                                raise ValueError("product_id is required.")
+                                            product = await session.get(WorkspaceProduct, product_id)
+                                            if product is None:
+                                                raise ValueError("Workspace product was not found.")
+                                            _require_agent_product_ownership(product, agent)
+                                            requested_limit = int(arguments.get("limit") or 50)
+                                            safe_limit = max(1, min(requested_limit, 100))
+                                            records = list((await session.scalars(
+                                                select(WorkspaceProductValidationEvidence)
+                                                .where(
+                                                    WorkspaceProductValidationEvidence.product_id == product.id
+                                                )
+                                                .order_by(
+                                                    WorkspaceProductValidationEvidence.occurred_at.desc(),
+                                                    WorkspaceProductValidationEvidence.recorded_at.desc(),
+                                                    WorkspaceProductValidationEvidence.id.asc(),
+                                                )
+                                                .limit(safe_limit + 1)
+                                            )).all())
+                                            has_more = len(records) > safe_limit
+                                            from app.business_validation import summarize_product_validation_evidence
+                                            tool_result = summarize_product_validation_evidence(
+                                                product,
+                                                records[:safe_limit],
+                                                has_more=has_more,
+                                            )
+                                            await record_product_action(
+                                                tool_name,
+                                                "get_workspace_product_validation_evidence",
+                                                {"product_id": product.id, "limit": safe_limit},
+                                                "executed",
+                                                json.dumps(tool_result, ensure_ascii=False, default=str),
+                                                integration_id="internal-products",
+                                                integration_name="Internal product workspace",
+                                                path=f"/api/v1/products/{product.id}/validation-evidence",
+                                            )
+                                            research_notes.append(
+                                                f"Read {tool_result['summary']['record_count']} owner-attested validation observation(s) "
+                                                f"for private product '{product.name}'. The records do not establish paid customers or revenue."
                                             )
                                         elif tool_name == "list_workspace_assets":
                                             requested_limit = int(arguments.get("limit") or 20)

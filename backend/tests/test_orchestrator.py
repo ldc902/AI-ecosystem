@@ -21,7 +21,7 @@ from app.models import (
     Agent, AgentBudgetAllocation, AgentExecution, AgentIntegrationAccess, AgentMemoryEntry, AgentToolAction, AgentUsageRecord, Base,
     IntegrationConnection, Provider, RunRecord, ServiceNotification, WorkflowDiagram,
     WorkspaceAgentConfiguration, WorkspaceAsset, WorkspaceProduct, WorkflowMemoryEntry,
-    WorkspaceOAuthAccount,
+    WorkspaceOAuthAccount, WorkspaceProductValidationEvidence,
 )
 from app.orchestrator import (
     AgentOrchestrator,
@@ -13633,3 +13633,169 @@ def test_private_workspace_product_creation_authorization_for_business_income_go
     assert _workspace_product_write_is_authorized(
         "Summarize the documentary Let's Make Money."
     ) is False
+
+def test_agent_can_read_only_its_own_product_validation_evidence():
+    class ProductValidationEvidenceLLM:
+        def __init__(self):
+            self.turn = 0
+            self.tools = []
+            self.histories = []
+
+        @staticmethod
+        def result(call):
+            return {
+                "tool_calls": [call],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            self.tools = kwargs["tools"]
+            self.histories.append(list(kwargs["tool_history"]))
+            self.turn += 1
+            if self.turn == 1:
+                definition = next(
+                    item for item in kwargs["tools"]
+                    if item["function"]["name"] == "get_workspace_product_validation_evidence"
+                )
+                description = definition["function"]["description"]
+                assert "not independently verified" in description
+                assert "must not be added as unique people" in description
+                return self.result({
+                    "id": "read-private-product-validation",
+                    "name": "get_workspace_product_validation_evidence",
+                    "arguments": json.dumps({
+                        "product_id": "private-product-agent-1",
+                        "limit": 20,
+                    }),
+                })
+
+            tool_result = next(
+                item for item in kwargs["tool_history"]
+                if item.get("role") == "tool"
+            )
+            output = json.loads(tool_result["content"])
+            assert output["product"]["name"] == "Recurring Reporting Prototype"
+            assert output["summary"]["record_count"] == 2
+            assert output["summary"]["outcome_record_counts"] == {
+                "positive": 1, "neutral": 1, "negative": 0, "inconclusive": 0,
+            }
+            assert output["summary"]["reported_buyer_mentions_not_unique"] == 5
+            assert output["summary"]["buyer_mentions_are_not_deduplicated"] is True
+            assert output["independent_verification"] is False
+            assert output["commercial_state"]["paid_customers_established"] is False
+            assert output["commercial_state"]["revenue_established"] is False
+            assert "PRIVATE_OTHER_AGENT_EVIDENCE_SENTINEL" not in json.dumps(output)
+            assert "PRIVATE_OWNER_AGENT_EVIDENCE" in json.dumps(output)
+            return {
+                "tool_calls": [],
+                "content": (
+                    "The private product has two owner-attested observations. They are "
+                    "useful directional feedback, not independently verified demand, "
+                    "signed commitments, paid customers, or revenue."
+                ),
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": "Private validation evidence was reviewed.",
+                },
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        other_agent = _create_agents()[1]
+        agent.query = "Review the buyer validation evidence for my reporting product."
+        own_product = WorkspaceProduct(
+            id="private-product-agent-1",
+            name="Recurring Reporting Prototype",
+            description="A private reporting workflow prototype.",
+            files={"README.md": "# Private prototype"},
+            created_by_agent_id=agent.id,
+            created_by_agent_name=agent.name,
+        )
+        other_product = WorkspaceProduct(
+            id="private-product-agent-2",
+            name="Other Agent Private Product",
+            description="This product belongs to another agent.",
+            files={"README.md": "# Private"},
+            created_by_agent_id=other_agent.id,
+            created_by_agent_name=other_agent.name,
+        )
+        own_evidence = [
+            WorkspaceProductValidationEvidence(
+                id="validation-positive",
+                product_id=own_product.id,
+                event_type="problem_interview",
+                outcome="positive",
+                buyer_segment="Small operations teams",
+                buyer_count=3,
+                evidence_note="PRIVATE_OWNER_AGENT_EVIDENCE: reported recurring reporting pain.",
+                evidence_url="https://evidence.example.org/summary",
+                occurred_at=datetime(2026, 12, 20, tzinfo=timezone.utc),
+                owner_confirmed=True,
+                event_source="owner_attestation",
+            ),
+            WorkspaceProductValidationEvidence(
+                id="validation-neutral",
+                product_id=own_product.id,
+                event_type="pricing_feedback",
+                outcome="neutral",
+                buyer_segment="Small operations teams",
+                buyer_count=2,
+                evidence_note="The reviewed price was not confirmed as acceptable.",
+                evidence_url=None,
+                occurred_at=datetime(2026, 12, 21, tzinfo=timezone.utc),
+                owner_confirmed=True,
+                event_source="owner_attestation",
+            ),
+        ]
+        other_evidence = WorkspaceProductValidationEvidence(
+            id="validation-private-other-agent",
+            product_id=other_product.id,
+            event_type="pilot_interest",
+            outcome="positive",
+            buyer_segment="Confidential segment",
+            buyer_count=9,
+            evidence_note="PRIVATE_OTHER_AGENT_EVIDENCE_SENTINEL",
+            evidence_url=None,
+            occurred_at=datetime(2026, 12, 22, tzinfo=timezone.utc),
+            owner_confirmed=True,
+            event_source="owner_attestation",
+        )
+        llm = ProductValidationEvidenceLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, other_agent, own_product, other_product, *own_evidence, other_evidence])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+            )
+            assert run.status == "completed", run.result
+            assert llm.turn == 2
+            assert "not independently verified demand" in run.result
+            actions = list((await session.scalars(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.tool_name == "get_workspace_product_validation_evidence",
+                )
+            )).all())
+            assert len(actions) == 1
+            assert actions[0].status == "executed"
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
