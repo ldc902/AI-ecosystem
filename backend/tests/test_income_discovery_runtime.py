@@ -961,7 +961,7 @@ def test_arbeitnow_adapter_preserves_source_attribution_and_unknown_economics():
                 "tags": ["AI"],
             },
         ],
-        "links": {"next": "https://www.arbeitnow.com/api/job-board-api?page=2"},
+        "links": {"next": None},
         "meta": {"current_page": 1, "per_page": 300},
     }
     requests = []
@@ -1075,3 +1075,118 @@ def test_arbeitnow_adapter_enforces_response_size_limit():
     ))
     with pytest.raises(ValueError, match="response-size"):
         asyncio.run(adapter.search("remote jobs", limit=10))
+
+
+def test_arbeitnow_adapter_follows_validated_pagination_until_it_finds_matching_jobs():
+    from app.income_discovery_runtime import ArbeitnowIncomeAdapter
+
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        page = int(request.url.params.get("page", "1"))
+        if page == 1:
+            payload = {
+                "data": [{
+                    "slug": "unrelated-marketing-role",
+                    "company_name": "Example Marketing",
+                    "title": "Marketing Coordinator",
+                    "description": "Manage campaign calendars and promotions.",
+                    "remote": True,
+                    "url": "https://www.arbeitnow.com/jobs/companies/example/marketing-coordinator-1",
+                    "tags": ["marketing"],
+                    "job_types": ["full-time"],
+                    "location": "Remote",
+                    "created_at": 1790000000,
+                }],
+                "links": {"next": "https://www.arbeitnow.com/api/job-board-api?page=2"},
+                "meta": {"current_page": 1, "per_page": 300},
+            }
+        else:
+            payload = {
+                "data": [{
+                    "slug": "remote-ai-evaluator-2",
+                    "company_name": "Example Research",
+                    "title": "Remote AI Evaluator",
+                    "description": "Evaluate model responses and document quality.",
+                    "remote": True,
+                    "url": "https://www.arbeitnow.com/jobs/companies/example/remote-ai-evaluator-2",
+                    "tags": ["AI evaluation", "research"],
+                    "job_types": ["contract"],
+                    "location": "Worldwide",
+                    "created_at": 1790000001,
+                }],
+                "links": {"next": None},
+                "meta": {"current_page": 2, "per_page": 300},
+            }
+        return httpx.Response(200, json=payload, request=request)
+
+    adapter = ArbeitnowIncomeAdapter(transport=httpx.MockTransport(handler))
+    result = asyncio.run(adapter.search("Find remote AI evaluation jobs", limit=10))
+
+    assert [request.url.params.get("page") for request in requests] == [None, "2"]
+    assert len(result) == 1
+    assert result[0]["name"] == "Remote AI Evaluator"
+    assert result[0]["source_id"] == "remote-ai-evaluator-2"
+
+
+def test_arbeitnow_adapter_rejects_off_origin_next_page_without_losing_current_page_results():
+    from app.income_discovery_runtime import ArbeitnowIncomeAdapter
+
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json={
+            "data": [{
+                "slug": "remote-ai-role-1",
+                "company_name": "Example Research",
+                "title": "Remote AI Reviewer",
+                "description": "Review AI responses.",
+                "remote": True,
+                "url": "https://www.arbeitnow.com/jobs/companies/example/remote-ai-reviewer-1",
+                "tags": ["AI", "evaluation"],
+                "job_types": ["contract"],
+                "location": "Worldwide",
+                "created_at": 1790000000,
+            }],
+            "links": {"next": "https://attacker.example/api/job-board-api?page=2"},
+        }, request=request)
+
+    adapter = ArbeitnowIncomeAdapter(transport=httpx.MockTransport(handler))
+    result = asyncio.run(adapter.search("Find remote AI jobs", limit=10))
+
+    assert len(requests) == 1
+    assert len(result) == 1
+    assert result[0]["name"] == "Remote AI Reviewer"
+
+
+def test_arbeitnow_adapter_caps_pagination_at_three_pages():
+    from app.income_discovery_runtime import ArbeitnowIncomeAdapter
+
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        page = int(request.url.params.get("page", "1"))
+        return httpx.Response(200, json={
+            "data": [{
+                "slug": f"unrelated-role-{page}",
+                "company_name": "Example Company",
+                "title": f"Unrelated role {page}",
+                "description": "A generic operations role.",
+                "remote": True,
+                "url": f"https://www.arbeitnow.com/jobs/companies/example/unrelated-role-{page}",
+                "tags": ["operations"],
+                "job_types": ["full-time"],
+                "location": "Worldwide",
+                "created_at": 1790000000 + page,
+            }],
+            "links": {"next": f"https://www.arbeitnow.com/api/job-board-api?page={page + 1}"},
+        }, request=request)
+
+    adapter = ArbeitnowIncomeAdapter(transport=httpx.MockTransport(handler))
+    result = asyncio.run(adapter.search("Find remote quantum cryptography jobs", limit=10))
+
+    assert [request.url.params.get("page") for request in requests] == [None, "2", "3"]
+    assert result == []

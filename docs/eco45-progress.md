@@ -751,3 +751,18 @@ This change only affects public-source research and durable session continuity. 
 - The owner directive remains identical to `main` (SHA `1164d257c9d5863977121f2f2809a189baaa44fb`). The docs directory still contains only the mandatory directive and this canonical progress record; no superseded progress records remain.
 - PR [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open and draft against main. No merge or production deployment was performed. **No verified revenue is claimed.**
 
+
+
+## 2026-12-23: bounded Arbeitnow multi-page discovery
+
+The Arbeitnow adapter previously inspected only page one (up to 300 jobs). Its current official API documentation describes a "links.next" pagination chain and pages of up to 300 records, so relevant jobs further down the feed could be missed even though the scan was otherwise ready.
+
+- Updated the read-only adapter to inspect at most three pages, stopping early when the requested result limit is reached or the source reports no next page.
+- The adapter validates each next-page URL against Arbeitnow's fixed HTTPS host, API path, and sequential page number before requesting the next page. It constructs the next request against the fixed API endpoint instead of following an untrusted URL. Invalid pagination metadata stops further requests but preserves valid records already collected.
+- Canonical URL deduplication now spans pages, so a repeated listing cannot consume multiple result slots.
+- Added mocked transport tests that cover a matching job appearing on page two, rejection of an off-origin next link without dropping page-one results, and the hard three-page request cap. Existing source attribution, remote-only filtering, response-size and unknown-economics checks remain in place.
+- Updated the README to describe the bounded multi-page behavior.
+
+The official API documentation states that each page returns up to 300 records, exposes the next page link, and supports numbered pages; it also notes hourly updates. See [Arbeitnow's API documentation](https://www.arbeitnow.com/blog/job-board-api) and its [API terms](https://www.arbeitnow.com/terms). The adapter remains read-only: it does not follow application links, create accounts, submit applications, send messages, infer compensation/eligibility, or claim revenue.
+
+Exact implementation and regression-test CI results will be recorded after validation. **No verified revenue is claimed.**
