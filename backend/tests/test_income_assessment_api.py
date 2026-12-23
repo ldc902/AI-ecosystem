@@ -1331,6 +1331,68 @@ def test_invoice_partial_and_full_reconciliation_use_verified_unclaimed_receipts
         {"status": "pending"},
     ],
 )
+def test_invoice_reconciliation_excludes_reversed_history_when_accepting_replacement_receipt():
+    lead, session, _ = _completed_delivery_opportunity()
+    _prepare_approve_and_issue_invoice(lead, session)
+    invoice = lead.assessment["invoice"]
+    invoice["status"] = "partially_paid"
+    invoice["amount_paid"] = "60.00"
+    invoice["balance_due"] = "50.00"
+    invoice["paid_at"] = None
+    invoice["reconciliations"] = [
+        {
+            "reconciliation_id": "reversed-recon",
+            "ledger_entry_id": "reversed-receipt",
+            "amount": "50.00",
+            "currency": "USD",
+            "status": "reversed",
+        },
+        {
+            "reconciliation_id": "remaining-recon",
+            "ledger_entry_id": "remaining-receipt",
+            "amount": "60.00",
+            "currency": "USD",
+            "status": "received",
+        },
+    ]
+    invoice["invoice_hash"] = main._income_opportunity_invoice_hash(invoice)
+    lead.status = "completed"
+    lead.actual_income_verified = False
+
+    reversed_receipt = _fake_verified_ledger_entry(
+        "reversed-receipt", "50.00",
+        status="reversed",
+        invoice_id=invoice["invoice_id"],
+        income_opportunity_id=lead.id,
+    )
+    remaining_receipt = _fake_verified_ledger_entry(
+        "remaining-receipt", "60.00",
+        invoice_id=invoice["invoice_id"],
+        income_opportunity_id=lead.id,
+    )
+    replacement_receipt = _fake_verified_ledger_entry(
+        "replacement-receipt", "50.00",
+    )
+    invoice_session = FakeInvoiceSession(
+        lead, [reversed_receipt, remaining_receipt, replacement_receipt]
+    )
+
+    result = asyncio.run(main.reconcile_income_opportunity_invoice_payment(
+        lead.id,
+        _invoice_reconcile_payload(invoice, replacement_receipt),
+        invoice_session,
+    ))
+
+    settled = result.assessment["invoice"]
+    assert settled["status"] == "paid"
+    assert settled["amount_paid"] == "110.00"
+    assert settled["balance_due"] == "0.00"
+    assert len(settled["reconciliations"]) == 3
+    assert settled["reconciliations"][0]["status"] == "reversed"
+    assert lead.status == "received"
+    assert lead.actual_income_verified is True
+
+
 def test_invoice_reconciliation_rejects_unverified_or_unsettled_receipts(overrides):
     lead, session, _ = _completed_delivery_opportunity()
     _prepare_approve_and_issue_invoice(lead, session)

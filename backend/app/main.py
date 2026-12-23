@@ -3054,7 +3054,12 @@ async def reconcile_income_opportunity_invoice_payment(
     reconciliations = invoice.get("reconciliations")
     reconciliations = reconciliations if isinstance(reconciliations, list) else []
     amount_paid = sum(
-        (Decimal(str(item.get("amount") or "0")) for item in reconciliations if isinstance(item, dict)),
+        (
+            Decimal(str(item.get("amount") or "0"))
+            for item in reconciliations
+            if isinstance(item, dict)
+            and str(item.get("status") or "").casefold() != "reversed"
+        ),
         Decimal("0"),
     )
     receipt_amount = Decimal(str(ledger_entry.amount))

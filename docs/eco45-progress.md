@@ -692,7 +692,10 @@ A review of the authenticated payout relay found that the ledger recorded a late
 - A reversal received before its matching credit event is terminal for that provider transaction ID. A late-delivered credit notification is retained as verified historical evidence, but its current ledger status remains `reversed`; a replacement payment must use a new transaction ID.
 - Conflicting amount, currency, or destination data for an existing provider transaction is rejected instead of silently reconciling an ambiguous reversal.
 - When a reversed receipt was already allocated to an invoice, the ledger marks that reconciliation as reversed, recomputes the invoice amount paid and remaining balance from still-valid received ledger rows, resets the invoice to issued/partially paid as appropriate, and returns a formerly fully-paid income lead to completed where necessary. If stored invoice amounts are inconsistent, it fails closed into a manual-review status instead of asserting a recalculated balance.
-- Added regression tests for after-settlement reversals, reversal-before-credit event ordering, late-credit suppression, transaction-field conflicts, event idempotency, invoice balance reopening and webhook-level status normalization.
+- Added regression tests for after-settlement reversals, reversal-before-credit event ordering, late-credit suppression, transaction-field conflicts, event idempotency, invoice balance reopening, replacement-receipt reconciliation, webhook-level status normalization and SQLite-backed partial-reversal persistence.
 - Updated the README with transaction-level reversal semantics.
+
+
+- The invoice reconciliation path now excludes historical reconciliation rows explicitly marked `reversed`, so a replacement receipt can settle the reopened balance without deleting reversal history.
 
 The change does not create a payment provider integration or issue, refund, transfer, or withdraw funds. It only reconciles timestamped, HMAC-authenticated inbound payout events already accepted by the configured webhook relay. CI validation for this implementation and documentation is pending. **No verified new revenue is claimed.**
