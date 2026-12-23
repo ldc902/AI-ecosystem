@@ -13500,19 +13500,72 @@ def test_agent_can_execute_the_structured_business_model_evaluator():
                     }),
                 })
 
-            tool_result = next(
-                item for item in kwargs["tool_history"]
+            if self.turn == 2:
+                tool_result = next(
+                    item for item in kwargs["tool_history"]
+                    if item.get("role") == "tool"
+                )
+                output = json.loads(tool_result["content"])
+                assert len(output["ranked_by_readiness"]) == 2
+                assert output["models"][0]["unit_economics"]["unit_economics"]["contribution_margin_percent"] == 80
+                assert "create_or_update_workspace_product" in {
+                    item["function"]["name"] for item in kwargs["tools"]
+                }
+                return self.result({
+                    "id": "business-validation-bundle",
+                    "name": "create_or_update_workspace_product",
+                    "arguments": json.dumps({
+                        "name": "Recurring Reporting Validation Bundle",
+                        "description": "A private prototype and buyer-validation kit for a narrow reporting service.",
+                        "files": {
+                            "README.md": (
+                                "# Recurring Reporting Validation Bundle\\n\\n"
+                                "Private prototype and validation materials.\\n"
+                                "This bundle is not deployed and does not prove buyer demand or revenue.\\n"
+                            ),
+                            "business-brief.md": (
+                                "# Buyer and offer\\n\\n"
+                                "Buyer: small teams with recurring reporting work.\\n"
+                                "Problem: repetitive manual reporting.\\n"
+                                "Offer hypothesis: a bounded recurring reporting service.\\n"
+                            ),
+                            "validation-plan.md": (
+                                "# No-spend validation plan\\n\\n"
+                                "Define observable success as a qualified buyer confirming the problem, "
+                                "reviewing the sample, and requesting a quoted pilot. Do not contact or "
+                                "publish without separate authorization.\\n"
+                            ),
+                            "sample-deliverable.md": (
+                                "# Sample reporting brief\\n\\n"
+                                "1. Executive summary\\n2. Key changes\\n3. Exceptions\\n"
+                                "4. Data quality notes\\n5. Next actions\\n"
+                            ),
+                        },
+                    }),
+                })
+
+            tool_results = [
+                json.loads(item["content"])
+                for item in kwargs["tool_history"]
                 if item.get("role") == "tool"
+            ]
+            saved = next(
+                item for item in tool_results
+                if item.get("success") is True and item.get("file_count") == 4
             )
-            output = json.loads(tool_result["content"])
-            assert len(output["ranked_by_readiness"]) == 2
-            assert output["models"][0]["unit_economics"]["unit_economics"]["contribution_margin_percent"] == 80
+            assert set(saved["file_paths"]) == {
+                "README.md", "business-brief.md", "validation-plan.md", "sample-deliverable.md"
+            }
             return {
                 "tool_calls": [],
-                "content": "Compared both business models using the submitted evidence and assumptions.",
+                "content": (
+                    "Compared the business models and saved a new private validation bundle "
+                    "with an offer brief, a no-spend validation plan, and a sample deliverable. "
+                    "The bundle is not a deployed product, confirmed customer demand, or revenue."
+                ),
                 "assistant_message": {
                     "role": "assistant",
-                    "content": "The structured business-model evaluation is complete.",
+                    "content": "The model comparison and private validation deliverable are complete.",
                 },
             }
 
@@ -13532,11 +13585,21 @@ def test_agent_can_execute_the_structured_business_model_evaluator():
                 RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
             )
             assert run.status == "completed"
-            assert llm.turn == 2
+            assert llm.turn == 3
             assert "evaluate_business_models" in {
                 item["function"]["name"] for item in llm.tools
             }
-            assert "Compared both business models using the submitted evidence and assumptions." in run.result
+            assert "saved a new private validation bundle" in run.result
+            saved_products = list((await session.scalars(
+                select(WorkspaceProduct).where(
+                    WorkspaceProduct.created_by_agent_id == agent.id,
+                    WorkspaceProduct.run_id == run.id,
+                )
+            )).all())
+            assert len(saved_products) == 1
+            assert set(saved_products[0].files) == {
+                "README.md", "business-brief.md", "validation-plan.md", "sample-deliverable.md"
+            }
         await engine.dispose()
 
     asyncio.run(scenario())

@@ -224,7 +224,7 @@ def is_business_building_income_task(task: str) -> bool:
         return False
     explicit_paid_work = bool(re.search(
         r"\b(?:job|jobs|employment|salary|wage|freelance|freelancer|contract work|"
-        r"client work|paid work|paid task|microtask|bounty|paid research|paid testing)\b",
+        r"client work|paid work|paid tasks?|microtasks?|bount(?:y|ies)|paid research|paid testing)\b",
         normalized,
         re.IGNORECASE,
     ))
@@ -266,7 +266,7 @@ def build_income_research_query(
     max_chars = min(max_chars, 1800)
     explicit_paid_work_request = bool(re.search(
         r"\b(?:job|jobs|employment|salary|wage|freelance|freelancer|contract work|"
-        r"client work|paid task|microtask|bounty|paid research|paid testing)\b",
+        r"client work|paid work|paid tasks?|microtasks?|bount(?:y|ies)|paid research|paid testing)\b",
         f"{normalized_task} {normalized_query}",
         re.IGNORECASE,
     ))
@@ -425,7 +425,7 @@ def build_revenue_strategy_contract(task: str) -> str:
             "the actual paid-work deliverables and payout path; do not create an unrelated speculative "
             "business product unless the user separately asks for one."
         )
-    return "\n".join(lines)[:5200]
+    return "\n".join(lines)[:8000]
 
 
 

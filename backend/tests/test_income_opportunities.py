@@ -143,6 +143,7 @@ def test_broad_income_goal_can_be_treated_as_business_building(task):
     [
         "Find remote jobs.",
         "Find paid work without starting a business.",
+        "Find paid tasks and microtasks.",
         "Find freelance contracts and paid research tasks.",
         "Find microtasks and paid testing opportunities.",
     ],
