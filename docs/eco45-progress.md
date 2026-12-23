@@ -647,3 +647,15 @@ Explicit job/employment searches now fan out to a second independent public job 
 The provider's [official API documentation](https://www.arbeitnow.com/blog/job-board-api) describes its public JSON endpoint, first-page data array (up to 300 records), pagination links, and hourly feed updates. Its [API terms](https://www.arbeitnow.com/terms) require a link back to Arbeitnow; the integration retains a direct listing URL on the provider's domain and identifies Arbeitnow as the source.
 
 This expands public-source coverage but does not establish that a listing is currently accepting applicants, that any candidate is eligible, that a payer will accept work, or that an opportunity will generate payment. **No verified revenue is claimed.** Full CI validation is pending.
+
+
+### Exact implementation-head verification: Arbeitnow adapter
+
+- The source adapter, orchestrator registration, mocked regression tests and README at exact implementation head `719ac90180b891a4d536a648682e595e6f87cc2c` passed full GitHub Actions workflow [#51328589485](https://github.com/ldc902/AI-ecosystem/actions/runs/51328589485).
+- All five jobs succeeded: component detection; backend tests plus SQLite/PostgreSQL migration and recovery; Next.js typecheck/production/runtime/container checks; isolated sandbox policy; and DNS-pinned public-browser/no-direct-egress validation.
+- Backend suite: **1,305 passed, 6 warnings in 64.61 seconds**.
+- The new source tests use `httpx.MockTransport`; CI did not call the live Arbeitnow API, Remote OK, Tavily, provider models, external tools, employers, marketplaces, or payment services.
+- Explicit job-search workflows now have three possible evidence paths: previously retrieved public-search evidence, Remote OK, and Arbeitnow. This is still discovery only; source entries are not proof of current availability, applicant eligibility, a funded assignment, payer acceptance, or received funds.
+- The owner directive remains byte-for-byte unchanged. The eco45 docs directory contains only `direct-instructions-from-the-owner.md` and this canonical `eco45-progress.md`; the superseded eco44 progress file is absent from this branch.
+- At the validated implementation head, eco45 was 93 commits ahead of main and 0 behind. PR [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open and draft against main; no merge or deployment was performed.
+- No application, outreach, account registration, external commitment, or financial action was performed. **No verified revenue is claimed.**
