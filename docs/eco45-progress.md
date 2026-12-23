@@ -678,3 +678,21 @@ The income readiness endpoint previously described Tavily configuration and web-
 The implementation and regression tests at exact code head `4cf1451e1478a2b99cc6190f858d412a626074e2` passed full CI workflow [#51330866110](https://github.com/ldc902/AI-ecosystem/actions/runs/51330866110). All five jobs succeeded: component detection; backend tests plus database migration/recovery; Next.js type-check, production build, runtime and container/API-proxy checks; isolated sandbox policy; and DNS-pinned public-browser/no-direct-egress validation. The backend suite reported **1,308 passed, 6 warnings in 62.92 seconds**.
 
 This corrects an operational diagnostic, not the permissions or income lifecycle. It does not invoke model providers, Tavily, Remote OK or Arbeitnow, and it does not apply, contact, purchase, accept work or change payout state. **No verified revenue is claimed.** A final documentation-head CI run is required after this progress update.
+
+
+## 2026-12-23 implementation: reversal-aware payout and invoice ledger
+
+### Signed payout reversals no longer remain counted as received cash
+
+A review of the authenticated payout relay found that the ledger recorded a later `reversed` provider event as a separate pending row while leaving the original verified receipt in `received`. The cash summary aggregates could therefore continue counting a transfer after the provider had reversed it. An invoice already reconciled against that receipt could also remain marked paid.
+
+- Updated the provider-event ledger to load and validate the complete event history for a provider transaction ID under row locking.
+- A signed reversal now changes the original current ledger status to `reversed` without deleting its signed receipt evidence or the separately persisted reversal event.
+- Current received totals now require all three conditions: ledger status `received`, signature verified, and actual income verified. A historic credited event marked `reversed` is not counted as current cash-in.
+- A reversal received before its matching credit event is terminal for that provider transaction ID. A late-delivered credit notification is retained as verified historical evidence, but its current ledger status remains `reversed`; a replacement payment must use a new transaction ID.
+- Conflicting amount, currency, or destination data for an existing provider transaction is rejected instead of silently reconciling an ambiguous reversal.
+- When a reversed receipt was already allocated to an invoice, the ledger marks that reconciliation as reversed, recomputes the invoice amount paid and remaining balance from still-valid received ledger rows, resets the invoice to issued/partially paid as appropriate, and returns a formerly fully-paid income lead to completed where necessary. If stored invoice amounts are inconsistent, it fails closed into a manual-review status instead of asserting a recalculated balance.
+- Added regression tests for after-settlement reversals, reversal-before-credit event ordering, late-credit suppression, transaction-field conflicts, event idempotency, invoice balance reopening and webhook-level status normalization.
+- Updated the README with transaction-level reversal semantics.
+
+The change does not create a payment provider integration or issue, refund, transfer, or withdraw funds. It only reconciles timestamped, HMAC-authenticated inbound payout events already accepted by the configured webhook relay. CI validation for this implementation and documentation is pending. **No verified new revenue is claimed.**

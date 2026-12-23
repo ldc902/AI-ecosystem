@@ -359,7 +359,7 @@ def test_non_received_payout_states_are_preserved_for_review(destination_status)
             event_type="payout." + destination_status,
         ),
     ))
-    assert result["status"] == "reversed" if destination_status == "reversed" else "pending"
+    assert result["status"] == ("reversed" if destination_status == "reversed" else "pending")
     assert result["actual_income_verified"] is False
     assert session.added.destination_status == destination_status
 

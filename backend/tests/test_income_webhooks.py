@@ -231,3 +231,52 @@ def test_configured_provider_map_blocks_unlisted_webhook_provider(monkeypatch):
     with pytest.raises(HTTPException) as error:
         asyncio.run(main.ingest_income_webhook("paypal", request, FakeSession()))
     assert error.value.status_code == 404
+
+
+
+def test_ingest_reversal_webhook_is_not_reported_as_current_received_income(monkeypatch):
+    payload = _event(
+        event_id="evt_reversal_123",
+        event_type="payout.reversed",
+        destination_status="reversed",
+    )
+    body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    timestamp = int(NOW.timestamp())
+    request = _request(body, _signature("stripe", body, timestamp))
+    captured = {}
+
+    class FakeSession:
+        committed = False
+
+        async def commit(self):
+            self.committed = True
+
+    async def record_event(session, event):
+        captured.update(event)
+        return {
+            "entry_id": "ledger-reversal-1",
+            "duplicate": False,
+            "status": "reversed",
+            "actual_income_verified": False,
+            "transaction_reversed": True,
+        }
+
+    session = FakeSession()
+    monkeypatch.setattr(main.settings, "income_webhook_secret", SECRET)
+    monkeypatch.setattr(main, "record_verified_payout_event", record_event)
+    monkeypatch.setattr(
+        main,
+        "verify_income_webhook_signature",
+        lambda provider, raw_body, signature, secret: verify_income_webhook_signature(
+            provider, raw_body, signature, secret, now=NOW
+        ),
+    )
+
+    result = asyncio.run(main.ingest_income_webhook("stripe", request, session))
+
+    assert result["accepted"] is True
+    assert result["ledger_status"] == "reversed"
+    assert result["actual_income_verified"] is False
+    assert captured["destination_status"] == "reversed"
+    assert captured["actual_income_verified"] is False
+    assert session.committed is True

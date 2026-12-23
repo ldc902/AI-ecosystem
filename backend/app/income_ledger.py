@@ -116,10 +116,7 @@ async def _refresh_invoice_after_reversal(
         and getattr(entry, "status", None) == "received"
     ]
     try:
-        _, total = (
-            str(invoice.get("currency") or ""),
-            _decimal_amount(invoice.get("total_amount")),
-        )
+        total = _decimal_amount(invoice.get("total_amount"))
         amount_paid = sum(
             (Decimal(str(entry.amount)) for entry in valid_entries),
             Decimal("0"),
@@ -299,10 +296,6 @@ async def record_verified_payout_event(
         or getattr(entry, "status", None) == "reversed"
         for entry in transaction_entries
     )
-    reversal_entries = [
-        entry for entry in transaction_entries
-        if str(getattr(entry, "destination_status", "") or "").casefold() == "reversed"
-    ]
     if destination_status == "reversed":
         # Only the first reversal changes the transaction. The new event is
         # still recorded below, so its own event ID remains replay-protected.
