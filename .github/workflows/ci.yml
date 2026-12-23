@@ -332,6 +332,7 @@ jobs:
       - name: Run backend tests
         env:
           CI_POSTGRES_ADMIN_URL: postgresql://ecosystem:ci-only-password@127.0.0.1:5432/postgres
+          CI_POSTGRES_TEST_URL: postgresql+asyncpg://ecosystem:ci-only-password@127.0.0.1:5432/ai_ecosystem_ci
         run: timeout --signal=TERM --kill-after=30s 5m python -m pytest -x -vv -o faulthandler_timeout=90
 
   frontend:

@@ -1,10 +1,12 @@
 import asyncio
+import os
 from datetime import datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.income_ledger import get_income_ledger_summary, record_verified_payout_event
@@ -626,3 +628,75 @@ def test_concurrent_first_credit_and_reversal_are_serialized_for_the_same_transa
     assert original_credit.actual_income_verified is True
     assert summary["received_by_currency"] == {}
     assert summary["reversed_events"] == 1
+
+
+
+def test_concurrent_first_credit_and_reversal_are_serialized_on_postgresql():
+    database_url = os.getenv("CI_POSTGRES_TEST_URL")
+    if not database_url:
+        pytest.skip("CI_POSTGRES_TEST_URL is only configured in the PostgreSQL CI service.")
+
+    async def scenario():
+        engine = create_async_engine(database_url, pool_size=4, max_overflow=0)
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        provider = "race-" + uuid4().hex
+        transaction_id = "txn-" + uuid4().hex
+        credit_id = "evt-credit-" + uuid4().hex
+        reversal_id = "evt-reversal-" + uuid4().hex
+        try:
+            credit_event = payout_event(
+                provider=provider,
+                transaction_id=transaction_id,
+                event_id=credit_id,
+                event_type="payout.settled",
+                destination_status="settled",
+            )
+            reversal_event = payout_event(
+                provider=provider,
+                transaction_id=transaction_id,
+                event_id=reversal_id,
+                event_type="payout.reversed",
+                destination_status="reversed",
+                actual_income_verified=False,
+            )
+
+            async def record(event):
+                async with sessions() as session:
+                    async with session.begin():
+                        return await record_verified_payout_event(session, event)
+
+            results = await asyncio.gather(record(credit_event), record(reversal_event))
+            async with sessions() as session:
+                entries = list((await session.scalars(
+                    select(IncomeLedgerEntry).where(
+                        IncomeLedgerEntry.provider == provider,
+                        IncomeLedgerEntry.provider_transaction_id == transaction_id,
+                    )
+                )).all())
+                guards = list((await session.scalars(
+                    select(IncomeLedgerTransactionGuard).where(
+                        IncomeLedgerTransactionGuard.provider == provider,
+                        IncomeLedgerTransactionGuard.provider_transaction_id == transaction_id,
+                    )
+                )).all())
+            assert len(results) == 2
+            assert len(entries) == 2
+            assert len(guards) == 1
+            assert {entry.status for entry in entries} == {"reversed"}
+            original_credit = next(entry for entry in entries if entry.provider_event_id == credit_id)
+            assert original_credit.actual_income_verified is True
+            return True
+        finally:
+            async with sessions() as session:
+                async with session.begin():
+                    await session.execute(delete(IncomeLedgerEntry).where(
+                        IncomeLedgerEntry.provider == provider,
+                        IncomeLedgerEntry.provider_transaction_id == transaction_id,
+                    ))
+                    await session.execute(delete(IncomeLedgerTransactionGuard).where(
+                        IncomeLedgerTransactionGuard.provider == provider,
+                        IncomeLedgerTransactionGuard.provider_transaction_id == transaction_id,
+                    ))
+            await engine.dispose()
+
+    assert asyncio.run(scenario()) is True
