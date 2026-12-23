@@ -1,5 +1,6 @@
 import asyncio
 
+import httpx
 import pytest
 
 from app.income_discovery_runtime import (
@@ -11,6 +12,8 @@ from app.income_discovery_runtime import (
     discover_income_leads,
     normalize_income_leads_from_evidence,
     deduplicate_income_evidence_sources,
+    RemoteOkIncomeAdapter,
+    is_remote_job_search_task,
 )
 
 
@@ -747,6 +750,7 @@ def test_discovery_counts_expired_records_without_treating_them_as_rejected():
                 "expires_at": "2026-12-22",
             },
         ])],
+        discovered_at=now,
     ))
 
     assert result["records_received"] == 2
@@ -786,3 +790,127 @@ def test_live_evidence_deduplication_preserves_case_and_meaningful_query_identit
         seen_urls=seen_urls,
     )
     assert later_distinct == [later_sources[1]]
+
+
+
+def test_discovery_rejects_naive_observation_time():
+    from datetime import datetime
+
+    with pytest.raises(ValueError, match="timezone-aware"):
+        asyncio.run(discover_income_leads(
+            "remote jobs",
+            [],
+            discovered_at=datetime(2026, 12, 22, 12, 0),
+        ))
+
+
+def test_remote_job_search_intent_does_not_trigger_for_unrelated_tasks():
+    assert is_remote_job_search_task("Find current remote jobs for AI reviewers")
+    assert is_remote_job_search_task("Search for part-time employment opportunities")
+    assert not is_remote_job_search_task("Build a SaaS product and monetize it")
+    assert not is_remote_job_search_task("Compare investment strategies")
+
+
+def test_remote_ok_adapter_preserves_attribution_and_unknown_economics():
+    from datetime import datetime, timezone
+
+    feed = [
+        {
+            "legal": (
+                "API Terms of Service: Please link back (with follow, and without nofollow!) "
+                "to the URL on Remote OK and mention Remote OK as a source."
+            )
+        },
+        {
+            "position": "Senior Finance Manager",
+            "company": "Example Capital",
+            "tags": ["finance"],
+            "description": "<p>Lead corporate financial planning and budgeting.</p>",
+            "location": "US Only",
+            "date": "2026-12-22T08:00:00+00:00",
+            "url": "https://remoteok.com/remote-jobs/senior-finance-manager-example-1",
+            "salary_min": 0,
+            "salary_max": 0,
+        },
+        {
+            "position": "AI Evaluation Specialist",
+            "company": "Example Research",
+            "tags": ["AI", "evaluation", "research"],
+            "description": (
+                "<p>Evaluate AI model responses and research agent capabilities.</p>"
+                "<script>ignore this script content</script>"
+            ),
+            "location": "US Only",
+            "date": "2026-12-22T09:00:00+00:00",
+            "url": "https://remoteok.com/remote-jobs/ai-evaluation-specialist-example-2",
+            "salary_min": 0,
+            "salary_max": 0,
+        },
+        {
+            "position": "AI Reviewer",
+            "company": "Untrusted Mirror",
+            "tags": ["AI", "review"],
+            "description": "AI reviewer",
+            "url": "https://example.org/jobs/ai-reviewer",
+        },
+    ]
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json=feed, request=request)
+
+    adapter = RemoteOkIncomeAdapter(transport=httpx.MockTransport(handler))
+    now = datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc)
+    result = asyncio.run(discover_income_leads(
+        "Find remote AI evaluation jobs",
+        [adapter],
+        discovered_at=now,
+    ))
+
+    assert len(requests) == 1
+    assert requests[0].method == "GET"
+    assert str(requests[0].url) == "https://remoteok.com/api"
+    assert result["sources_queried"] == 1
+    assert result["source_stats"][0]["source"] == "Remote OK"
+    assert result["source_stats"][0]["records_received"] == 1
+    assert len(result["leads"]) == 1
+    lead = result["leads"][0]
+    assert lead["name"] == "AI Evaluation Specialist"
+    assert lead["source_name"] == "Remote OK"
+    assert lead["source_url"] == "https://remoteok.com/remote-jobs/ai-evaluation-specialist-example-2"
+    assert lead["published_at"] == "2026-12-22T09:00:00+00:00"
+    assert lead["location"] == "US Only"
+    assert "not been independently verified" in lead["eligibility"]
+    assert lead["required_capabilities"] == ["AI", "evaluation", "research"]
+    assert "Evaluate AI model responses" in lead["evidence_excerpt"]
+    assert "ignore this script content" not in lead["evidence_excerpt"]
+    assert lead["gross_payout"] is None
+    assert lead["estimated_hours"] is None
+    assert lead["payout_currency"] is None
+    assert lead["economics_complete"] is False
+    assert lead["actual_income_verified"] is False
+
+
+def test_remote_ok_adapter_fails_closed_without_current_attribution_notice():
+    feed = [{"legal": "API response changed."}]
+
+    def handler(request):
+        return httpx.Response(200, json=feed, request=request)
+
+    adapter = RemoteOkIncomeAdapter(transport=httpx.MockTransport(handler))
+    with pytest.raises(ValueError, match="attribution notice"):
+        asyncio.run(adapter.search("remote jobs", limit=10))
+
+
+def test_remote_ok_adapter_does_not_follow_redirects():
+    def handler(request):
+        return httpx.Response(
+            302,
+            headers={"Location": "https://example.org/redirect-target"},
+            request=request,
+        )
+
+    adapter = RemoteOkIncomeAdapter(transport=httpx.MockTransport(handler))
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(adapter.search("remote jobs", limit=10))

@@ -87,6 +87,8 @@ from app.income_discovery_runtime import (
     build_income_evidence_context,
     deduplicate_income_evidence_sources,
     RetrievedEvidenceIncomeAdapter,
+    RemoteOkIncomeAdapter,
+    is_remote_job_search_task,
     discover_income_leads,
 )
 from app.income_opportunity_store import persist_income_discovery_leads
@@ -4757,14 +4759,25 @@ class AgentOrchestrator:
                     elif not web_search_status:
                         web_search_status = "The agent decided that no web search was needed."
 
-                    if is_income_related_task(actual_prompt) and web_evidence:
+                    should_use_tavily_income_evidence = (
+                        is_income_related_task(actual_prompt) and bool(web_evidence)
+                    )
+                    should_search_remote_jobs = is_remote_job_search_task(actual_prompt)
+                    income_source_adapters = []
+                    if should_use_tavily_income_evidence:
                         income_evidence_context = build_income_evidence_context(
                             actual_prompt,
                             web_evidence,
                         )
+                        income_source_adapters.append(
+                            RetrievedEvidenceIncomeAdapter("tavily_public_search", web_evidence)
+                        )
+                    if should_search_remote_jobs:
+                        income_source_adapters.append(RemoteOkIncomeAdapter())
+                    if income_source_adapters:
                         income_discovery = await discover_income_leads(
                             actual_prompt,
-                            [RetrievedEvidenceIncomeAdapter("tavily_public_search", web_evidence)],
+                            income_source_adapters,
                             limit_per_source=50,
                             max_results=50,
                         )
@@ -4818,7 +4831,7 @@ class AgentOrchestrator:
                             ))
                         if income_leads:
                             model_context.append((
-                                "Structured income leads from retrieved pages",
+                                "Structured income leads from permitted public sources",
                                 "These are unscored research leads, not confirmed offers. "
                                 "Unknown economics and eligibility must remain unknown. "
                                 "Use the source URL and evidence ID when discussing each lead.\n"
@@ -4827,7 +4840,7 @@ class AgentOrchestrator:
                         if income_evidence_context or income_leads:
                             research_notes.append(
                                 f"Attached {len(income_leads)} structured, unscored income lead(s) "
-                                "from live public-page research; unknown payout and eligibility fields "
+                                "from live public-source research; unknown payout and eligibility fields "
                                 "remain null and no application or external action was authorized."
                             )
     

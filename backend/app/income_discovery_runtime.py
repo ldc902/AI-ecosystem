@@ -7,8 +7,13 @@ module never applies, purchases, invests, messages, or accepts work on the user'
 from __future__ import annotations
 
 import asyncio
+import html
 import ipaddress
+import json
 import math
+import re
+
+import httpx
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
@@ -72,6 +77,25 @@ class DiscoveryIssue:
 
 def _clean_text(value: Any, limit: int = 500) -> str:
     return " ".join(str(value or "").split())[:limit]
+
+
+def _plain_text(value: Any, limit: int = 1200) -> str:
+    """Reduce source HTML to bounded plain-text evidence."""
+    raw = html.unescape(str(value or ""))
+    raw = re.sub(r"(?is)<(script|style)\b[^>]*>.*?</\1\s*>", " ", raw)
+    raw = re.sub(r"(?s)<[^>]+>", " ", raw)
+    return _clean_text(raw, limit)
+
+
+def is_remote_job_search_task(query: Any) -> bool:
+    """Detect explicit requests to discover jobs, not generic business tasks."""
+    normalized = _clean_text(query, 1000).casefold()
+    patterns = (
+        r"\b(?:find|search|look for|show|discover|list|recommend|browse|need|want|seeking)\b.{0,80}\b(?:jobs?|job openings?|job listings?|positions?|roles?|employment|careers?)\b",
+        r"\b(?:remote jobs?|work.from.home jobs?|job boards?|employment opportunities|career opportunities|contract roles?)\b",
+        r"\b(?:find|search|look for|show|discover|list|recommend|browse)\b.{0,80}\b(?:remote work|work from home)\b",
+    )
+    return any(re.search(pattern, normalized) for pattern in patterns)
 
 
 class RetrievedEvidenceIncomeAdapter:
@@ -483,6 +507,141 @@ def build_income_evidence_context(query: str, sources: Sequence[Any]) -> str:
 
 
 
+class RemoteOkIncomeAdapter:
+    """Read-only adapter for Remote OK's public jobs JSON feed.
+
+    The feed's attribution notice is checked on every response. Results retain
+    the original job URL so the workspace can link directly to the source.
+    This adapter never applies or contacts an employer.
+    """
+
+    name = "Remote OK"
+    API_URL = "https://remoteok.com/api"
+    MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+
+    def __init__(self, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        # The optional transport is for deterministic tests; production uses
+        # HTTPX's normal transport and the fixed HTTPS origin above.
+        self._transport = transport
+
+    async def search(self, query: str, *, limit: int) -> Sequence[Mapping[str, Any]]:
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 50:
+            raise ValueError("Remote OK result limits must be between 1 and 50.")
+        timeout = httpx.Timeout(12.0, connect=5.0)
+        chunks: list[bytes] = []
+        total_bytes = 0
+        async with httpx.AsyncClient(
+            timeout=timeout,
+            follow_redirects=False,
+            transport=self._transport,
+            headers={
+                "Accept": "application/json",
+                "User-Agent": "AI-Ecosystem-IncomeScout/1.0",
+            },
+        ) as client:
+            async with client.stream("GET", self.API_URL) as response:
+                response.raise_for_status()
+                content_length = response.headers.get("content-length", "")
+                if content_length.isdecimal() and int(content_length) > self.MAX_RESPONSE_BYTES:
+                    raise ValueError("Remote OK feed exceeded the response-size limit.")
+                async for chunk in response.aiter_bytes():
+                    total_bytes += len(chunk)
+                    if total_bytes > self.MAX_RESPONSE_BYTES:
+                        raise ValueError("Remote OK feed exceeded the response-size limit.")
+                    chunks.append(chunk)
+
+        try:
+            payload = json.loads(b"".join(chunks))
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise ValueError("Remote OK feed did not return valid JSON.") from exc
+        if not isinstance(payload, list) or not payload or not isinstance(payload[0], Mapping):
+            raise ValueError("Remote OK feed did not match its documented response shape.")
+        legal_notice = _clean_text(payload[0].get("legal"), 1200).casefold()
+        if "please link back" not in legal_notice or "remote ok" not in legal_notice:
+            raise ValueError("Remote OK attribution notice was missing; source intake was stopped.")
+
+        stop_words = {
+            "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "in",
+            "is", "it", "of", "on", "or", "the", "to", "with", "find", "search",
+            "look", "looking", "show", "discover", "list", "recommend", "browse",
+            "job", "jobs", "employment", "career", "careers", "hiring", "position",
+            "positions", "role", "roles", "remote", "work", "home", "full", "time",
+            "part", "contract", "opportunity", "opportunities", "income", "paid",
+        }
+        query_terms = {
+            term for term in re.findall(r"[a-z0-9+#.]{2,}", _clean_text(query, 1000).casefold())
+            if term not in stop_words
+        }
+
+        results: list[dict[str, Any]] = []
+        for raw in payload[1:]:
+            if not isinstance(raw, Mapping):
+                continue
+            try:
+                source_url = _valid_http_url(raw.get("url"))
+                parsed_url = urlsplit(source_url)
+                port = parsed_url.port
+            except (TypeError, ValueError):
+                continue
+            hostname = (parsed_url.hostname or "").casefold()
+            if (
+                parsed_url.scheme.casefold() != "https"
+                or hostname not in {"remoteok.com", "www.remoteok.com"}
+                or port not in {None, 443}
+                or not parsed_url.path.startswith("/remote-jobs/")
+            ):
+                continue
+
+            title = _clean_text(raw.get("position") or raw.get("title"), 240)
+            if not title:
+                continue
+            company = _clean_text(raw.get("company"), 180)
+            location = _clean_text(raw.get("location"), 200)
+            tags_value = raw.get("tags")
+            if not isinstance(tags_value, (list, tuple)):
+                tags_value = []
+            tags = [_clean_text(tag, 80) for tag in tags_value if _clean_text(tag, 80)][:20]
+            description = _plain_text(raw.get("description"), 6000)
+            searchable = " ".join((title, company, location, " ".join(tags), description)).casefold()
+            if query_terms and not any(
+                re.search(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])", searchable)
+                for term in query_terms
+            ):
+                continue
+
+            excerpt_parts = []
+            if company:
+                excerpt_parts.append("Company: " + company)
+            if location:
+                excerpt_parts.append("Listing location: " + location)
+            if tags:
+                excerpt_parts.append("Tags: " + ", ".join(tags))
+            if description:
+                excerpt_parts.append(description)
+            eligibility = (
+                f"Listing location: {location}. Employer applicant-country and work-authorisation "
+                "eligibility have not been independently verified."
+                if location
+                else "Employer applicant-country and work-authorisation eligibility have not been independently verified."
+            )
+            results.append({
+                "name": title,
+                "title": title,
+                "category": "remote_employment",
+                "url": source_url,
+                "evidence_title": title,
+                "evidence_excerpt": " | ".join(excerpt_parts)[:1200],
+                "description": description,
+                "published_at": _clean_text(raw.get("date"), 80) or None,
+                "location": location or None,
+                "eligibility": eligibility,
+                "required_capabilities": tags,
+            })
+            if len(results) >= limit:
+                break
+        return results
+
+
 def normalize_income_lead(
     raw: Mapping[str, Any],
     *,
@@ -609,6 +768,7 @@ async def discover_income_leads(
     max_results: int = 50,
     adapter_timeout_seconds: float = 20.0,
     max_concurrent_sources: int = 4,
+    discovered_at: datetime | None = None,
 ) -> dict[str, Any]:
     """Collect bounded, evidence-backed leads across independent source adapters.
 
@@ -622,6 +782,8 @@ async def discover_income_leads(
         raise ValueError("Income source adapters must be supplied as a sequence.")
     if len(adapters) > 12:
         raise ValueError("At most 12 income source adapters may run in one discovery.")
+    if discovered_at is not None and discovered_at.tzinfo is None:
+        raise ValueError("discovered_at must be timezone-aware.")
     if isinstance(limit_per_source, bool) or not isinstance(limit_per_source, int):
         raise ValueError("Per-source discovery limits must be integers.")
     if isinstance(max_results, bool) or not isinstance(max_results, int):
@@ -703,7 +865,11 @@ async def discover_income_leads(
                 stats["rejected"] += 1
                 continue
             try:
-                lead = normalize_income_lead(raw, source_name=name)
+                lead = normalize_income_lead(
+                    raw,
+                    source_name=name,
+                    discovered_at=discovered_at,
+                )
             except (TypeError, ValueError, OverflowError):
                 records_rejected += 1
                 stats["rejected"] += 1

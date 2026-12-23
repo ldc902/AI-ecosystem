@@ -1,6 +1,6 @@
 # eco45 project progress
 
-**Updated:** 2026-12-22  
+**Updated:** 2026-12-23  
 **Active branch:** `eco45`  
 **Base branch:** `main`  
 **Base revision:** `9c74958e5ee49bb154ede4253248ccf1b5c19180`
@@ -549,3 +549,43 @@ No currently verified opportunity satisfies all of the following at once: ChatGP
 The highest-impact eco45 engineering milestone remains integration of concrete, read-only source adapters into the Income Scout and general-purpose tool catalog, followed by owner-authorized assignment execution, durable deliverable evidence, payer acceptance, and trusted payout reconciliation. The current generic adapter and public-search evidence intake are groundwork, not proof of a live multi-provider execution pipeline. A provider-specific integration must not be added by guessing undocumented APIs or bypassing source terms, credentials, or per-tool authorization.
 
 **Financial state for this session:** no funded assignment, accepted work, completed paid deliverable, payment approval, payout, or funds received. **Verified revenue remains none.**
+
+
+## 2026-12-23 implementation: second live, read-only income source
+
+### Remote OK public jobs adapter
+
+The provider-agnostic IncomeSourceAdapter contract previously received only evidence already retrieved by the agent's Tavily search. This implementation adds a second, independently queried source for explicit employment/job-search requests:
+
+- Added RemoteOkIncomeAdapter, which makes a fixed-origin HTTPS GET to https://remoteok.com/api; it requires no API key or account registration.
+- The adapter checks the legal notice included in each feed response before ingesting listings. If the attribution notice changes or disappears, intake fails closed.
+- It excludes the feed's legal-notice object, malformed rows and non-Remote-OK job URLs; it does not follow redirects, click application links, submit applications, contact employers or use a brand logo.
+- It maps only source-published titles, company, listing location, tags, descriptions and publication timestamps. The visible source name is Remote OK and the source URL is the original job-post URL. The existing Income workspace renders the source name and a direct, followed link to that URL, satisfying the feed's attribution and traffic requirement.
+- No salary is inferred from zero/empty salary fields, no annual salary is converted into a per-task payout, and location is not treated as proof of applicant eligibility. Applicant/work-authorisation eligibility, compensation, currency, working hours and expiry remain unknown unless independently evidenced.
+- The feed is queried only when the user task explicitly requests job/employment listings; it is not added to general monetization, investing or business-strategy prompts. If Tavily evidence is also present, both sources enter the same bounded adapter fan-out and per-source telemetry. Provider errors remain isolated from other source results.
+- Response size is capped at 4 MiB, the network timeout is bounded, and source filtering retains only Remote OK HTTPS job-post URLs. Tests use HTTPX MockTransport and issue no live API request.
+
+The feed's official [FAQ](https://remoteok.com/faq) documents free JSON/RSS feeds without authentication and requires a followed link to the original listing plus naming Remote OK as the source. The live [JSON feed](https://remoteok.com/api) carries the attribution terms in its first response object. The implementation honours those conditions; it does not attempt to redistribute the feed without attribution.
+
+### Deterministic expiry evaluation
+
+The latest pre-change backend workflow exposed a test that declared a fixed observation time but did not pass it to discover_income_leads. The normalizer consequently used the runner's actual clock, so a listing that was current at the test's reference instant became expired on a later CI calendar date.
+
+- Added optional discovered_at to discover_income_leads, with timezone-awareness validation, and forwarded it to each lead normalizer.
+- Updated the boundary test to pass its fixed UTC reference time; the expiry rule itself is unchanged.
+- Added a regression test that rejects naive observation times.
+
+### Regression coverage
+
+- Remote OK GET method and fixed endpoint.
+- Relevance filtering on explicit job-search terms.
+- Source name/original URL attribution and published timestamps.
+- Explicit location evidence without assuming applicant eligibility.
+- Unknown salary/economics remain null and are not treated as verified cash.
+- HTML evidence is reduced to bounded plain text with script/style blocks removed.
+- Legal-notice changes and HTTP redirects fail closed.
+- No live external request is made by the adapter tests.
+
+The source is a discovery integration, not an application/placement integration. It does not prove that a listing is open, that the owner is eligible, that an employer will accept an application, or that work has been paid. No application or outreach was performed, and no verified revenue is claimed.
+
+The pre-change exact-head workflow [#51273780255](https://github.com/ldc902/AI-ecosystem/actions/runs/51273780255) identified the calendar-dependent expiry assertion (537 passed, 1 failed, 2 warnings); this implementation includes the deterministic fix. Full CI on the combined implementation and documentation is required before it is considered validated.
