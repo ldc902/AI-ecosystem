@@ -766,3 +766,15 @@ The Arbeitnow adapter previously inspected only page one (up to 300 jobs). Its c
 The official API documentation states that each page returns up to 300 records, exposes the next page link, and supports numbered pages; it also notes hourly updates. See [Arbeitnow's API documentation](https://www.arbeitnow.com/blog/job-board-api) and its [API terms](https://www.arbeitnow.com/terms). The adapter remains read-only: it does not follow application links, create accounts, submit applications, send messages, infer compensation/eligibility, or claim revenue.
 
 Exact implementation and regression-test CI results will be recorded after validation. **No verified revenue is claimed.**
+
+
+### Exact implementation-head CI validation: bounded Arbeitnow pagination
+
+- Exact implementation/test/README head `106786620bd06c5ee0fded983354ab967a394b8e` passed [full CI workflow #51349312530](https://github.com/ldc902/AI-ecosystem/actions/runs/51349312530).
+- All five jobs succeeded: affected-component detection; backend tests and SQLite/PostgreSQL migrations/recovery; Next.js type-check, production build, runtime and container/API-proxy tests; isolated sandbox policy; and DNS-pinned public-browser/no-direct-egress validation.
+- Backend suite: **1,322 passed, 6 warnings in 58.03 seconds**.
+- All three new pagination regressions passed: page-two opportunity discovery; off-origin next-link refusal while retaining valid page-one results; and the hard three-page request limit.
+- The branch was synchronized with the latest `main` ancestry before this implementation. It is now based on current `main` with no commits behind. The owner directive file is identical to `main`.
+- Pagination tests use mocked HTTP transports; no live job-board requests or applications were performed. No accounts, outreach, emails, purchases, contracts or financial actions occurred.
+- The two-file docs policy remains in effect: only the owner directive and canonical `eco45-progress.md` remain under `docs/`. PR #88 remains open as a draft, unmerged, and no production deployment has been performed. **No verified revenue is claimed.**
+
