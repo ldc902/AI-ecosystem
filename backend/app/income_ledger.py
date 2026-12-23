@@ -160,8 +160,17 @@ async def _refresh_invoice_after_reversal(
             else "partially_paid" if amount_paid > 0
             else "issued"
         )
+        # Preserve the invoice's recorded decimal scale (at least cents) when
+        # serializing recalculated totals; Decimal arithmetic can otherwise
+        # turn "0.00" into "0" and make financial displays inconsistent.
+        invoice_decimal_places = max(2, max(0, -total.as_tuple().exponent))
+        invoice_amount_format = f".{invoice_decimal_places}f"
+        paid_amount_text = format(amount_paid, invoice_amount_format)
+        balance_due_text = format(balance_due, invoice_amount_format)
         paid_at = invoice.get("paid_at") if fully_paid else None
     else:
+        paid_amount_text = invoice.get("amount_paid")
+        balance_due_text = invoice.get("balance_due")
         # Preserve all evidence, stop further normal reconciliation, and make
         # the inconsistent invoice state visible for manual review.
         balance_due = None
@@ -174,8 +183,8 @@ async def _refresh_invoice_after_reversal(
         **invoice,
         "status": invoice_status,
         "reconciliations": updated_reconciliations,
-        "amount_paid": format(amount_paid, "f") if invoice_is_valid else invoice.get("amount_paid"),
-        "balance_due": format(balance_due, "f") if invoice_is_valid else invoice.get("balance_due"),
+        "amount_paid": paid_amount_text,
+        "balance_due": balance_due_text,
         "paid_at": paid_at,
         "history": [*history, {
             "event_id": str(uuid4()),
