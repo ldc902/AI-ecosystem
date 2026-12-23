@@ -40,6 +40,7 @@ from app.models import (
     Base, BudgetTransaction, EcosystemBudget, IntegrationConnection, Provider, RunRecord,
     ServiceNotification, WorkflowDiagram, WorkflowSession, WorkspaceAgentConfiguration, WorkspaceAsset,
     WorkspaceProduct, WorkspaceRepository, WorkspaceRepositoryFile, WorkspaceOAuthAccount,
+    WorkspaceProductValidationEvidence,
     IncomeOpportunityLead,
     IncomeLedgerEntry,
 )
@@ -107,6 +108,8 @@ from app.schemas import (
     WorkspaceProductFileRename,
     WorkspaceProductGitAutomationUpdate,
     WorkspaceProductSummaryOut,
+    WorkspaceProductValidationEvidenceIn,
+    WorkspaceProductValidationEvidenceOut,
     WorkspaceAssetSummaryOut,
     WorkspaceRepositoryCreate,
     WorkspaceRepositoryFileOut,
@@ -5493,6 +5496,89 @@ async def get_workspace_product(
         return workspace_product_output(product, include_files=True)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+
+@app.get(
+    "/api/v1/products/{product_id}/validation-evidence",
+    response_model=list[WorkspaceProductValidationEvidenceOut],
+)
+async def list_workspace_product_validation_evidence(
+    product_id: str,
+    limit: int = 50,
+    offset: int = 0,
+    session: AsyncSession = Depends(get_session),
+):
+    """List owner-attested validation observations for an agent-owned private product."""
+    if not 1 <= limit <= 100 or not 0 <= offset <= 10000:
+        raise HTTPException(status_code=400, detail="Validation evidence pagination is outside supported bounds.")
+    product = await session.get(WorkspaceProduct, product_id)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found.")
+    if not product.created_by_agent_id:
+        raise HTTPException(
+            status_code=409,
+            detail="Buyer-validation evidence requires a product assigned to an agent's private workspace.",
+        )
+    statement = (
+        select(WorkspaceProductValidationEvidence)
+        .where(WorkspaceProductValidationEvidence.product_id == product_id)
+        .order_by(
+            WorkspaceProductValidationEvidence.occurred_at.desc(),
+            WorkspaceProductValidationEvidence.recorded_at.desc(),
+            WorkspaceProductValidationEvidence.id.asc(),
+        )
+        .offset(offset)
+        .limit(limit)
+    )
+    return list((await session.scalars(statement)).all())
+
+
+@app.post(
+    "/api/v1/products/{product_id}/validation-evidence",
+    response_model=WorkspaceProductValidationEvidenceOut,
+    status_code=201,
+)
+async def record_workspace_product_validation_evidence(
+    product_id: str,
+    payload: WorkspaceProductValidationEvidenceIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """Append one owner-confirmed, anonymised buyer observation; do not infer demand or revenue."""
+    product = await session.get(WorkspaceProduct, product_id, with_for_update=True)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found.")
+    if not product.created_by_agent_id:
+        raise HTTPException(
+            status_code=409,
+            detail="Buyer-validation evidence requires a product assigned to an agent's private workspace.",
+        )
+    if payload.owner_confirmed is not True:
+        raise HTTPException(
+            status_code=422,
+            detail="Explicit owner confirmation is required to record buyer-validation evidence.",
+        )
+
+    evidence = WorkspaceProductValidationEvidence(
+        product_id=product.id,
+        event_type=payload.event_type,
+        outcome=payload.outcome,
+        buyer_segment=payload.buyer_segment,
+        buyer_count=payload.buyer_count,
+        evidence_note=payload.evidence_note,
+        evidence_url=payload.evidence_url,
+        occurred_at=payload.occurred_at or datetime.now(timezone.utc),
+        owner_confirmed=True,
+        event_source="owner_attestation",
+    )
+    session.add(evidence)
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=409, detail="The validation evidence could not be recorded.") from exc
+    await session.refresh(evidence)
+    return evidence
 
 
 @app.patch(

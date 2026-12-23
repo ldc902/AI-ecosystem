@@ -344,6 +344,61 @@ class WorkspaceProduct(Base):
         return files
 
 
+
+class WorkspaceProductValidationEvidence(Base):
+    """Append-only, owner-attested buyer-validation observations for one private product."""
+
+    __tablename__ = "workspace_product_validation_evidence"
+    __table_args__ = (
+        Index(
+            "ix_product_validation_evidence_product_recorded",
+            "product_id",
+            "recorded_at",
+        ),
+        CheckConstraint("buyer_count >= 1", name="ck_product_validation_buyer_count_positive"),
+        CheckConstraint(
+            "event_type IN ('problem_interview', 'prototype_demo', 'pricing_feedback', "
+            "'pilot_interest', 'pilot_proposal', 'delivery_feedback')",
+            name="ck_product_validation_event_type",
+        ),
+        CheckConstraint(
+            "outcome IN ('positive', 'neutral', 'negative', 'inconclusive')",
+            name="ck_product_validation_outcome",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    product_id: Mapped[str] = mapped_column(
+        ForeignKey("workspace_products.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    event_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False)
+    buyer_segment: Mapped[str] = mapped_column(String(200), nullable=False)
+    buyer_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    evidence_note: Mapped[str] = mapped_column(Text, nullable=False)
+    evidence_url: Mapped[str | None] = mapped_column(String(2000), nullable=True)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        server_default=func.now(),
+        nullable=False,
+    )
+    owner_confirmed: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        server_default=true(),
+        nullable=False,
+    )
+    event_source: Mapped[str] = mapped_column(
+        String(32),
+        default="owner_attestation",
+        server_default="owner_attestation",
+        nullable=False,
+    )
+
+
 class WorkspaceAsset(Base):
     """Binary image, video or audio assets returned by agent-connected services."""
 

@@ -1300,6 +1300,98 @@ class WorkspaceProductDetailOut(WorkspaceProductSummaryOut):
     files: dict[str, str]
 
 
+class WorkspaceProductValidationEvidenceIn(BaseModel):
+    event_type: Literal[
+        "problem_interview",
+        "prototype_demo",
+        "pricing_feedback",
+        "pilot_interest",
+        "pilot_proposal",
+        "delivery_feedback",
+    ]
+    outcome: Literal["positive", "neutral", "negative", "inconclusive"]
+    buyer_segment: str = Field(min_length=2, max_length=200)
+    buyer_count: int = Field(ge=1, le=1000)
+    evidence_note: str = Field(min_length=20, max_length=2000)
+    evidence_url: str | None = Field(default=None, max_length=2000)
+    occurred_at: datetime | None = None
+    owner_confirmed: bool
+
+    @field_validator("buyer_segment")
+    @classmethod
+    def clean_validation_buyer_segment(cls, value: str) -> str:
+        return _clean_text(value, "Buyer segment", 2)
+
+    @field_validator("evidence_note")
+    @classmethod
+    def clean_validation_evidence_note(cls, value: str) -> str:
+        return _clean_text(value, "Validation evidence note", 20)
+
+    @field_validator("evidence_url")
+    @classmethod
+    def validate_public_validation_evidence_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        try:
+            parsed = urlsplit(cleaned)
+            hostname = (parsed.hostname or "").rstrip(".").casefold()
+            port = parsed.port
+        except ValueError as exc:
+            raise ValueError("Evidence URL must be a valid public HTTPS URL.") from exc
+        if (
+            parsed.scheme != "https"
+            or not hostname
+            or parsed.username
+            or parsed.password
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(
+                "Evidence URL must use public HTTPS without credentials, query parameters or fragments."
+            )
+        if hostname == "localhost" or hostname.endswith((".localhost", ".local", ".internal")):
+            raise ValueError("Private or local evidence URLs are not accepted.")
+        try:
+            address = ipaddress.ip_address(hostname)
+        except ValueError:
+            address = None
+        if address is not None and (
+            address.is_private or address.is_loopback or address.is_link_local
+            or address.is_multicast or address.is_reserved or address.is_unspecified
+        ):
+            raise ValueError("Private or non-public evidence IP addresses are not accepted.")
+        if port is not None and not 1 <= port <= 65535:
+            raise ValueError("Evidence URL contains an invalid port.")
+        return cleaned
+
+    @field_validator("occurred_at")
+    @classmethod
+    def normalize_validation_occurred_at(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Evidence occurrence time must include a timezone.")
+        return value.astimezone(timezone.utc)
+
+
+class WorkspaceProductValidationEvidenceOut(BaseModel):
+    id: str
+    product_id: str
+    event_type: str
+    outcome: str
+    buyer_segment: str
+    buyer_count: int
+    evidence_note: str
+    evidence_url: str | None
+    occurred_at: datetime
+    recorded_at: datetime
+    owner_confirmed: bool
+    event_source: str
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class WorkspaceProductFileDeleteItem(BaseModel):
     product_id: str = Field(min_length=1, max_length=36)
     path: str = Field(min_length=1, max_length=240)
