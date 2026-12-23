@@ -521,3 +521,31 @@ Mailbox evidence:
 The canonical source-evidence intake and queue lifecycle are now covered by the exact-head full CI run. The next high-value implementation is the provider-agnostic execution bridge: register concrete source adapters with the Income Scout and general agent tool catalog, persist per-source provenance and normalized opportunity records, then carry approved assignments into deliverable evidence and payer acceptance. TaskForce remains a standalone unconnected client; Mindrift and Testlio remain manually gated leads. Do not bypass owner identity, agreement, fee, payout or task-specific AI-use requirements.
 
 Current financial result: no accepted assignment, completed paid work, payment approval, initiated payout or funds received. No verified revenue is claimed.
+
+
+## 2026-12-23 scheduled session: exact-head CI and paid-work revalidation
+
+### Repository and release state
+
+- Re-read `docs/direct-instructions-from-the-owner.md` and this canonical progress record on `eco45`. The owner directive remains unchanged and authoritative.
+- Compared `eco45` with `main`: **87 commits ahead, 0 behind**. The merge base remains `9c74958e5ee49bb154ede4253248ccf1b5c19180`.
+- PR [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open, draft, unmerged, and mergeable, targeting `main`. No branch switch, merge, or deployment was performed.
+- Exact current branch head at the time of this audit: `3be86e7396558332525336dcf27bb1f9a598fa27`.
+- Exact-head workflow [#51101928519](https://github.com/ldc902/AI-ecosystem/actions/runs/51101928519) completed successfully. All five jobs passed: affected-component detection, backend tests plus SQLite/PostgreSQL migration/recovery checks, frontend type-check/production build/runtime and Docker/API-proxy smoke tests, isolated sandbox policy smoke test, and DNS-pinned public-browser egress smoke test. No backend test count is recorded here because the retrieved job summary did not expose the test output; no count is inferred.
+- The workflow validates this exact documentation-updated head. It does not establish production deployment, live provider credentials, external account eligibility, accepted paid work, or revenue.
+
+### Paid-work source recheck
+
+- Mindrift remains a publicly documented, no-upfront-cost lead with task-specific rewards and Payoneer or Tipalti payout options. Its current payment terms show a USD 20 Payoneer minimum and USD 1 withdrawal fee; Tipalti's USD 5 minimum and country/currency-dependent fees apply to its supported bank-transfer or PayPal routes. Only completed and approved tasks are payable. [Official payment FAQ](https://mindrift.zendesk.com/hc/en-us/articles/16401813336732-Payment-FAQ), [fees and limits](https://mindrift.zendesk.com/hc/en-us/articles/31894339303708-Payment-methods-fees-and-limits).
+- Material restriction: Mindrift's rules say submissions must be original and AI tools may not be used unless the specific project explicitly permits them. Its help page warns that AI-generated submissions can lead to cancelled payments or account restrictions. Because this session's deliverables are produced by ChatGPT, Mindrift is **not treated as a billable opportunity for ChatGPT** unless a specific task explicitly authorizes AI assistance. [Original-content rule](https://mindrift.zendesk.com/hc/en-us/articles/16401667983260-Payment-structure), [AI-generated-content policy](https://mindrift.zendesk.com/hc/en-us/articles/21414465632412-Why-You-Shouldn-t-Use-AI-Generated-Content-on-Mindrift).
+- Outlier's official FAQ confirms weekly Tuesday payments through PayPal, AirTM, or ACH bank transfer, with rates shown before work. However, no task, account eligibility, onboarding completion, or usable bank payout route was verified, so it remains a lead rather than a billable assignment. [Official Outlier FAQ](https://outlier.ai/faq).
+- The connected mailbox was checked again. Testlio Support's latest response remains a holiday-delay notice dated 2026-12-22, stating response delays through 2026-12-31; it is not an assignment or acceptance. The Payoneer message dated 2026-12-22 requests further personal/business information and is an onboarding prompt, not a payment. No newer provider reply, assignment, client acceptance, payment approval, payout, or bank receipt was found.
+- The mailbox address is evidenced by existing sent/draft messages, but Gmail's profile lookup returned no profile fields and the send-as lookup failed internally. No outbound email was sent. The existing owner-action draft was refreshed with this session's findings; it remains a draft.
+
+### Session decision and next engineering priority
+
+No currently verified opportunity satisfies all of the following at once: ChatGPT may genuinely perform the work under the provider's current AI-use rules; the assignment is open and funded; no upfront payment is required; applicant eligibility is established; and a fiat payout route to the approved destination is confirmed. Therefore no deliverable was misrepresented as billable, and no application or external submission was made.
+
+The highest-impact eco45 engineering milestone remains integration of concrete, read-only source adapters into the Income Scout and general-purpose tool catalog, followed by owner-authorized assignment execution, durable deliverable evidence, payer acceptance, and trusted payout reconciliation. The current generic adapter and public-search evidence intake are groundwork, not proof of a live multi-provider execution pipeline. A provider-specific integration must not be added by guessing undocumented APIs or bypassing source terms, credentials, or per-tool authorization.
+
+**Financial state for this session:** no funded assignment, accepted work, completed paid deliverable, payment approval, payout, or funds received. **Verified revenue remains none.**
