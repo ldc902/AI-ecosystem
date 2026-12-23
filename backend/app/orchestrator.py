@@ -122,6 +122,7 @@ from app.financial_analysis import (
     analyze_affiliate_campaign_performance,
     analyze_affiliate_marketing_economics,
     analyze_business_unit_economics,
+    evaluate_business_models,
     analyze_investment_case,
     analyze_investment_sensitivity,
     compare_investment_scenarios,
@@ -5198,6 +5199,70 @@ class AgentOrchestrator:
                         },
                     },
                 }
+                business_model_evaluation_definition = {
+                    "type": "function",
+                    "function": {
+                        "name": "evaluate_business_models",
+                        "description": (
+                            "Compare 2-8 materially different business models using source/evidence states, buyer validation, "
+                            "acquisition-channel maturity, delivery feasibility, unit contribution margin, operating break-even, "
+                            "repeatability, scalability, downside risk, upfront cash and time to first cash. All options use one "
+                            "currency and one operating period. Supply per-unit price, variable cost, fixed costs and sales-volume "
+                            "assumptions for each model. Missing material inputs are returned as incomplete with no score; explicitly "
+                            "unknown evidence is not invented. Blocked or legally unreviewed options are never ranked as validation "
+                            "candidates. The weighted readiness score is a comparison heuristic, not a probability, forecast, "
+                            "financial recommendation, proof of demand, or authorization. This tool does not contact buyers, publish, "
+                            "purchase, spend, invest, accept commitments, invoice, or execute payments."
+                        ),
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "currency": {"type": "string", "minLength": 1, "maxLength": 12},
+                                "period_label": {"type": "string", "minLength": 2, "maxLength": 24},
+                                "models": {
+                                    "type": "array", "minItems": 2, "maxItems": 8,
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "name": {"type": "string", "minLength": 1, "maxLength": 100},
+                                            "model_type": {"type": "string", "minLength": 2, "maxLength": 80},
+                                            "buyer": {"type": "string", "maxLength": 600},
+                                            "problem": {"type": "string", "maxLength": 600},
+                                            "value_proposition": {"type": "string", "maxLength": 600},
+                                            "monetization": {"type": "string", "maxLength": 600},
+                                            "acquisition_channel": {"type": "string", "maxLength": 600},
+                                            "delivery_plan": {"type": "string", "maxLength": 600},
+                                            "validation_experiment": {"type": "string", "maxLength": 600},
+                                            "evidence_note": {"type": "string", "minLength": 20, "maxLength": 2000},
+                                            "evidence_urls": {"type": "array", "maxItems": 8, "items": {"type": "string", "minLength": 8, "maxLength": 2000}},
+                                            "demand_evidence_status": {"type": "string", "enum": ["verified", "partial", "hypothesis", "unknown"]},
+                                            "buyer_validation_status": {"type": "string", "enum": ["paid_customer", "signed_commitment", "interviewed", "waitlist", "none", "unknown"]},
+                                            "acquisition_channel_status": {"type": "string", "enum": ["repeatable", "tested", "untested", "unknown"]},
+                                            "legal_platform_status": {"type": "string", "enum": ["cleared", "review_required", "blocked", "unknown"]},
+                                            "delivery_feasibility": {"type": "number", "minimum": 0, "maximum": 1},
+                                            "repeatability": {"type": "number", "minimum": 0, "maximum": 1},
+                                            "scalability": {"type": "number", "minimum": 0, "maximum": 1},
+                                            "downside_risk": {"type": "number", "minimum": 0, "maximum": 1},
+                                            "startup_cash_required": {"type": "number", "minimum": 0, "maximum": 1000000000000000},
+                                            "time_to_first_cash_days": {"type": "number", "minimum": 0, "maximum": 1000000000000000},
+                                            "price_per_unit": {"type": "number", "exclusiveMinimum": 0, "maximum": 1000000000000000},
+                                            "variable_cost_per_unit": {"type": "number", "minimum": 0, "maximum": 1000000000000000},
+                                            "fixed_cost_per_period": {"type": "number", "minimum": 0, "maximum": 1000000000000000},
+                                            "units_sold_per_period": {"type": "number", "minimum": 0, "maximum": 1000000000000000},
+                                            "units_per_customer_per_period": {"type": "number", "minimum": 0, "maximum": 1000000000000000},
+                                            "customer_acquisition_cost": {"type": "number", "minimum": 0, "maximum": 1000000000000000},
+                                            "customer_lifetime_periods": {"type": "number", "exclusiveMinimum": 0, "maximum": 1200},
+                                        },
+                                        "required": ["name", "model_type"],
+                                        "additionalProperties": False,
+                                    },
+                                },
+                            },
+                            "required": ["currency", "period_label", "models"],
+                            "additionalProperties": False,
+                        },
+                    },
+                }
                 affiliate_economics_definition = {
                     "type": "function",
                     "function": {
@@ -6303,6 +6368,7 @@ class AgentOrchestrator:
                 )
                 available_tools.extend([
                     business_economics_definition,
+                    business_model_evaluation_definition,
                     affiliate_economics_definition,
                     affiliate_performance_definition,
                     affiliate_report_import_definition,
@@ -10898,6 +10964,8 @@ class AgentOrchestrator:
                                                     )
                                         elif tool_name == "analyze_business_unit_economics":
                                             tool_result = analyze_business_unit_economics(arguments)
+                                        elif tool_name == "evaluate_business_models":
+                                            tool_result = evaluate_business_models(arguments)
                                         elif tool_name == "analyze_affiliate_marketing_economics":
                                             tool_result = analyze_affiliate_marketing_economics(arguments)
                                         elif tool_name == "analyze_affiliate_campaign_performance":

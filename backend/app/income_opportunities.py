@@ -367,7 +367,7 @@ def build_revenue_strategy_contract(task: str) -> str:
         "authorization and permissions.",
         "Compare options on evidence strength, cash required before revenue, time to first transaction, "
         "net economics, repeatability, scalability, execution feasibility, owner-dependency, and downside. "
-        "Unknown inputs remain unknown; do not manufacture a numeric score when material inputs are missing.",
+        "Unknown inputs remain unknown; do not manufacture a numeric score when material inputs are missing. When at least two models have comparable evidence and unit economics, use evaluate_business_models to compare them on one currency and period. Leave incomplete models unscored and never rank blocked or legally unreviewed models.",
         "Track commercial proof as distinct stages: hypothesis, market evidence, buyer validation, "
         "authorized commitment, delivery, approved receivable, reconciled cash, and verified net profit. "
         "A lead, forecast, listing, proposal, invoice, or model estimate is never received revenue.",

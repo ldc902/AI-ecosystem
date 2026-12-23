@@ -58,6 +58,8 @@ def task_plan_token_budget(task: str, configured_max_tokens: int = 1024) -> int:
 INCOME_TASK_REQUIRED_ACCEPTANCE_CRITERIA = (
     "Identify current, actionable income opportunities supported by credible sources; do not substitute a film, book, or other title that merely matches the wording of the goal.",
     "Compare relevant options using the actual work, required skills, eligibility, deliverables, payer, compensation, fees and upfront costs, time-to-payment, payout methods, effort, and material risks; label unknowns and estimates.",
+    "For business-building goals, compare 2-8 materially different models with the business-model evaluator when enough inputs exist; use one currency and operating period, and leave incomplete models unscored.",
+    "Calculate unit contribution margin and break-even from explicit price, variable-cost, fixed-cost and sales-volume assumptions; never treat modelled volume or profit as observed demand or earnings.",
     "Recommend a realistic next step that advances earning potential without assuming unavailable skills, credentials, capital, eligibility, or user consent.",
     "Distinguish advertised and estimated compensation from amounts earned, approved, and actually received; never claim income without trustworthy payment evidence.",
     "Cite the sources that support current opportunity availability and eligibility, and report evidence gaps rather than fabricating them.",
