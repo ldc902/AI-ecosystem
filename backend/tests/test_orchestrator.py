@@ -13420,3 +13420,124 @@ def test_orchestrator_applies_adaptive_task_plan_budget_before_model_execution()
         await engine.dispose()
 
     asyncio.run(scenario())
+
+def test_agent_can_execute_the_structured_business_model_evaluator():
+    class BusinessModelEvaluatorLLM:
+        def __init__(self):
+            self.turn = 0
+            self.tools = []
+            self.histories = []
+
+        @staticmethod
+        def result(call):
+            return {
+                "tool_calls": [call],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {"name": call["name"], "arguments": call["arguments"]},
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            self.tools = kwargs["tools"]
+            self.histories.append(list(kwargs["tool_history"]))
+            self.turn += 1
+            if self.turn == 1:
+                definition = next(
+                    item for item in kwargs["tools"]
+                    if item["function"]["name"] == "evaluate_business_models"
+                )
+                assert "not a probability" in definition["function"]["description"]
+                common = {
+                    "buyer": "Small teams that need reliable recurring reporting",
+                    "problem": "Manual reporting consumes several hours each week",
+                    "value_proposition": "A repeatable tool or service reduces manual reporting effort",
+                    "monetization": "Monthly recurring fee",
+                    "acquisition_channel": "Product demonstrations and partner referrals",
+                    "delivery_plan": "Create a small prototype and support a controlled pilot",
+                    "validation_experiment": "Show a working prototype to five qualified buyers",
+                    "evidence_note": "Reviewed primary customer interviews and published market sources.",
+                    "evidence_urls": ["https://example.com/customer-evidence"],
+                    "demand_evidence_status": "verified",
+                    "buyer_validation_status": "paid_customer",
+                    "acquisition_channel_status": "repeatable",
+                    "legal_platform_status": "cleared",
+                    "delivery_feasibility": 0.8,
+                    "repeatability": 0.9,
+                    "scalability": 0.8,
+                    "downside_risk": 0.2,
+                    "startup_cash_required": 900,
+                    "time_to_first_cash_days": 30,
+                    "price_per_unit": 50,
+                    "variable_cost_per_unit": 10,
+                    "fixed_cost_per_period": 200,
+                    "units_sold_per_period": 20,
+                }
+                models = [
+                    {"name": "Software product", "model_type": "software_saas", **common},
+                    {
+                        **common,
+                        "name": "Productized service",
+                        "model_type": "productized_service",
+                        "startup_cash_required": 100,
+                        "time_to_first_cash_days": 10,
+                        "buyer_validation_status": "interviewed",
+                        "demand_evidence_status": "partial",
+                    },
+                ]
+                return self.result({
+                    "id": "business-model-compare",
+                    "name": "evaluate_business_models",
+                    "arguments": json.dumps({
+                        "currency": "USD",
+                        "period_label": "month",
+                        "models": models,
+                    }),
+                })
+
+            tool_result = next(
+                item for item in kwargs["tool_history"]
+                if item.get("role") == "tool"
+            )
+            output = json.loads(tool_result["content"])
+            assert len(output["ranked_by_readiness"]) == 2
+            assert output["models"][0]["unit_economics"]["unit_economics"]["contribution_margin_percent"] == 80
+            return {
+                "tool_calls": [],
+                "content": "Compared both business models using the submitted evidence and assumptions.",
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": "The structured business-model evaluation is complete.",
+                },
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        agents = _create_agents()
+        agent = agents[0]
+        agent.query = "Compare two business models to make money from software and services."
+        async with sessions() as session:
+            session.add_all(agents)
+            await session.commit()
+            llm = BusinessModelEvaluatorLLM()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+            )
+            assert run.status == "completed"
+            assert llm.turn == 2
+            assert "evaluate_business_models" in {
+                item["function"]["name"] for item in llm.tools
+            }
+            assert "structured business-model evaluation is complete" in run.result
+        await engine.dispose()
+
+    asyncio.run(scenario())
+

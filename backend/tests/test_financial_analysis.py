@@ -6,6 +6,7 @@ from app.financial_analysis import (
     analyze_affiliate_campaign_performance,
     analyze_affiliate_marketing_economics,
     analyze_business_unit_economics,
+    evaluate_business_models,
     analyze_investment_case,
     analyze_investment_sensitivity,
     compare_investment_scenarios,
@@ -623,3 +624,149 @@ def test_affiliate_campaign_performance_rejects_derived_amount_overflow():
             "attributed_order_sales": 1, "gross_commissions": 1,
             "approved_commissions": 1, "traffic_costs": 1e15, "fixed_costs": 1e15,
         })
+
+def _business_model_payload(name, **overrides):
+    payload = {
+        "name": name,
+        "model_type": "software_saas",
+        "buyer": "Small operators with a recurring workflow problem",
+        "problem": "Existing manual processing takes several hours each week",
+        "value_proposition": "A small automation reduces repetitive processing time",
+        "monetization": "Monthly subscription per workspace",
+        "acquisition_channel": "Founder-led product demonstrations and search content",
+        "delivery_plan": "Build a narrow hosted prototype and onboard a pilot customer",
+        "validation_experiment": "Offer a working prototype to five qualified target buyers",
+        "evidence_note": "Reviewed current buyer interviews and two independent market sources.",
+        "evidence_urls": ["https://example.com/research"],
+        "demand_evidence_status": "verified",
+        "buyer_validation_status": "paid_customer",
+        "acquisition_channel_status": "repeatable",
+        "legal_platform_status": "cleared",
+        "delivery_feasibility": 0.8,
+        "repeatability": 0.9,
+        "scalability": 0.85,
+        "downside_risk": 0.2,
+        "startup_cash_required": 1000,
+        "time_to_first_cash_days": 30,
+        "price_per_unit": 50,
+        "variable_cost_per_unit": 10,
+        "fixed_cost_per_period": 200,
+        "units_sold_per_period": 20,
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_business_model_evaluator_ranks_by_evidence_economics_cash_and_time():
+    result = evaluate_business_models({
+        "currency": "USD",
+        "period_label": "month",
+        "models": [
+            _business_model_payload("Recurring software"),
+            _business_model_payload(
+                "Productized service",
+                model_type="productized_service",
+                buyer="Teams that need a recurring reporting deliverable",
+                problem="Reporting work is slow and inconsistent",
+                value_proposition="A fixed-scope service delivers standardized reports",
+                monetization="Fixed monthly service retainer",
+                acquisition_channel="Targeted demonstrations and partner referrals",
+                delivery_plan="Use a repeatable workflow and checklist to deliver reports",
+                demand_evidence_status="partial",
+                buyer_validation_status="interviewed",
+                acquisition_channel_status="tested",
+                delivery_feasibility=0.95,
+                repeatability=0.55,
+                scalability=0.35,
+                downside_risk=0.3,
+                startup_cash_required=100,
+                time_to_first_cash_days=10,
+                price_per_unit=100,
+                variable_cost_per_unit=20,
+                fixed_cost_per_period=50,
+                units_sold_per_period=2,
+            ),
+        ],
+    })
+
+    assert result["status"] == "compared"
+    assert result["currency"] == "USD"
+    assert result["period_label"] == "month"
+    ranked = result["ranked_by_readiness"]
+    assert len(ranked) == 2
+    assert ranked[0]["rank"] == 1
+    assert ranked[0]["name"] == "Recurring software"
+    assert ranked[0]["readiness_score"] > ranked[1]["readiness_score"]
+    software = next(item for item in result["models"] if item["name"] == "Recurring software")
+    assert software["unit_economics"]["unit_economics"]["contribution_margin_percent"] == 80
+    assert software["unit_economics"]["period_economics"]["break_even_units"] == 5
+    assert software["status"] == "validation_candidate"
+    assert software["eligible_for_validation"] is True
+    assert software["excluded_from_ranking"] is False
+    assert software["readiness_score"] is not None
+    assert "not a probability of success" in result["score_interpretation"]
+
+
+def test_business_model_evaluator_does_not_score_missing_material_inputs():
+    incomplete = _business_model_payload("Missing time estimate")
+    incomplete.pop("time_to_first_cash_days")
+    result = evaluate_business_models({
+        "currency": "USD",
+        "period_label": "month",
+        "models": [_business_model_payload("Complete"), incomplete],
+    })
+    item = next(model for model in result["models"] if model["name"] == "Missing time estimate")
+    assert item["status"] == "incomplete"
+    assert item["readiness_score"] is None
+    assert "time_to_first_cash_days" in item["missing_inputs"]
+    assert {row["name"] for row in result["ranked_by_readiness"]} == {"Complete"}
+
+
+def test_business_model_evaluator_keeps_legal_holds_out_of_the_ranking():
+    blocked = _business_model_payload("Blocked model", legal_platform_status="blocked")
+    review = _business_model_payload("Review needed", legal_platform_status="review_required")
+    result = evaluate_business_models({
+        "currency": "USD",
+        "period_label": "month",
+        "models": [blocked, review],
+    })
+    by_name = {model["name"]: model for model in result["models"]}
+    assert by_name["Blocked model"]["status"] == "blocked"
+    assert by_name["Blocked model"]["readiness_score"] is None
+    assert by_name["Review needed"]["status"] == "hold_for_legal_review"
+    assert by_name["Review needed"]["readiness_score"] is not None
+    assert by_name["Review needed"]["excluded_from_ranking"] is True
+    assert result["ranked_by_readiness"] == []
+
+
+@pytest.mark.parametrize(
+    "overrides, message",
+    [
+        ({"delivery_feasibility": 1.1}, "delivery_feasibility must be between 0 and 1"),
+        ({"demand_evidence_status": "guaranteed"}, "has an unsupported status value"),
+        ({"demand_evidence_status": "verified", "evidence_urls": []}, "cannot mark demand evidence verified"),
+        ({"evidence_urls": ["http://example.com/source"]}, "valid public HTTPS URLs"),
+        ({"price_per_unit": 0}, "price_per_unit must be greater than zero"),
+        ({"startup_cash_required": -1}, "startup_cash_required must not be negative"),
+    ],
+)
+def test_business_model_evaluator_rejects_invalid_inputs(overrides, message):
+    with pytest.raises(ValueError, match=message):
+        evaluate_business_models({
+            "currency": "USD",
+            "period_label": "month",
+            "models": [
+                _business_model_payload("Option A", **overrides),
+                _business_model_payload("Option B"),
+            ],
+        })
+
+
+def test_business_model_evaluator_rejects_invalid_currency():
+    with pytest.raises(ValueError, match="currency must be a short alphanumeric label"):
+        evaluate_business_models({
+            "currency": "USD$",
+            "period_label": "month",
+            "models": [_business_model_payload("Option A"), _business_model_payload("Option B")],
+        })
+
