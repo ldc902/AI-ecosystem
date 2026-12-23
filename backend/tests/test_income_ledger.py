@@ -543,5 +543,5 @@ def test_sqlite_partial_reversal_reopens_invoice_and_excludes_only_reversed_rece
     assert invoice["balance_due"] == "50.00"
     assert invoice["paid_at"] is None
     assert invoice["reconciliations"][0]["status"] == "reversed"
-    assert summary["received_by_currency"] == {"USD": "60.00"}
+    assert summary["received_by_currency"] == {"USD": "60.000000"}
     assert summary["reversed_events"] == 1
