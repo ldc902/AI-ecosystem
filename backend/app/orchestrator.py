@@ -81,6 +81,7 @@ from app.universal_agent import (
 from app.income_opportunities import (
     build_income_discovery_contract,
     build_income_research_query,
+    is_business_building_income_task,
     is_income_related_task,
 )
 from app.income_discovery_runtime import (
@@ -202,6 +203,30 @@ AGENT_BUDGET_TOOL_DESCRIPTION = (
     "configured ecosystem ceiling. This does not change the global ceiling or "
     "authorize an external payment."
 )
+
+
+
+def _workspace_product_write_is_authorized(
+    task: str,
+    *,
+    product_id: object = None,
+) -> bool:
+    """Authorize explicit product work or a new private artifact for a broad income goal."""
+    operation = {
+        "name": "create_or_update_product",
+        "description": (
+            "Create or modify a software product, website, web page, landing page, web application, "
+            "mobile app, game, dashboard, API, digital service, SaaS tool, workflow automation, "
+            "software integration, microservice, platform, utility, source code, files, scripts or documentation."
+        ),
+    }
+    if mcp_write_matches_task(task, operation):
+        return True
+    # The broad-income exception is create-only. Existing products remain
+    # protected by the normal explicit-intent check and agent-ownership guard.
+    if str(product_id or "").strip():
+        return False
+    return is_business_building_income_task(task)
 
 
 def _build_execution_verification_record(
@@ -5546,11 +5571,13 @@ class AgentOrchestrator:
                                 "Use this to build websites, web pages, mobile apps, games, dashboards, APIs, digital services, "
                                 "SaaS tools, workflow automations, software integrations, microservices, utilities, scripts, "
                                 "product prototypes, source code, documentation and project files without requiring GitHub or an external account. "
+                                "For a broad non-job income/business-building task, this tool may also save a NEW private validation bundle "
+                                "containing the real prototype, sample deliverable or service workflow; this is internal artifact creation only. "
                                 "Each agent has a separate warehouse: never list, read, or revise another agent's products. "
                                 "Omit product_id to create a new product. Supply product_id only when the user explicitly asks to revise "
                                 "an existing product in this agent's own warehouse. Provide complete file contents as a path-to-text object. "
                                 "On revision, provide only changed files and optionally delete_paths; files are merged unless replace_all is true. "
-                                "Use only when the current query asks you to create or modify a product/project."
+                                "This tool never publishes, contacts buyers, spends money, accepts commitments, or deploys the saved source."
                             ),
                             "parameters": {
                                 "type": "object",
@@ -11442,21 +11469,14 @@ class AgentOrchestrator:
                                             )
                                         elif tool_name == "create_or_update_workspace_product":
                                             task_for_write = str(run.prompt or "") + "\n" + actual_prompt
-                                            intent_allowed = mcp_write_matches_task(
+                                            intent_allowed = _workspace_product_write_is_authorized(
                                                 task_for_write,
-                                                {
-                                                    "name": "create_or_update_product",
-                                                    "description": (
-                                                        "Create or modify a software product, website, web page, landing page, web application, "
-                                                        "mobile app, game, dashboard, API, digital service, SaaS tool, workflow automation, "
-                                                        "software integration, microservice, platform, utility, source code, files, scripts or documentation."
-                                                    ),
-                                                },
+                                                product_id=arguments.get("product_id"),
                                             )
                                             if not intent_allowed:
                                                 tool_result = {
                                                     "blocked": True,
-                                                    "message": "The current query does not explicitly request creating or modifying a product. No files were written.",
+                                                    "message": "The current query authorizes neither a new private business artifact nor an explicit product change. No files were written.",
                                                 }
                                                 await record_product_action(
                                                     tool_name,

@@ -211,6 +211,26 @@ def is_income_related_task(task: str) -> bool:
     )
 
 
+def is_business_building_income_task(task: str) -> bool:
+    """Identify broad income goals that may create a new private business artifact.
+
+    Explicit employment, freelance, paid-task and contract requests stay on the
+    paid-work path. Other recognized income goals may create a new private
+    validation/product bundle, but this never authorizes external commercial
+    activity or revision of an existing product.
+    """
+    normalized = " ".join(str(task or "").split())
+    if not is_income_related_task(normalized):
+        return False
+    explicit_paid_work = bool(re.search(
+        r"\b(?:job|jobs|employment|salary|wage|freelance|freelancer|contract work|"
+        r"client work|paid work|paid task|microtask|bounty|paid research|paid testing)\b",
+        normalized,
+        re.IGNORECASE,
+    ))
+    return not explicit_paid_work
+
+
 def build_income_research_query(
     task: str,
     proposed_query: str | None = None,
@@ -375,6 +395,36 @@ def build_revenue_strategy_contract(task: str) -> str:
         "permit; do not stop at opportunity lists. State which steps the agent can complete independently "
         "and which require credentials, owner decisions, spending approval, or external authorization.",
     ]
+    if not explicit_paid_work:
+        lines.extend((
+            "Tangible business-building deliverable: after comparing the options, select the smallest "
+            "credible product, asset, service, or commerce hypothesis to advance and create at least "
+            "one usable, reviewable artifact. Do not finish with opportunity lists, a business-plan-only "
+            "answer, or another recommendation to search for work.",
+            "Match the artifact to the model: build a runnable narrow prototype or demo for software; "
+            "a finished sample/template/plugin or other usable first version for a digital product; "
+            "a bounded sample deliverable, reusable templates, checklist and delivery SOP for a "
+            "productized service; a product specification, sourcing brief and landed-cost worksheet "
+            "for distribution; or a working demo and partner/commission evidence pack for a platform "
+            "or partnership model. Keep unsupported buyer demand and commercial assumptions labelled "
+            "as hypotheses.",
+            "When the private product tool is available, save a NEW private validation bundle with "
+            "clear README, buyer/problem/offer brief, dated evidence and assumptions, a measurable "
+            "no-spend validation plan, unit-economics assumptions, risks, and the actual prototype, "
+            "sample or delivery assets. A broad business/income goal authorizes this internal artifact "
+            "creation only; do not revise an existing product unless the user explicitly requested it.",
+            "A saved source bundle is not a tested product, a deployed service, buyer validation, a sale "
+            "or revenue. Test the artifact where the available sandbox supports it, and state any "
+            "remaining setup or external prerequisites. Do not publish, contact buyers or suppliers, "
+            "send messages, accept commitments, subscribe, purchase, invest, hold inventory or spend "
+            "funds without the required explicit authorization.",
+        ))
+    else:
+        lines.append(
+            "For an explicitly requested employment, freelance, paid-task or contract search, prioritize "
+            "the actual paid-work deliverables and payout path; do not create an unrelated speculative "
+            "business product unless the user separately asks for one."
+        )
     return "\n".join(lines)[:5200]
 
 

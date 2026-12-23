@@ -123,6 +123,56 @@ def test_revenue_strategy_includes_employment_only_when_task_requests_paid_work(
     assert "owning or building a business" in contract
 
 
+@pytest.mark.parametrize(
+    "task",
+    [
+        "Let's make money",
+        "Earn money in any lawful way",
+        "Find a side hustle or extra income opportunity.",
+        "Build and monetize a software product.",
+    ],
+)
+def test_broad_income_goal_can_be_treated_as_business_building(task):
+    from app.income_opportunities import is_business_building_income_task
+
+    assert is_business_building_income_task(task) is True
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        "Find remote jobs.",
+        "Find paid work without starting a business.",
+        "Find freelance contracts and paid research tasks.",
+        "Find microtasks and paid testing opportunities.",
+    ],
+)
+def test_explicit_paid_work_goal_is_not_a_business_product_build_request(task):
+    from app.income_opportunities import is_business_building_income_task
+
+    assert is_business_building_income_task(task) is False
+
+
+def test_business_building_contract_requires_a_real_private_validation_deliverable():
+    contract = build_revenue_strategy_contract("Let's make money")
+    for phrase in (
+        "Tangible business-building deliverable",
+        "runnable narrow prototype or demo",
+        "sample deliverable",
+        "NEW private validation bundle",
+        "no-spend validation plan",
+        "do not revise an existing product",
+        "Do not publish, contact buyers or suppliers",
+    ):
+        assert phrase in contract
+
+
+def test_paid_work_contract_does_not_force_an_unrelated_business_product():
+    contract = build_revenue_strategy_contract("Find paid jobs and remote contract work.")
+    assert "do not create an unrelated speculative" in contract
+    assert "NEW private validation bundle" not in contract
+
+
 
 @pytest.mark.parametrize(
     "task",

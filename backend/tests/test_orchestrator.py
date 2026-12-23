@@ -13541,3 +13541,32 @@ def test_agent_can_execute_the_structured_business_model_evaluator():
 
     asyncio.run(scenario())
 
+def test_private_workspace_product_creation_authorization_for_business_income_goals():
+    from app.orchestrator import _workspace_product_write_is_authorized
+
+    assert _workspace_product_write_is_authorized("Let's make money") is True
+    assert _workspace_product_write_is_authorized(
+        "Build and monetize a software product."
+    ) is True
+    assert _workspace_product_write_is_authorized("Find remote jobs.") is False
+    assert _workspace_product_write_is_authorized(
+        "Find paid freelance contracts."
+    ) is False
+    # A broad income goal allows creation of a new private artifact only.
+    assert _workspace_product_write_is_authorized(
+        "Let's make money",
+        product_id="existing-product-id",
+    ) is False
+    # Explicit product-building or revision requests retain the established route.
+    assert _workspace_product_write_is_authorized(
+        "Build a SaaS website prototype."
+    ) is True
+    assert _workspace_product_write_is_authorized(
+        "Revise the existing subscription dashboard product."
+    ) is True
+    assert _workspace_product_write_is_authorized(
+        "Create a revenue growth dashboard."
+    ) is True
+    assert _workspace_product_write_is_authorized(
+        "Summarize the documentary Let's Make Money."
+    ) is False
