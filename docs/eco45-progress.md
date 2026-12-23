@@ -977,3 +977,16 @@ The business-building workflow can create private prototypes and record explorat
 - Updated the README and CI migration-head assertions to revision `0068_workspace_product_commercial_pilots`. The docs directory remains limited to the unchanged owner directive and this single canonical progress record.
 - No buyer contact, proposal submission, contract acceptance, publication, invoice sending, purchase, account action, payment or transfer was performed by the implementation. The API records only owner-attested facts entered after a real agreement has already been accepted; it does not independently verify contract validity, buyer demand, sales or revenue.
 - Exact implementation and final documentation-head CI results will be appended after the workflow completes.
+
+
+### Verification for the accepted paid-pilot bridge
+
+- Initial implementation head `5e27831a0db7aee37b703edccfbc07764bc77d52` passed the migration checks and frontend production/type/runtime checks, but its backend run exposed one mismatched ID in the negative private-product test fixture. The endpoint correctly returned 404 because the fake product ID did not match the requested path ID; no implementation behavior was changed to hide that result.
+- Corrected the fixture to use the same product ID while leaving the record unassigned, so the test reaches and verifies the intended private-workspace 409 rejection. The correction is isolated in commit `f3c08ecc177c50ad953f35fd8396f935434e2ade`.
+- Exact corrected implementation head `f3c08ecc177c50ad953f35fd8396f935434e2ade` passed [full CI workflow #51378433831](https://github.com/ldc902/AI-ecosystem/actions/runs/51378433831). **All five jobs succeeded**: changed-component detection, backend, frontend production/typecheck/runtime/container, isolated sandbox, and isolated public-browser egress.
+- Backend: **1,364 passed, 6 warnings in 51.78 seconds**. All six new commercial-pilot tests passed, including schema/evidence checks, owner/private-product checks, idempotent agreement handling, the existing accepted-pilot-to-delivery-start transition, and migration constraints/downgrade.
+- Migration `0068_workspace_product_commercial_pilots` passed on SQLite and PostgreSQL, including repeated PostgreSQL application, partial-migration recovery, and legacy Alembic-version upgrade checks.
+- Frontend type-check, Next.js production build, API rewrite/runtime checks, standalone container build and API-proxy smoke test passed. The isolated sandbox-policy and DNS-pinned public-browser/no-direct-egress checks also passed.
+- This verifies code paths and automated infrastructure checks. It does not establish that a real buyer has accepted a pilot, that a pilot has been delivered, that an invoice has been issued, or that any money has been received. Contract amount remains distinct from reconciled cash; the generated income lead remains `actual_income_verified=false`.
+- PR #88 remains open, draft and unmerged. No deployment or external commercial action was performed.
+- The documentation-only commit and its exact-head CI run will be recorded after that run completes.
