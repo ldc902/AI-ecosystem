@@ -409,7 +409,7 @@ def build_product_go_to_market_pack(
 
 ## {inputs['offer']}
 
-For {inputs['target_customer]}.
+For {inputs['target_customer']}.
 
 ### The problem
 {inputs['problem']}
@@ -428,7 +428,7 @@ For {inputs['target_customer]}.
 - Add a working demonstration or sample when available.
 - Define the conversion action and analytics events.
 - Add verified terms, privacy information, support boundaries, and refund/cancellation details where applicable.
-- Replace no claims with testimonials, customer counts, or performance numbers unless real evidence and permission exist.
+- Do not add testimonials, customer counts, or performance numbers unless real evidence and permission exist.
 
 **Status:** Draft copy only. This page has not been published and does not establish demand.
 """
