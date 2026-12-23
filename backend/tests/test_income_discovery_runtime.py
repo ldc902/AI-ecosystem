@@ -807,6 +807,12 @@ def test_discovery_rejects_naive_observation_time():
 def test_remote_job_search_intent_does_not_trigger_for_unrelated_tasks():
     assert is_remote_job_search_task("Find current remote jobs for AI reviewers")
     assert is_remote_job_search_task("Search for part-time employment opportunities")
+    # The recurring Income Scout prompt explicitly includes remote job openings,
+    # so its scheduled scans use the same built-in public feeds as focused job searches.
+    assert is_remote_job_search_task(
+        "Income opportunity discovery. Prioritize international remote job openings "
+        "and employment roles, remote contract work, paid research, and AI evaluation."
+    )
     assert not is_remote_job_search_task("Build a SaaS product and monetize it")
     assert not is_remote_job_search_task("Compare investment strategies")
 

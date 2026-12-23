@@ -725,3 +725,17 @@ The reversal-aware ledger still had an empty-set race: `SELECT ... FOR UPDATE` c
 Exact implementation and test head `4ca9c12b85830383e838f74ddd2d31e3cdb33049` passed full CI workflow [#51340489699](https://github.com/ldc902/AI-ecosystem/actions/runs/51340489699). All five jobs passed: component detection; backend tests and SQLite/PostgreSQL migrations/recovery; Next.js type-check, production build, runtime and container/API-proxy checks; isolated sandbox policy; and DNS-pinned public-browser/no-direct-egress validation. Backend: **1,319 passed, 6 warnings in 47.91 seconds**. The logs explicitly show both the SQLite and PostgreSQL concurrent reversal tests passed.
 
 This is transaction-state consistency work, not a new payment-provider integration. It does not create or initiate payments, applications, external messages, refunds, transfers or withdrawals. No live payment-provider/webhook traffic was used. **No verified new revenue is claimed.**
+
+
+
+## 2026-12-23 implementation: recurring Income Scout coverage and session continuity
+
+The existing Income Scout already supported a daily schedule, but its default research objective did not explicitly ask for job openings. The direct Remote OK and Arbeitnow adapters are intentionally gated behind explicit job/employment intent, so a broad daily income scan could omit those built-in sources even though the adapters and scheduler were available.
+
+- Updated the default Income Scout objective to explicitly include international remote job openings and employment roles, while retaining freelance projects, remote contracts, paid research, AI evaluation/data work and partner/affiliate opportunities. This makes the scheduled scout satisfy the explicit-intent gate for both built-in read-only job feeds.
+- Added a safe default-only upgrade: an existing scout is updated only when its saved query exactly matches the previous application default. A customized query is not overwritten.
+- Attached the immediate first scan created when daily discovery is enabled to the schedule's own `session_id`. Future scheduler-created runs already use that same stable session, so the first and later daily scans now share durable workflow context and history.
+- Added a regression test proving that the recurring scout's new remote-job wording activates the explicit job-search intent detector, while unrelated business-building and investment tasks do not.
+- Updated the README to document the source coverage and persistent session behavior.
+
+This change only affects public-source research and durable session continuity. It does not create accounts, submit applications, contact employers or clients, send messages, accept work, spend funds, or change opportunity/payment lifecycle states. CI validation for the exact implementation and documentation commit is recorded below. **No verified revenue is claimed.**

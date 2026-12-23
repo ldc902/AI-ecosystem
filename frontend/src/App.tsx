@@ -2675,10 +2675,18 @@ function IncomePage ({
     agent.enabled && agent.query.includes('[income-discovery-scout:v1]')
   )
   const incomeScoutDescription = 'General-purpose agent assigned to read-only income opportunity discovery.'
-  const incomeScoutQuery = [
+  const previousIncomeScoutQuery = [
     '[income-discovery-scout:v1]',
     'Income opportunity discovery: find current, legitimate, verifiable paid opportunities whose eligibility, work restrictions, deliverables, and payout access can be checked from reliable sources.',
     'Prioritize remote contract work, freelance projects, paid research, AI evaluation and data work, and well-documented partner or affiliate programs.',
+    'Return a concise ranked shortlist with original source URLs, publication or closing dates, applicant eligibility, payout availability and supported payment rails, compensation, effort, fees, payment terms, and relevant risks.',
+    'Unknown details must remain unknown. Exclude expired listings, pay-to-apply schemes, and offers whose legitimacy cannot be established.',
+    'For this run, perform public-source research only. Do not apply, contact anyone, submit forms, create accounts, pay fees, purchase assets, sign contracts, or claim income.'
+  ].join(' ')
+  const incomeScoutQuery = [
+    '[income-discovery-scout:v1]',
+    'Income opportunity discovery: find current, legitimate, verifiable paid opportunities whose eligibility, work restrictions, deliverables, and payout access can be checked from reliable sources.',
+    'Prioritize international remote job openings and employment roles, remote contract work, freelance projects, paid research, AI evaluation and data work, and well-documented partner or affiliate programs.',
     'Return a concise ranked shortlist with original source URLs, publication or closing dates, applicant eligibility, payout availability and supported payment rails, compensation, effort, fees, payment terms, and relevant risks.',
     'Unknown details must remain unknown. Exclude expired listings, pay-to-apply schemes, and offers whose legitimacy cannot be established.',
     'For this run, perform public-source research only. Do not apply, contact anyone, submit forms, create accounts, pay fees, purchase assets, sign contracts, or claim income.'
@@ -2734,6 +2742,12 @@ function IncomePage ({
         query: incomeScoutQuery,
         system_prompt: incomeScoutSystemPrompt
       })
+      changed = true
+    } else if (scout.query === previousIncomeScoutQuery) {
+      // Add explicit remote-job intent to the exact prior default, activating the
+      // built-in read-only job feeds during both one-time and recurring income scans.
+      // Any customized query remains untouched.
+      scout = await api.updateAgent(scout.id, { query: incomeScoutQuery })
       changed = true
     }
     if (changed) await onChanged()
@@ -3021,7 +3035,9 @@ function IncomePage ({
           connections: [],
           operating_mode: 'unsupervised',
           allow_auto_spawn: false,
-          session_id: undefined
+          // The initial scan and all future scheduled scans share the schedule's
+          // durable workflow session and therefore its context/memory history.
+          session_id: schedule.session_id ?? undefined
         })
         firstRunMessage = 'First scan queued (' + firstRun.id.slice(0, 8) + ').'
       } catch (issue) {
