@@ -309,12 +309,26 @@ async def run_all_agents_tool_preflight(
     selected_agent_ids = enabled_agent_ids[offset:offset + max_agents]
     results = []
     for selected_id in selected_agent_ids:
-        results.append(await run_agent_tool_preflight(
-            session,
-            agent_id=selected_id,
-            model_tool_selection=model_tool_selection,
-            llm_service=llm_service,
-        ))
+        try:
+            result = await run_agent_tool_preflight(
+                session,
+                agent_id=selected_id,
+                model_tool_selection=model_tool_selection,
+                llm_service=llm_service,
+            )
+        except Exception as exc:
+            # Preserve batch progress if one agent fails unexpectedly. Raw
+            # provider/database exception text may contain sensitive details.
+            result = _failure(
+                code="agent_tool_preflight_internal_error",
+                message=(
+                    "This agent's tool preflight raised an unexpected error. "
+                    "The remaining agents will still be checked; raw error details are omitted."
+                ),
+                error_type=exc.__class__.__name__,
+            )
+            result["agent_id"] = selected_id
+        results.append(result)
 
     passed_count = sum(item.get("status") == "passed" for item in results)
     partial_count = sum(item.get("status") == "partial" for item in results)

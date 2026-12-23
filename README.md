@@ -98,6 +98,40 @@ This diagnostic intentionally exposes no tools, browser, integrations, filesyste
 
 The JSON report includes per-stage and total latency. When a stage raises an exception, it reports the affected stage and safe exception class name without exposing raw provider error details. Invalid planner output is distinguished from a provider exception; execution failure marks verification as `not_run`, and an unavailable verifier cannot be treated as success.
 
+## All-agent readiness checks
+
+Run the text-only task path across enabled agents in stable, sequential batches:
+
+```bash
+docker compose exec backend python -m app.agent_task_preflight --all-agents --max-agents 10
+```
+
+Each selected agent goes through the same plan, text-generation, and independent verification stages used by the task-path diagnostic. This uses real model requests and may incur provider charges. The command exposes no tools or external-action capabilities and does not create workflow runs or modify agent records. A full batch is reported as passed only when every enabled agent was included and every agent passed. For a larger population, use the returned `next_offset` to continue:
+
+```bash
+docker compose exec backend python -m app.agent_task_preflight --all-agents --max-agents 10 --offset 10
+```
+
+An individual agent can still be tested with `--agent-id YOUR_AGENT_ID`. Batch failures are recorded against the affected agent without exposing raw exception text; the remaining agents continue through the batch.
+
+## Read-only tool-dispatch checks
+
+Exercise the orchestrator's bounded tool-dispatch path for one agent:
+
+```bash
+docker compose exec backend python -m app.agent_tool_preflight --agent-id YOUR_AGENT_ID
+```
+
+Or check enabled agents in batches of up to three:
+
+```bash
+docker compose exec backend python -m app.agent_tool_preflight --all-agents
+```
+
+This diagnostic permits exactly one built-in, agent-private, read-only operation (`list_workspace_products`). It verifies the dispatcher, recorded tool action, and independent verification, but does not test every connected integration or any write operation. The orchestrator records a normal run and tool-action audit entry; it does not mutate workspace products or call external services. By default the kernel chooses the single permitted tool route. Add `--model-tool-selection` only when you also want to test whether the model selects that allowed function; this makes an additional provider request and may incur usage charges. Batches run sequentially, are capped at three agents per invocation, and expose `next_offset` for continuation.
+
+These checks complement rather than replace live integration-specific validation, supervised workflow review, multi-agent handoffs, deployment security, load testing, and payout reconciliation. A passing preflight is not a production-readiness or revenue claim.
+
 ## First-use setup
 
 1. Open **Tools** and configure at least one language-model provider, or enable the optional local Ollama profile.

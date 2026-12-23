@@ -602,3 +602,17 @@ The pre-change exact-head workflow [#51273780255](https://github.com/ldc902/AI-e
 - PR [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open and draft against main; no merge or production deployment was performed.
 - The owner directive remains byte-for-byte unchanged. The eco45 docs directory contains only the mandatory directive and this canonical progress record; the superseded eco44 progress file remains deleted from eco45.
 - The new adapter makes one additional read-only source available for explicitly requested job discovery. It does not establish listing availability, applicant eligibility, accepted work, payment or revenue. **No verified revenue is claimed.**
+
+
+## 2026-12-23 implementation: resilient all-agent preflight batches
+
+The branch already contained two bounded, sequential all-agent preflight tools, but their batch loops could still abort if a diagnostic raised an unexpected exception outside the normal handled provider/orchestrator paths. A single problematic agent could therefore prevent later enabled agents from being checked.
+
+- Hardened `run_all_agents_task_preflight` and `run_all_agents_tool_preflight` to convert unexpected per-agent exceptions into a safe failed result and continue with the remaining stable, sequential batch.
+- Raw exception messages are not included in returned reports; only the exception class is retained with the affected agent ID.
+- Aggregate passed/partial/failed counts and offset continuation continue to represent the full selected batch honestly; an internal exception cannot be counted as a pass.
+- Removed a duplicated invocation of the task-plan acceptance-criteria enforcement helper.
+- Added regression tests for failure isolation, continuation order, aggregate counts, and exception-detail redaction for both batch paths.
+- Updated the README with the all-agent task-path and read-only tool-dispatch commands, batch sizes, offset continuation, model-usage implications, persisted run/audit behavior, and explicit limits. This also documents that the read-only tool preflight does not test arbitrary connected integrations or write actions.
+
+This is an operator-readiness improvement. It does not make any provider request during CI, grant new tools, relax agent permissions, send messages, modify products, or change income-opportunity/payment states. Full CI validation for the implementation and documentation is pending. No verified revenue is claimed.
