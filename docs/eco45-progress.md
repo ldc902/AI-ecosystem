@@ -589,3 +589,16 @@ The latest pre-change backend workflow exposed a test that declared a fixed obse
 The source is a discovery integration, not an application/placement integration. It does not prove that a listing is open, that the owner is eligible, that an employer will accept an application, or that work has been paid. No application or outreach was performed, and no verified revenue is claimed.
 
 The pre-change exact-head workflow [#51273780255](https://github.com/ldc902/AI-ecosystem/actions/runs/51273780255) identified the calendar-dependent expiry assertion (537 passed, 1 failed, 2 warnings); this implementation includes the deterministic fix. Full CI on the combined implementation and documentation is required before it is considered validated.
+
+
+### Final implementation-head validation: 2026-12-23
+
+- The implementation, regression tests, README and canonical progress record at exact code/documentation commit 72649685f675fcfdf10d60a0d7676de9d9d058bb passed GitHub Actions workflow [#51324222480](https://github.com/ldc902/AI-ecosystem/actions/runs/51324222480).
+- All five jobs completed successfully: affected-component detection; backend tests; Next.js type-check, production build, runtime and standalone-container/API-proxy smoke tests; isolated sandbox policy smoke test; and isolated public-browser DNS-pinned egress/no-direct-egress smoke test.
+- Backend: 1,295 passed, 6 warnings, in 64.54 seconds.
+- SQLite migrations, repeated PostgreSQL migrations, partial migration recovery and legacy migration-version upgrade completed before the backend suite.
+- The previously failing expiry boundary test is now deterministic because its fixed UTC observation time is passed explicitly into lead discovery. The date/expiry policy itself was not loosened.
+- The Remote OK adapter tests use a mock HTTP transport. No live feed request, API quota, marketplace account, employment application, outreach or external commitment was made during validation.
+- PR [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open and draft against main; no merge or production deployment was performed.
+- The owner directive remains byte-for-byte unchanged. The eco45 docs directory contains only the mandatory directive and this canonical progress record; the superseded eco44 progress file remains deleted from eco45.
+- The new adapter makes one additional read-only source available for explicitly requested job discovery. It does not establish listing availability, applicant eligibility, accepted work, payment or revenue. **No verified revenue is claimed.**
