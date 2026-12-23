@@ -809,3 +809,31 @@ This is a planning and research capability improvement, not proof that any model
 - This strategy change adds no database schema and does not alter invoice, payout, transaction-guard or external-action permission behavior. Tests use the existing local/mocked execution paths; no live market/provider calls, prospect contact, publishing, purchasing, investment, contracts, or financial transfers occurred.
 - The README plus canonical-progress documentation head `635ef58a2670ec6787e7194c0210a010355f4c63` passed [full workflow #51355047848](https://github.com/ldc902/AI-ecosystem/actions/runs/51355047848): all five jobs succeeded; backend **1,324 passed, 6 warnings in 54.44 seconds**; SQLite/PostgreSQL migration and recovery, frontend type-check/production/runtime/container, isolated sandbox and DNS-pinned public-browser checks also passed.
 - The owner directive is unchanged (SHA `1164d257c9d5863977121f2f2809a189baaa44fb`). The docs directory contains only the mandatory owner directive and this canonical progress record; no obsolete progress records remain.
+
+## 2026-12-23 implementation: structured business-model evaluator
+
+The diversified revenue planning contract now has a deterministic comparison capability behind it, instead of relying only on prompt instructions or an isolated arithmetic tool.
+
+- Added `evaluate_business_models` to the financial-analysis module and exposed it through the orchestrator's normal built-in tool catalog and dispatcher.
+- Supports comparison of 2–8 business models using one currency and reporting period. Inputs capture the buyer, problem, value proposition, monetization, acquisition channel, delivery, a low-cost validation experiment, evidence notes and HTTPS evidence links, buyer-validation state, legal/platform state, delivery feasibility, repeatability, scalability, downside, upfront cash, and time to first cash.
+- Reuses the existing unit-economics calculator for contribution margin, operating profit and break-even, based on explicitly supplied price, variable cost, fixed cost and sales-volume assumptions.
+- Returns a transparent weighted readiness score with each component and weight. Evidence strength, buyer validation, channel maturity, delivery feasibility, unit economics, repeatability, scalability, downside controls, cash efficiency and time-to-cash efficiency are distinguishable.
+- Cash and time efficiency are relative only within the submitted comparison. Scores are not intended to be compared across separate model sets.
+- Missing material information produces an `incomplete` model with no score. Explicit evidence states remain visible. A model marked blocked receives no score; models requiring legal/platform review can be assessed but stay outside the validation ranking. A verified-demand status requires a cited HTTPS evidence URL.
+- Extended the shared income strategy contract and mandatory kernel acceptance criteria to use the evaluator when comparable business-model inputs exist; incomplete models must remain unscored and modelled sales/profit are not observed demand or earnings.
+- Added unit tests for weighted comparison, use of existing unit economics, missing-input behavior, legal holds, invalid evidence/input rejection, and an orchestrator test that invokes the tool through a general-purpose agent run.
+- No database schema or payment logic was changed.
+
+The first test workflow exposed a mismatch in the new orchestrator test: it checked display-message text instead of the final response text persisted on the run. The assertion was corrected in a test-only follow-up commit. The corrected implementation/test head `962253d76c06b964be666d3f2bf3dfb063630932` passed [full CI workflow #51358884217](https://github.com/ldc902/AI-ecosystem/actions/runs/51358884217). All five jobs succeeded: component detection; backend; frontend production/runtime/container; isolated sandbox policy; and isolated public-browser DNS-pinned/no-direct-egress verification.
+
+- Backend suite: **1,335 passed, 6 warnings in 49.13 seconds**.
+- SQLite migration; repeated PostgreSQL migration; partial migration recovery; and legacy migration-version upgrade: passed.
+- Frontend type-check, Next.js production build/runtime/API rewrite, and standalone container/API-proxy smoke tests: passed.
+- Isolated sandbox policy and public-browser egress isolation: passed.
+
+All scoring inputs in automated tests are supplied fixtures; evidence URLs are validation-only and no live source lookup is made by the evaluator. No prospect contact, content publication, purchases, investment, contract acceptance, invoicing or money movement was performed. The evaluator does not authorize external actions. No product-market fit, customers or verified revenue is claimed.
+
+### Verification
+- Exact implementation/test head `962253d76c06b964be666d3f2bf3dfb063630932` passed workflow #51358884217 as described above.
+- Final README/progress documentation-head CI: pending.
+- The owner directive remains unchanged. `docs/` continues to contain only the mandatory directive and this canonical progress record.
