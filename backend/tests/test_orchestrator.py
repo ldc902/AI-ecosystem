@@ -13536,7 +13536,7 @@ def test_agent_can_execute_the_structured_business_model_evaluator():
             assert "evaluate_business_models" in {
                 item["function"]["name"] for item in llm.tools
             }
-            assert "structured business-model evaluation is complete" in run.result
+            assert "Compared both business models using the submitted evidence and assumptions." in run.result
         await engine.dispose()
 
     asyncio.run(scenario())
