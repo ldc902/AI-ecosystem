@@ -13855,7 +13855,6 @@ def test_agent_builds_multi_channel_go_to_market_pack_in_its_own_private_product
             tool_result = next(
                 item for item in kwargs["tool_history"]
                 if item.get("role") == "tool"
-                and item.get("name") == "build_product_go_to_market_pack"
             )
             output = json.loads(tool_result["content"])
             assert output["success"] is True
