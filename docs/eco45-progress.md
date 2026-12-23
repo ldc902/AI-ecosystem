@@ -659,3 +659,20 @@ This expands public-source coverage but does not establish that a listing is cur
 - The owner directive remains byte-for-byte unchanged. The eco45 docs directory contains only `direct-instructions-from-the-owner.md` and this canonical `eco45-progress.md`; the superseded eco44 progress file is absent from this branch.
 - At the validated implementation head, eco45 was 93 commits ahead of main and 0 behind. PR [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open and draft against main; no merge or deployment was performed.
 - No application, outreach, account registration, external commitment, or financial action was performed. **No verified revenue is claimed.**
+
+
+## 2026-12-23 implementation: source-aware income readiness
+
+### Separate readiness for broad web research and built-in job feeds
+
+The income readiness endpoint previously treated a missing Tavily key or an agent without web research as if all income discovery were unavailable. That became inaccurate after the Remote OK and Arbeitnow public job feeds were added: explicit job searches use those fixed-origin, unauthenticated feeds through the shared adapter pipeline and do not require Tavily.
+
+- Added the authoritative BUILT_IN_JOB_SEARCH_SOURCES inventory alongside the runtime adapters and passed it into the kernel readiness report.
+- Added a separate metadata-only checks.job_search report with adapter availability, source names, authentication requirement, explicit-intent gating, local scan prerequisites and live-connectivity state.
+- A job scan is marked ready only when the database/schema are current, at least one enabled agent can run on a configured provider, credential integrity was checked, and at least one built-in adapter is available. Tavily and the web-research flag are not prerequisites for this route.
+- Kept the existing checks.income_discovery semantics for Tavily-backed general public-web research. Warning text now says exactly which path is blocked and makes clear that explicit job-search feeds remain separately available.
+- The readiness endpoint makes no live API/provider call and exposes no credentials, prompts, listing URLs or repository data. Adapter inventory does not claim live network connectivity; that field remains not_tested.
+- Added regression coverage for the Tavily-absent/job-feeds-available case, missing runnable-agent prerequisites, empty adapter inventory, stale schema and source-name normalization.
+- Updated the README to explain the distinction between broad public-web research and direct job-feed discovery.
+
+This corrects an operational diagnostic, not the actual permissions or income lifecycle. It does not invoke model providers, Tavily, Remote OK or Arbeitnow, and it does not apply, contact, purchase, accept work or change payout state. No verified revenue is claimed. Full exact-head CI validation is pending.

@@ -34,6 +34,7 @@ def build_kernel_readiness_report(
     shared_repositories: int | None,
     workflow_mode: str | None,
     auto_spawn_enabled: bool | None,
+    built_in_job_search_sources: list[str] | None = None,
     web_research_configured: bool | None = None,
     enabled_agents_with_web_research: int | None = None,
     web_research_agents_with_configured_model_provider: int | None = None,
@@ -144,11 +145,11 @@ def build_kernel_readiness_report(
     )
     if schema_current and web_research_configured is False:
         warnings.append(
-            "Income discovery needs TAVILY_API_KEY configured for public web research."
+            "General public-web income research needs TAVILY_API_KEY; explicit job searches can still use the built-in public job feeds."
         )
     if schema_current and enabled_agents_with_web_research == 0:
         warnings.append(
-            "No enabled agent has web research enabled; income discovery cannot collect public evidence."
+            "No enabled agent has web research enabled; broad public-web research is unavailable, but explicit job searches can still use the built-in public job feeds."
         )
     elif (
         schema_current
@@ -156,7 +157,7 @@ def build_kernel_readiness_report(
         and web_research_agents_with_configured_model_provider == 0
     ):
         warnings.append(
-            "No enabled web-research agent has a configured language-model provider for income discovery."
+            "No enabled web-research agent has a configured language-model provider for broad public-web research; explicit job searches can still use the built-in public job feeds."
         )
 
     execution_ready = bool(
@@ -179,6 +180,38 @@ def build_kernel_readiness_report(
         )
         if income_search_setup_checked else None
     )
+    job_search_sources_checked = built_in_job_search_sources is not None
+    normalized_job_search_sources: list[str] = []
+    seen_job_search_sources: set[str] = set()
+    if job_search_sources_checked:
+        for raw_name in (built_in_job_search_sources or [])[:8]:
+            if not isinstance(raw_name, str):
+                continue
+            name = " ".join(raw_name.split())[:80]
+            key = name.casefold()
+            if not name or key in seen_job_search_sources:
+                continue
+            seen_job_search_sources.add(key)
+            normalized_job_search_sources.append(name)
+    job_search_adapter_status = (
+        "not_checked"
+        if not job_search_sources_checked
+        else "available"
+        if normalized_job_search_sources
+        else "unavailable"
+    )
+    job_search_scan_ready = (
+        bool(database_ok and schema_current and execution_ready and normalized_job_search_sources)
+        if job_search_sources_checked else None
+    )
+    job_search_scan_readiness_status = (
+        "not_checked"
+        if job_search_scan_ready is None
+        else "ready"
+        if job_search_scan_ready
+        else "needs_configuration"
+    )
+
     income_queue_status = (
         "not_checked"
         if income_leads_total is None
@@ -225,6 +258,15 @@ def build_kernel_readiness_report(
             "workflow": {
                 "mode": mode,
                 "automatic_child_agent_creation_enabled": auto_spawn_enabled,
+            },
+            "job_search": {
+                "adapter_status": job_search_adapter_status,
+                "available_sources": normalized_job_search_sources,
+                "authentication_required": False,
+                "explicit_job_search_intent_required": True,
+                "scan_readiness_status": job_search_scan_readiness_status,
+                "scan_ready": job_search_scan_ready,
+                "live_connectivity": "not_tested",
             },
             "income_discovery": {
                 "configuration_status": (

@@ -145,6 +145,7 @@ from app.agent_core import (
 from app.agent_runtime_snapshot import build_agent_runtime_snapshot
 from app.kernel_readiness import build_kernel_readiness_report, current_alembic_heads
 from app.income_discovery_runtime import (
+    BUILT_IN_JOB_SEARCH_SOURCES,
     INCOME_STATES,
     build_income_opportunity_assessment,
     transition_income_opportunity,
@@ -1596,6 +1597,9 @@ async def kernel_readiness(session: AsyncSession = Depends(get_session)):
         shared_repositories=shared_repositories,
         workflow_mode=workflow_mode,
         auto_spawn_enabled=auto_spawn_enabled,
+        built_in_job_search_sources=(
+            list(BUILT_IN_JOB_SEARCH_SOURCES) if schema_current else None
+        ),
         web_research_configured=(
             web_research_configured if schema_current else None
         ),

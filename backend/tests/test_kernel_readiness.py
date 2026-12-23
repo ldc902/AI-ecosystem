@@ -16,6 +16,7 @@ from app.kernel_readiness import build_kernel_readiness_report
 from app.models import (
     Agent, Base, IncomeOpportunityLead, Provider, WorkflowDiagram, WorkspaceRepository,
 )
+from app.income_discovery_runtime import BUILT_IN_JOB_SEARCH_SOURCES
 
 
 def _report(**overrides):
@@ -33,6 +34,7 @@ def _report(**overrides):
         "shared_repositories": 1,
         "workflow_mode": "supervised",
         "auto_spawn_enabled": True,
+        "built_in_job_search_sources": list(BUILT_IN_JOB_SEARCH_SOURCES),
         "web_research_configured": True,
         "enabled_agents_with_web_research": 3,
         "web_research_agents_with_configured_model_provider": 3,
@@ -60,9 +62,11 @@ def test_kernel_readiness_requires_the_current_migration_head():
         shared_repositories=None,
         workflow_mode=None,
         auto_spawn_enabled=None,
+        built_in_job_search_sources=None,
         web_research_configured=None,
         enabled_agents_with_web_research=None,
         web_research_agents_with_configured_model_provider=None,
+        built_in_job_search_sources=None,
         income_leads_total=None,
         income_open_research_leads=None,
         income_expired_leads=None,
@@ -157,6 +161,15 @@ def test_kernel_readiness_reports_all_core_subsystems_without_leaking_data():
     assert report["checks"]["workflow"] == {
         "mode": "supervised",
         "automatic_child_agent_creation_enabled": True,
+    }
+    assert report["checks"]["job_search"] == {
+        "adapter_status": "available",
+        "available_sources": list(BUILT_IN_JOB_SEARCH_SOURCES),
+        "authentication_required": False,
+        "explicit_job_search_intent_required": True,
+        "scan_readiness_status": "ready",
+        "scan_ready": True,
+        "live_connectivity": "not_tested",
     }
     assert report["checks"]["income_discovery"] == {
         "configuration_status": "ready",
@@ -644,7 +657,12 @@ def test_income_discovery_readiness_is_separate_from_general_execution_readiness
     assert report["checks"]["income_discovery"]["configuration_ready"] is False
     assert report["checks"]["income_discovery"]["configuration_status"] == "needs_configuration"
     assert report["checks"]["income_discovery"]["search_provider_configured"] is False
-    assert any("TAVILY_API_KEY" in item for item in report["warnings"])
+    assert report["checks"]["job_search"]["adapter_status"] == "available"
+    assert report["checks"]["job_search"]["available_sources"] == list(BUILT_IN_JOB_SEARCH_SOURCES)
+    assert report["checks"]["job_search"]["scan_ready"] is True
+    assert report["checks"]["job_search"]["scan_readiness_status"] == "ready"
+    assert any("General public-web income research needs TAVILY_API_KEY" in item for item in report["warnings"])
+    assert any("explicit job searches can still use" in item for item in report["warnings"])
 
 
 def test_income_discovery_requires_a_web_research_agent_with_a_configured_model():
@@ -655,6 +673,7 @@ def test_income_discovery_requires_a_web_research_agent_with_a_configured_model(
 
     assert report["execution_ready"] is True
     assert report["checks"]["income_discovery"]["configuration_ready"] is False
+    assert report["checks"]["job_search"]["scan_ready"] is True
     assert any("web-research agent has a configured" in item for item in report["warnings"])
 
 
@@ -670,6 +689,52 @@ def test_income_discovery_readiness_is_not_checked_for_a_stale_schema():
         income_economics_complete_leads=None,
     )
 
+    assert report["checks"]["job_search"]["adapter_status"] == "not_checked"
+    assert report["checks"]["job_search"]["scan_readiness_status"] == "not_checked"
+    assert report["checks"]["job_search"]["scan_ready"] is None
     assert report["checks"]["income_discovery"]["configuration_status"] == "not_checked"
     assert report["checks"]["income_discovery"]["configuration_ready"] is None
     assert report["checks"]["income_discovery"]["queue"]["status"] == "not_checked"
+
+
+
+def test_job_search_readiness_is_not_claimed_without_an_available_adapter():
+    report = _report(built_in_job_search_sources=[])
+
+    assert report["checks"]["job_search"] == {
+        "adapter_status": "unavailable",
+        "available_sources": [],
+        "authentication_required": False,
+        "explicit_job_search_intent_required": True,
+        "scan_readiness_status": "needs_configuration",
+        "scan_ready": False,
+        "live_connectivity": "not_tested",
+    }
+
+
+def test_job_search_readiness_requires_a_runnable_agent_but_not_tavily():
+    report = _report(
+        web_research_configured=False,
+        agents_with_configured_model_provider=0,
+        unreadable_provider_credentials=0,
+    )
+
+    assert report["checks"]["job_search"]["adapter_status"] == "available"
+    assert report["checks"]["job_search"]["scan_ready"] is False
+    assert report["checks"]["job_search"]["scan_readiness_status"] == "needs_configuration"
+
+
+def test_job_search_source_names_are_normalized_deduplicated_and_bounded():
+    report = _report(
+        built_in_job_search_sources=[
+            " Remote OK ",
+            "remote ok",
+            "",
+            "Arbeitnow",
+            "Extra Feed",
+        ]
+    )
+
+    assert report["checks"]["job_search"]["available_sources"] == [
+        "Remote OK", "Arbeitnow", "Extra Feed"
+    ]

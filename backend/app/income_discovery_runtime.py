@@ -23,6 +23,9 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from app.income_opportunities import evaluate_income_opportunity, evaluate_payout_compatibility
 
 
+BUILT_IN_JOB_SEARCH_SOURCES = ("Remote OK", "Arbeitnow")
+
+
 INCOME_STATES = (
     "discovered",
     "assessed",
