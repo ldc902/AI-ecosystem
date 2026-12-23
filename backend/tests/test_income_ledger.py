@@ -1,11 +1,13 @@
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.income_ledger import get_income_ledger_summary, record_verified_payout_event
+from app.models import Base, IncomeLedgerEntry, IncomeOpportunityLead
 
 
 class FakeSession:
@@ -404,3 +406,142 @@ def test_income_ledger_summary_separates_pending_failed_and_reversed_events():
         "reversed_events": 1,
         "totals_are_not_converted": True,
     }
+
+
+
+def test_sqlite_partial_reversal_reopens_invoice_and_excludes_only_reversed_receipt():
+    async def scenario():
+        engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+
+            occurred_at = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+            invoice = {
+                "invoice_id": "invoice-sqlite-1",
+                "invoice_number": "INV-SQL-1",
+                "currency": "USD",
+                "total_amount": "110.00",
+                "status": "paid",
+                "amount_paid": "110.00",
+                "balance_due": "0.00",
+                "paid_at": occurred_at.isoformat(),
+                "reconciliations": [
+                    {
+                        "reconciliation_id": "recon-50",
+                        "ledger_entry_id": "receipt-50",
+                        "amount": "50.00",
+                        "currency": "USD",
+                    },
+                    {
+                        "reconciliation_id": "recon-60",
+                        "ledger_entry_id": "receipt-60",
+                        "amount": "60.00",
+                        "currency": "USD",
+                    },
+                ],
+                "history": [],
+            }
+            async with sessions() as session:
+                lead = IncomeOpportunityLead(
+                    id="lead-sqlite-1",
+                    name="Completed research delivery",
+                    category="research",
+                    source_name="verified-test-source",
+                    source_url="https://example.org/task-1",
+                    required_capabilities=[],
+                    status="received",
+                    actual_income_verified=True,
+                    assessment={"invoice": invoice, "actual_income_verified": True},
+                    discovered_at=occurred_at,
+                    last_seen_at=occurred_at,
+                )
+                first_receipt = IncomeLedgerEntry(
+                    id="receipt-50",
+                    provider="example_provider",
+                    provider_event_id="evt-50",
+                    provider_transaction_id="txn-50",
+                    event_type="payout.settled",
+                    amount=Decimal("50.00"),
+                    currency="USD",
+                    status="received",
+                    destination_reference="destination-50",
+                    destination_status="settled",
+                    occurred_at=occurred_at,
+                    signature_verified=True,
+                    actual_income_verified=True,
+                    invoice_id="invoice-sqlite-1",
+                    income_opportunity_id="lead-sqlite-1",
+                )
+                remaining_receipt = IncomeLedgerEntry(
+                    id="receipt-60",
+                    provider="example_provider",
+                    provider_event_id="evt-60",
+                    provider_transaction_id="txn-60",
+                    event_type="payout.settled",
+                    amount=Decimal("60.00"),
+                    currency="USD",
+                    status="received",
+                    destination_reference="destination-60",
+                    destination_status="settled",
+                    occurred_at=occurred_at,
+                    signature_verified=True,
+                    actual_income_verified=True,
+                    invoice_id="invoice-sqlite-1",
+                    income_opportunity_id="lead-sqlite-1",
+                )
+                session.add_all([lead, first_receipt, remaining_receipt])
+                await session.commit()
+
+                result = await record_verified_payout_event(
+                    session,
+                    {
+                        "provider": "example_provider",
+                        "event_id": "evt-50-reversed",
+                        "transaction_id": "txn-50",
+                        "event_type": "payout.reversed",
+                        "amount": "50.00",
+                        "currency": "USD",
+                        "occurred_at": "2026-12-19T12:00:00+00:00",
+                        "destination_status": "reversed",
+                        "destination_reference": "destination-50",
+                        "signature_verified": True,
+                        "actual_income_verified": False,
+                    },
+                )
+                await session.commit()
+                await session.refresh(lead)
+
+                summary = await get_income_ledger_summary(session)
+                return (
+                    result,
+                    first_receipt.status,
+                    lead.status,
+                    lead.actual_income_verified,
+                    lead.assessment["invoice"],
+                    summary,
+                )
+        finally:
+            await engine.dispose()
+
+    (
+        result,
+        reversed_receipt_status,
+        lead_status,
+        lead_income_verified,
+        invoice,
+        summary,
+    ) = asyncio.run(scenario())
+
+    assert result["status"] == "reversed"
+    assert reversed_receipt_status == "reversed"
+    assert lead_status == "completed"
+    assert lead_income_verified is False
+    assert invoice["status"] == "partially_paid"
+    assert invoice["amount_paid"] == "60.00"
+    assert invoice["balance_due"] == "50.00"
+    assert invoice["paid_at"] is None
+    assert invoice["reconciliations"][0]["status"] == "reversed"
+    assert summary["received_by_currency"] == {"USD": "60.00"}
+    assert summary["reversed_events"] == 1

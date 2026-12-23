@@ -82,6 +82,7 @@ async def _refresh_invoice_after_reversal(
     matched_reconciliation = False
     for item in reconciliations:
         if not isinstance(item, dict):
+            updated_reconciliations.append(item)
             continue
         if str(item.get("ledger_entry_id") or "") == str(receipt.id):
             matched_reconciliation = True
@@ -94,7 +95,24 @@ async def _refresh_invoice_after_reversal(
         else:
             updated_reconciliations.append(item)
     if not matched_reconciliation:
-        return False
+        # The ledger link is authoritative. If an older/malformed invoice
+        # snapshot omitted its reconciliation row, add an explicit audit row
+        # rather than leaving a paid invoice untouched after a trusted reversal.
+        updated_reconciliations.append({
+            "reconciliation_id": str(uuid4()),
+            "ledger_entry_id": receipt.id,
+            "provider": receipt.provider,
+            "provider_transaction_id": receipt.provider_transaction_id,
+            "amount": format(Decimal(str(receipt.amount)), "f"),
+            "currency": receipt.currency,
+            "occurred_at": receipt.occurred_at.isoformat(),
+            "status": "reversed",
+            "reversal_event_id": reversal_event_id,
+            "reversed_at": reversed_at.isoformat(),
+            "receipt_signature_verified": True,
+            "receipt_destination_credited": True,
+            "evidence_note": "Recovered from the authoritative ledger link during reversal reconciliation.",
+        })
 
     linked_entries = list((await session.scalars(
         select(IncomeLedgerEntry).where(
