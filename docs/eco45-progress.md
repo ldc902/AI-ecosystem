@@ -665,14 +665,16 @@ This expands public-source coverage but does not establish that a listing is cur
 
 ### Separate readiness for broad web research and built-in job feeds
 
-The income readiness endpoint previously treated a missing Tavily key or an agent without web research as if all income discovery were unavailable. That became inaccurate after the Remote OK and Arbeitnow public job feeds were added: explicit job searches use those fixed-origin, unauthenticated feeds through the shared adapter pipeline and do not require Tavily.
+The income readiness endpoint previously described Tavily configuration and web-research-agent coverage as prerequisites for income discovery generally. That was no longer accurate after adding the Remote OK and Arbeitnow public job feeds: explicit job searches use these fixed-origin, unauthenticated adapters through the common discovery pipeline and do not require Tavily.
 
-- Added the authoritative BUILT_IN_JOB_SEARCH_SOURCES inventory alongside the runtime adapters and passed it into the kernel readiness report.
-- Added a separate metadata-only checks.job_search report with adapter availability, source names, authentication requirement, explicit-intent gating, local scan prerequisites and live-connectivity state.
-- A job scan is marked ready only when the database/schema are current, at least one enabled agent can run on a configured provider, credential integrity was checked, and at least one built-in adapter is available. Tavily and the web-research flag are not prerequisites for this route.
-- Kept the existing checks.income_discovery semantics for Tavily-backed general public-web research. Warning text now says exactly which path is blocked and makes clear that explicit job-search feeds remain separately available.
-- The readiness endpoint makes no live API/provider call and exposes no credentials, prompts, listing URLs or repository data. Adapter inventory does not claim live network connectivity; that field remains not_tested.
-- Added regression coverage for the Tavily-absent/job-feeds-available case, missing runnable-agent prerequisites, empty adapter inventory, stale schema and source-name normalization.
+- Added the authoritative `BUILT_IN_JOB_SEARCH_SOURCES` inventory beside the runtime adapters and pass it into the kernel readiness report.
+- Added a separate metadata-only `checks.job_search` report with adapter availability, source names, authentication requirements, explicit-intent gating, scan prerequisites and live-connectivity state.
+- A job scan is marked ready only when the database and schema are current, at least one enabled agent can run with a configured provider, provider credential integrity has been checked, and at least one built-in adapter is available. Tavily and the agent web-research setting are not prerequisites for this route.
+- Preserved `checks.income_discovery` as the configuration report for Tavily-backed broad public-web research. Warning text now identifies the affected path and states that explicit job-search feeds remain independently available.
+- The readiness endpoint performs no live API/provider request and exposes no credentials, prompts, listing URLs or repository data. Adapter inventory does not claim network reachability; live connectivity remains `not_tested`.
+- Added regression tests for the Tavily-absent/job-feeds-available case, missing runnable-agent prerequisites, empty adapter inventory, stale schema, source-name normalization and actual endpoint wiring.
 - Updated the README to explain the distinction between broad public-web research and direct job-feed discovery.
 
-This corrects an operational diagnostic, not the actual permissions or income lifecycle. It does not invoke model providers, Tavily, Remote OK or Arbeitnow, and it does not apply, contact, purchase, accept work or change payout state. No verified revenue is claimed. Full exact-head CI validation is pending.
+The implementation and regression tests at exact code head `4cf1451e1478a2b99cc6190f858d412a626074e2` passed full CI workflow [#51330866110](https://github.com/ldc902/AI-ecosystem/actions/runs/51330866110). All five jobs succeeded: component detection; backend tests plus database migration/recovery; Next.js type-check, production build, runtime and container/API-proxy checks; isolated sandbox policy; and DNS-pinned public-browser/no-direct-egress validation. The backend suite reported **1,308 passed, 6 warnings in 62.92 seconds**.
+
+This corrects an operational diagnostic, not the permissions or income lifecycle. It does not invoke model providers, Tavily, Remote OK or Arbeitnow, and it does not apply, contact, purchase, accept work or change payout state. **No verified revenue is claimed.** A final documentation-head CI run is required after this progress update.
