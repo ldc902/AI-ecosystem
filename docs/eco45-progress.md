@@ -876,3 +876,27 @@ The next engineering priority remains operational integration of the evidence-pr
 - The workflow for code head 557c4fc2b61a1297961adb9cb4c56ba30c85149c (#51366304156) was subsequently cancelled when the branch advanced; it is not a successful validation.
 - The canonical progress update is commit e3ae60c84d85df34911b4f57b9682854a976fc50. The branch comparison after that commit is 133 commits ahead and 0 behind main.
 - GitHub Actions run [#51366591133](https://github.com/ldc902/AI-ecosystem/actions/runs/51366591133) is the run associated with exact documentation head e3ae60c84d85df34911b4f57b9682854a976fc50. It was pending at the last check; no result is claimed. The previous successful full run #51354277581 applies to code head 0fe52c166e55e6d6d245971efd9f6fb9eee780b8, not the current head.
+
+## 2026-12-23 implementation: tangible private deliverables for business-building goals
+
+The business strategy and model-evaluation tools could compare candidate models and describe a validation experiment, but the built-in product writer still required explicit product-building language in the user query. That left broad income goals vulnerable to ending at research and recommendations, even though the kernel already had a durable private product warehouse and isolated product checks.
+
+- Added `is_business_building_income_task` to distinguish broad business/income goals from explicit job, freelance, contract, paid-work, paid-task, microtask, bounty, paid-research and paid-testing requests.
+- Extended the kernel's diversified revenue contract for broad non-job objectives: after comparing alternatives, agents must select the smallest credible hypothesis and create a tangible, reviewable deliverable where tools permit. Deliverable types adapt to the selected model: a narrow software demo, finished digital-product sample, productized-service sample and delivery SOP, sourcing/landed-cost worksheet, or partner/platform demonstration and evidence pack.
+- Requires a **new private validation bundle** with a README, buyer/problem/offer brief, dated evidence and assumptions, measurable no-spend validation plan, unit-economics assumptions, risks, and the actual sample/prototype/delivery assets. A broad income goal cannot authorize modification of an existing product.
+- Added a narrow orchestrator authorization helper: explicit product requests continue to use the existing intent matcher; only a broad non-job income goal with no `product_id` can use this create-only private-artifact path. Existing agent-ownership enforcement remains active. The tool does not publish/deploy, contact buyers/suppliers, send messages, accept commitments, purchase, subscribe, invest or spend.
+- Explicit paid-work objectives remain separate. "Paid work", "paid tasks", and related terms are treated consistently by the helper, research routing and strategy contract; these requests do not force creation of an unrelated speculative business product.
+- Added regression coverage for broad-versus-paid-work intent, existing-product revision denial, media-title false positives, and a complete general-purpose-agent execution that compares two business models and then saves a four-file private validation bundle (README, buyer/offer brief, no-spend validation plan and sample deliverable).
+- Increased the strategy-contract output bound from 5,200 to 8,000 characters after the first CI run exposed truncation of the new delivery instructions. The initial run [#51365581644](https://github.com/ldc902/AI-ecosystem/actions/runs/51365581644) stopped at **617 passed, 1 failed, 2 warnings** because the prompt contract ended before the "NEW private validation bundle" requirement. All four database migration/recovery steps passed; the failure was a contract-length assertion. Intermediate runs triggered during successive branch updates were cancelled and are not counted as validation.
+- No database schema, marketplace account, payout configuration or financial-ledger behavior changed. The end-to-end test uses fixture assumptions and saves only to an isolated test database. No live market requests, buyer/supplier outreach, email, publication, application, deployment, purchase, investment, acceptance or payment was performed.
+
+### Verification
+
+The exact current parent branch snapshot `75f7f9e725304e699f124e3ba921eb779ee7b50a`, containing the corrected code and tests, passed [full CI workflow #51366660479](https://github.com/ldc902/AI-ecosystem/actions/runs/51366660479). **All five jobs succeeded**: affected-component detection; backend; frontend production/runtime/container; isolated sandbox; and isolated public-browser egress.
+
+- Backend: **1,348 passed, 6 warnings in 72.43 seconds**.
+- SQLite migration, repeated PostgreSQL migration, partial migration recovery, and legacy migration-version upgrade: passed.
+- Frontend type-check, Next.js production build/runtime, and standalone container/API-proxy smoke: passed.
+- Isolated sandbox policy and DNS-pinned public-browser/no-direct-egress checks: passed.
+
+This validates the current branch implementation and tests, not a live business. The private bundle remains an internal artifact until separately tested and validated. No product-market fit, buyer commitment, paying customer, sale, received income or verified profit is claimed.
