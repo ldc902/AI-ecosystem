@@ -942,3 +942,23 @@ README and the canonical progress record at `ae74af20be921cfdcb49cf97718f3d32b1f
 - SQLite migration, repeated PostgreSQL migration, partial migration recovery and legacy Alembic-version upgrade passed with revision `0067_product_validation_evidence`.
 - The backend validation-evidence API/schema/migration tests and frontend Buyer evidence log were included in the successful run.
 - This exact-head pass validates implementation, documentation and test workflow. It does not validate live buyers, demand, product-market fit or revenue.
+
+## 2026-12-23 implementation: agent-readable private buyer-validation feedback
+
+The product workspace could already store append-only, owner-attested buyer observations, but agents could not inspect that evidence in subsequent strategy and product-planning runs. Added a direct read-only retrieval capability so agents can use accumulated feedback to reassess their own product and offer rather than repeatedly reasoning from scratch.
+
+- Added the built-in get_workspace_product_validation_evidence tool to the general-purpose agent catalog and dispatch path. Agents can retrieve bounded, chronologically ordered evidence for a product in their own private workspace and use it in later product, pricing, business-model and go-to-market analysis.
+- Reuses the existing workspace_product_validation_evidence table and the existing per-agent product-ownership guard. No database migration or new external integration was required. An agent cannot inspect another agent's private product by supplying its ID.
+- Added a dedicated summary helper with explicit record counts by outcome and event type, reported buyer mentions clearly labelled as not unique, dates, evidence notes and optional source references. The helper returns a has_more_records indicator when the result is truncated by the requested bounded limit.
+- The tool and output state that entries are owner-attested observations, not independently authenticated research. Positive interviews, prototype feedback, waitlist responses, pilot interest or a proposal are not a signed commitment, purchase, completed paid pilot or revenue. Neutral and negative evidence remains visible for balanced reassessment.
+- The output explicitly keeps paid customers, signed commitments, sales, approved payments and revenue unestablished. The tool is read-only: it cannot contact buyers, publish offers, change product files, accept commitments, issue invoices or move money. Every invocation is recorded in the normal internal tool-action audit.
+- Added an orchestrator-level integration test proving that an agent can read its own product evidence and cannot see another agent's evidence, plus unit tests for outcome counts, non-unique buyer mentions, truncation and empty histories.
+- No migration, README-independent external API, provider credential, marketplace account or financial configuration changed. No live interviews, outreach, proposals, applications, publication, deployment, spending, contract, invoice, payment or transfer occurred. This is a feedback-retrieval capability, not evidence of product-market fit or income.
+
+### Verification
+
+- Exact implementation/test head bd09bb7400340736eaac16b35fa087381c9f9da3 passed [full CI workflow #51375966518](https://github.com/ldc902/AI-ecosystem/actions/runs/51375966518). All five jobs succeeded: affected-component detection; backend; frontend production/typecheck/runtime/container; isolated sandbox; and isolated public-browser egress.
+- Backend: 1,358 passed, 6 warnings in 72.44 seconds. The new unit tests and end-to-end agent/private-ownership regression passed.
+- SQLite migration, repeated PostgreSQL migration, partial-migration recovery and legacy migration-version upgrade passed. No database schema migration was needed for this feature.
+- The README and canonical progress record are updated for this implementation. The owner directive remains byte-for-byte identical to main; docs/ contains only the mandatory owner directive and this canonical progress record.
+- PR #88 remains open, draft and unmerged. No production deployment or verified revenue is claimed.
