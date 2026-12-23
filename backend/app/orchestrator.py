@@ -167,6 +167,11 @@ from app.github_git import (
     supports_github_remote,
 )
 from app.go_to_market import build_product_go_to_market_pack, go_to_market_plan_matches_task
+from app.channel_performance import (
+    append_channel_performance_snapshot,
+    channel_performance_record_matches_task, channel_performance_owner_confirmation_matches_task,
+    selected_plan_channel_ids, summarize_channel_performance,
+)
 from app.products import (
     MAX_PRODUCT_FILES, MAX_PRODUCT_FILE_BYTES, MAX_PRODUCT_TOTAL_BYTES,
     decode_binary_product_file, is_binary_product_file, product_file_size,
@@ -960,6 +965,8 @@ _AGENT_CAPABILITY_TOOL_GROUPS = (
         "Business development, sales and lawful monetization",
         frozenset({
             "build_product_go_to_market_pack",
+            "get_workspace_product_channel_performance",
+            "record_workspace_product_channel_performance",
             "analyze_business_unit_economics",
             "analyze_affiliate_marketing_economics",
             "analyze_affiliate_campaign_performance",
@@ -5651,6 +5658,28 @@ class AgentOrchestrator:
                     {
                         "type": "function",
                         "function": {
+                            "name": "get_workspace_product_channel_performance",
+                            "description": (
+                                "Read acquisition experiment snapshots for a go-to-market plan attached to a product in this agent's own private product warehouse. "
+                                "Returns the latest cumulative metrics per channel, conversion ratios, and comparable owner-reported cost per qualified lead. "
+                                "Snapshots are not added together. Spend and reported sales are owner-attested, not independently verified; this report does not establish cash revenue. "
+                                "Use the trusted income ledger and reconciled provider receipts for verified cash. This tool is read-only and never changes products or launches campaigns."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "product_id": {"type": "string", "minLength": 1, "maxLength": 36},
+                                    "plan_id": {"type": "string", "minLength": 16, "maxLength": 16, "pattern": "^[0-9a-f]{16}$"},
+                                    "limit": {"type": "integer", "minimum": 1, "maximum": 500, "default": 200},
+                                },
+                                "required": ["product_id", "plan_id"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    },
+                    {
+                        "type": "function",
+                        "function": {
                             "name": "build_product_go_to_market_pack",
                             "description": (
                                 "Create and save a multi-channel go-to-market execution pack inside a product in this agent's own private product warehouse. "
@@ -5704,6 +5733,49 @@ class AgentOrchestrator:
                                 "required": [
                                     "product_id", "business_model", "target_customer", "problem",
                                     "offer", "differentiator", "pricing_model", "price_and_terms", "channels",
+                                ],
+                                "additionalProperties": False,
+                            },
+                        },
+                    },
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "record_workspace_product_channel_performance",
+                            "description": (
+                                "Append one cumulative channel-performance snapshot only when the user explicitly supplies the metrics and asks to record channel experiment results. "
+                                "Use only a channel selected in the referenced go-to-market plan saved in this agent's own private product workspace. "
+                                "The measurement_reference is an idempotency key; use a new reference for a later snapshot. "
+                                "Do not infer missing values: omit unreported metrics and spend so they remain unknown. "
+                                "A write is accepted only when the task itself contains an explicit owner-confirmation statement and the labelled values being recorded. "
+                                "Snapshots are owner-attested, not independently verified; reported sales do not mean cash received. "
+                                "This tool does not contact buyers, publish, advertise, spend, invoice, accept commitments, or move money. Products owned by other agents cannot be modified."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "product_id": {"type": "string", "minLength": 1, "maxLength": 36},
+                                    "plan_id": {"type": "string", "minLength": 16, "maxLength": 16, "pattern": "^[0-9a-f]{16}$"},
+                                    "measurement_reference": {"type": "string", "minLength": 2, "maxLength": 120},
+                                    "channel_id": {
+                                        "type": "string",
+                                        "enum": ["search_content", "communities", "marketplaces", "partnerships", "referrals", "direct_sales", "paid_acquisition", "integrations", "launch_platforms"],
+                                    },
+                                    "observed_at": {"type": "string", "format": "date-time"},
+                                    "impressions": {"type": ["integer", "null"], "minimum": 0, "maximum": 1000000000, "default": null},
+                                    "visits": {"type": ["integer", "null"], "minimum": 0, "maximum": 1000000000, "default": null},
+                                    "qualified_leads": {"type": ["integer", "null"], "minimum": 0, "maximum": 1000000000, "default": null},
+                                    "trials": {"type": ["integer", "null"], "minimum": 0, "maximum": 1000000000, "default": null},
+                                    "reported_sales": {"type": ["integer", "null"], "minimum": 0, "maximum": 1000000000, "default": null},
+                                    "spend_amount": {"type": ["number", "null"], "minimum": 0},
+                                    "spend_currency": {"type": ["string", "null"], "minLength": 3, "maxLength": 3},
+                                    "evidence_note": {"type": "string", "minLength": 20, "maxLength": 2000},
+                                    "evidence_url": {"type": ["string", "null"], "maxLength": 2000},
+                                    "owner_confirmed": {"type": "boolean"},
+                                },
+                                "required": [
+                                    "product_id", "plan_id", "measurement_reference", "channel_id",
+                                    "observed_at", "evidence_note", "owner_confirmed",
                                 ],
                                 "additionalProperties": False,
                             },
@@ -11270,6 +11342,48 @@ class AgentOrchestrator:
                                                 f"Read {tool_result['summary']['record_count']} owner-attested validation observation(s) "
                                                 f"for private product '{product.name}'. The records do not establish paid customers or revenue."
                                             )
+                                        elif tool_name == "get_workspace_product_channel_performance":
+                                            product_id = str(arguments.get("product_id") or "").strip()
+                                            plan_id = str(arguments.get("plan_id") or "").strip()
+                                            if not product_id or not plan_id:
+                                                raise ValueError("product_id and plan_id are required.")
+                                            product = await session.get(WorkspaceProduct, product_id)
+                                            if product is None:
+                                                raise ValueError("Workspace product was not found.")
+                                            _require_agent_product_ownership(product, agent)
+                                            selected_plan_channel_ids(product, plan_id)
+                                            from app.models import WorkspaceProductChannelPerformanceSnapshot
+                                            requested_limit = int(arguments.get("limit") or 200)
+                                            safe_limit = max(1, min(requested_limit, 500))
+                                            records = list((await session.scalars(
+                                                select(WorkspaceProductChannelPerformanceSnapshot)
+                                                .where(
+                                                    WorkspaceProductChannelPerformanceSnapshot.product_id == product.id,
+                                                    WorkspaceProductChannelPerformanceSnapshot.plan_id == plan_id,
+                                                )
+                                                .order_by(
+                                                    WorkspaceProductChannelPerformanceSnapshot.observed_at.desc(),
+                                                    WorkspaceProductChannelPerformanceSnapshot.recorded_at.desc(),
+                                                    WorkspaceProductChannelPerformanceSnapshot.id.asc(),
+                                                )
+                                                .limit(safe_limit)
+                                            )).all())
+                                            tool_result = summarize_channel_performance(records, plan_id=plan_id)
+                                            await record_product_action(
+                                                tool_name,
+                                                "get_workspace_product_channel_performance",
+                                                {"product_id": product.id, "plan_id": plan_id, "limit": safe_limit},
+                                                "executed",
+                                                json.dumps(tool_result, ensure_ascii=False, default=str),
+                                                integration_id="internal-products",
+                                                integration_name="Internal product workspace",
+                                                path=f"/api/v1/products/{product.id}/channel-performance",
+                                            )
+                                            research_notes.append(
+                                                f"Reviewed {tool_result['snapshot_count']} cumulative channel-performance snapshot(s) "
+                                                f"for private product '{product.name}' and plan {plan_id}. "
+                                                "Spend and reported sales remain owner-attested; no cash revenue is verified by this report."
+                                            )
                                         elif tool_name == "build_product_go_to_market_pack":
                                             product_id = str(arguments.get("product_id") or "").strip()
                                             if not product_id:
@@ -11388,6 +11502,119 @@ class AgentOrchestrator:
                                                     f"Saved a {len(tool_result['channels'])}-channel go-to-market pack "
                                                     f"for private product '{product.name}' ({generated['plan_id']}). "
                                                     "It is prepared but not launched; no market demand or revenue is verified."
+                                                )
+                                        elif tool_name == "record_workspace_product_channel_performance":
+                                            product_id = str(arguments.get("product_id") or "").strip()
+                                            if not product_id:
+                                                raise ValueError("product_id is required.")
+                                            product = await session.get(WorkspaceProduct, product_id, with_for_update=True)
+                                            if product is None:
+                                                raise ValueError("Workspace product was not found.")
+                                            _require_agent_product_ownership(product, agent)
+                                            task_for_measurement = str(run.prompt or "") + "\n" + actual_prompt
+                                            if not channel_performance_record_matches_task(task_for_measurement):
+                                                tool_result = {
+                                                    "blocked": True,
+                                                    "status": "blocked",
+                                                    "message": (
+                                                        "The workflow does not explicitly ask to record channel-performance results. "
+                                                        "No snapshot was saved."
+                                                    ),
+                                                }
+                                                await record_product_action(
+                                                    tool_name,
+                                                    "record_workspace_product_channel_performance",
+                                                    {"product_id": product.id, "plan_id": arguments.get("plan_id")},
+                                                    "blocked",
+                                                    json.dumps(tool_result, ensure_ascii=False),
+                                                    "No explicit channel-performance recording intent was found.",
+                                                    path=f"/api/v1/products/{product.id}/channel-performance",
+                                                )
+                                            elif not channel_performance_owner_confirmation_matches_task(
+                                                task_for_measurement, arguments
+                                            ):
+                                                tool_result = {
+                                                    "blocked": True,
+                                                    "status": "blocked",
+                                                    "message": (
+                                                        "The task does not explicitly confirm ownership of the supplied metrics, "
+                                                        "or one or more values are not stated beside their metric labels. No snapshot was saved."
+                                                    ),
+                                                }
+                                                await record_product_action(
+                                                    tool_name,
+                                                    "record_workspace_product_channel_performance",
+                                                    {"product_id": product.id, "plan_id": arguments.get("plan_id")},
+                                                    "blocked",
+                                                    json.dumps(tool_result, ensure_ascii=False),
+                                                    "Explicit owner attestation and task-sourced metric values were not established.",
+                                                    path=f"/api/v1/products/{product.id}/channel-performance",
+                                                )
+                                            else:
+                                                from app.schemas import WorkspaceProductChannelPerformanceSnapshotIn
+                                                payload = WorkspaceProductChannelPerformanceSnapshotIn.model_validate(arguments)
+                                                snapshot, created = await append_channel_performance_snapshot(
+                                                    session, product, payload
+                                                )
+                                                from app.models import WorkspaceProductChannelPerformanceSnapshot
+                                                records = list((await session.scalars(
+                                                    select(WorkspaceProductChannelPerformanceSnapshot)
+                                                    .where(
+                                                        WorkspaceProductChannelPerformanceSnapshot.product_id == product.id,
+                                                        WorkspaceProductChannelPerformanceSnapshot.plan_id == payload.plan_id,
+                                                    )
+                                                    .order_by(
+                                                        WorkspaceProductChannelPerformanceSnapshot.observed_at.desc(),
+                                                        WorkspaceProductChannelPerformanceSnapshot.recorded_at.desc(),
+                                                        WorkspaceProductChannelPerformanceSnapshot.id.asc(),
+                                                    )
+                                                    .limit(500)
+                                                )).all())
+                                                summary = summarize_channel_performance(records, plan_id=payload.plan_id)
+                                                tool_result = {
+                                                    "success": True,
+                                                    "status": "recorded" if created else "already_recorded_identically",
+                                                    "snapshot_id": snapshot.id,
+                                                    "measurement_reference": snapshot.measurement_reference,
+                                                    "product_id": product.id,
+                                                    "plan_id": payload.plan_id,
+                                                    "channel_id": payload.channel_id,
+                                                    "created_new_snapshot": created,
+                                                    "channel_performance_summary": summary,
+                                                    "metrics_are_owner_attested": True,
+                                                    "reported_sales_verified": False,
+                                                    "cash_revenue_verified": False,
+                                                    "external_actions_performed": False,
+                                                    "message": (
+                                                        "Saved the cumulative owner-confirmed channel snapshot. "
+                                                        "Only the latest cumulative snapshot per channel is used in comparisons. "
+                                                        "Reported sales and spend are not independently verified, and this action does not establish cash revenue."
+                                                    ),
+                                                }
+                                                await record_product_action(
+                                                    tool_name,
+                                                    "record_workspace_product_channel_performance",
+                                                    {
+                                                        "product_id": product.id,
+                                                        "plan_id": payload.plan_id,
+                                                        "measurement_reference": payload.measurement_reference,
+                                                        "channel_id": payload.channel_id,
+                                                        "impressions": payload.impressions,
+                                                        "visits": payload.visits,
+                                                        "qualified_leads": payload.qualified_leads,
+                                                        "trials": payload.trials,
+                                                        "reported_sales": payload.reported_sales,
+                                                        "spend_currency": payload.spend_currency,
+                                                        "spend_amount_supplied": payload.spend_amount is not None,
+                                                    },
+                                                    "executed",
+                                                    json.dumps(tool_result, ensure_ascii=False, default=str),
+                                                    path=f"/api/v1/products/{product.id}/channel-performance",
+                                                )
+                                                research_notes.append(
+                                                    f"Recorded a cumulative {payload.channel_id} performance snapshot "
+                                                    f"for private product '{product.name}' (plan {payload.plan_id}). "
+                                                    "The metrics are owner-attested; no verified cash revenue or external action is claimed."
                                                 )
                                         elif tool_name == "list_workspace_assets":
                                             requested_limit = int(arguments.get("limit") or 20)

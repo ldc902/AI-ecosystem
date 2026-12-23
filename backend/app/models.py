@@ -439,6 +439,68 @@ class WorkspaceProductCommercialPilot(Base):
     )
 
 
+class WorkspaceProductChannelPerformanceSnapshot(Base):
+    """Append-only cumulative acquisition metrics attested by the workspace owner."""
+
+    __tablename__ = "workspace_product_channel_performance"
+    __table_args__ = (
+        UniqueConstraint(
+            "product_id",
+            "measurement_reference",
+            name="uq_product_channel_measurement_reference",
+        ),
+        Index(
+            "ix_product_channel_performance_plan_channel_observed",
+            "product_id",
+            "plan_id",
+            "channel_id",
+            "observed_at",
+        ),
+        CheckConstraint("impressions IS NULL OR impressions >= 0", name="ck_product_channel_impressions_nonnegative"),
+        CheckConstraint("visits IS NULL OR visits >= 0", name="ck_product_channel_visits_nonnegative"),
+        CheckConstraint("qualified_leads IS NULL OR qualified_leads >= 0", name="ck_product_channel_qualified_nonnegative"),
+        CheckConstraint("trials IS NULL OR trials >= 0", name="ck_product_channel_trials_nonnegative"),
+        CheckConstraint("reported_sales IS NULL OR reported_sales >= 0", name="ck_product_channel_sales_nonnegative"),
+        CheckConstraint("spend_amount IS NULL OR spend_amount >= 0", name="ck_product_channel_spend_nonnegative"),
+        CheckConstraint(
+            "(spend_amount IS NULL AND spend_currency IS NULL) OR "
+            "(spend_amount IS NOT NULL AND spend_currency IS NOT NULL)",
+            name="ck_product_channel_spend_currency_pair",
+        ),
+        CheckConstraint(
+            "spend_currency IS NULL OR (length(spend_currency) = 3 AND spend_currency = upper(spend_currency))",
+            name="ck_product_channel_currency",
+        ),
+        CheckConstraint(
+            "channel_id IN ('search_content', 'communities', 'marketplaces', 'partnerships', "
+            "'referrals', 'direct_sales', 'paid_acquisition', 'integrations', 'launch_platforms')",
+            name="ck_product_channel_supported_channel",
+        ),
+        CheckConstraint("length(plan_id) = 16", name="ck_product_channel_plan_id_length"),
+        CheckConstraint("owner_confirmed = true", name="ck_product_channel_owner_confirmed"),
+        CheckConstraint("event_source = 'owner_attestation'", name="ck_product_channel_event_source"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    product_id: Mapped[str] = mapped_column(ForeignKey("workspace_products.id", ondelete="CASCADE"), nullable=False)
+    plan_id: Mapped[str] = mapped_column(String(16), nullable=False)
+    measurement_reference: Mapped[str] = mapped_column(String(120), nullable=False)
+    channel_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    impressions: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    visits: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    qualified_leads: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    trials: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    reported_sales: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    spend_amount: Mapped[Decimal | None] = mapped_column(Numeric(24, 6), nullable=True)
+    spend_currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
+    evidence_note: Mapped[str] = mapped_column(Text, nullable=False)
+    evidence_url: Mapped[str | None] = mapped_column(String(2000), nullable=True)
+    owner_confirmed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    event_source: Mapped[str] = mapped_column(String(32), default="owner_attestation", server_default="owner_attestation", nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, server_default=func.now(), nullable=False)
+
+
 class WorkspaceAsset(Base):
     """Binary image, video or audio assets returned by agent-connected services."""
 

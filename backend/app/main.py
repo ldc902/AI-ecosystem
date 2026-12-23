@@ -42,10 +42,15 @@ from app.models import (
     WorkspaceProduct, WorkspaceRepository, WorkspaceRepositoryFile, WorkspaceOAuthAccount,
     WorkspaceProductValidationEvidence,
     WorkspaceProductCommercialPilot,
+    WorkspaceProductChannelPerformanceSnapshot,
     IncomeOpportunityLead,
     IncomeLedgerEntry,
 )
 from app.income_opportunity_store import expire_due_income_opportunities
+from app.channel_performance import (
+    ChannelPerformanceError, append_channel_performance_snapshot,
+    selected_plan_channel_ids, summarize_channel_performance,
+)
 from app.orchestrator import (
     AgentOrchestrator,
     RUN_EXECUTION_LEASE_SECONDS,
@@ -113,6 +118,8 @@ from app.schemas import (
     WorkspaceProductValidationEvidenceOut,
     WorkspaceProductCommercialPilotIn,
     WorkspaceProductCommercialPilotOut,
+    WorkspaceProductChannelPerformanceSnapshotIn,
+    WorkspaceProductChannelPerformanceSnapshotOut,
     WorkspaceAssetSummaryOut,
     WorkspaceRepositoryCreate,
     WorkspaceRepositoryFileOut,
@@ -5582,6 +5589,66 @@ async def record_workspace_product_validation_evidence(
         raise HTTPException(status_code=409, detail="The validation evidence could not be recorded.") from exc
     await session.refresh(evidence)
     return evidence
+
+
+@app.get("/api/v1/products/{product_id}/channel-performance")
+async def list_workspace_product_channel_performance(
+    product_id: str,
+    plan_id: str,
+    limit: int = 200,
+    session: AsyncSession = Depends(get_session),
+):
+    """Summarize latest cumulative owner-attested channel snapshots for one private product plan."""
+    if not 1 <= limit <= 500:
+        raise HTTPException(status_code=400, detail="Channel performance limit must be between 1 and 500.")
+    product = await session.get(WorkspaceProduct, product_id)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found.")
+    if not product.created_by_agent_id:
+        raise HTTPException(
+            status_code=409,
+            detail="Channel performance is scoped to a product assigned to an agent's private workspace.",
+        )
+    try:
+        selected_plan_channel_ids(product, plan_id)
+    except ChannelPerformanceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    statement = (
+        select(WorkspaceProductChannelPerformanceSnapshot)
+        .where(
+            WorkspaceProductChannelPerformanceSnapshot.product_id == product_id,
+            WorkspaceProductChannelPerformanceSnapshot.plan_id == plan_id,
+        )
+        .order_by(
+            WorkspaceProductChannelPerformanceSnapshot.observed_at.desc(),
+            WorkspaceProductChannelPerformanceSnapshot.recorded_at.desc(),
+            WorkspaceProductChannelPerformanceSnapshot.id.asc(),
+        )
+        .limit(limit)
+    )
+    snapshots = list((await session.scalars(statement)).all())
+    return summarize_channel_performance(snapshots, plan_id=plan_id)
+
+
+@app.post(
+    "/api/v1/products/{product_id}/channel-performance",
+    response_model=WorkspaceProductChannelPerformanceSnapshotOut,
+    status_code=201,
+)
+async def record_workspace_product_channel_performance(
+    product_id: str,
+    payload: WorkspaceProductChannelPerformanceSnapshotIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """Append a user-confirmed cumulative channel snapshot; this is not proof of verified cash revenue."""
+    product = await session.get(WorkspaceProduct, product_id, with_for_update=True)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found.")
+    try:
+        snapshot, _created = await append_channel_performance_snapshot(session, product, payload)
+    except ChannelPerformanceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return snapshot
 
 
 @app.get(

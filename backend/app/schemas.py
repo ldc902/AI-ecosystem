@@ -1392,6 +1392,125 @@ class WorkspaceProductValidationEvidenceOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class WorkspaceProductChannelPerformanceSnapshotIn(BaseModel):
+    plan_id: str = Field(min_length=16, max_length=16, pattern=r"^[0-9a-f]{16}$")
+    measurement_reference: str = Field(min_length=2, max_length=120)
+    channel_id: Literal[
+        "search_content", "communities", "marketplaces", "partnerships", "referrals",
+        "direct_sales", "paid_acquisition", "integrations", "launch_platforms",
+    ]
+    observed_at: datetime
+    impressions: int | None = Field(default=None, ge=0, le=1_000_000_000)
+    visits: int | None = Field(default=None, ge=0, le=1_000_000_000)
+    qualified_leads: int | None = Field(default=None, ge=0, le=1_000_000_000)
+    trials: int | None = Field(default=None, ge=0, le=1_000_000_000)
+    reported_sales: int | None = Field(default=None, ge=0, le=1_000_000_000)
+    spend_amount: Decimal | None = Field(default=None, ge=Decimal("0"), max_digits=24, decimal_places=6)
+    spend_currency: str | None = Field(default=None, min_length=3, max_length=3)
+    evidence_note: str = Field(min_length=20, max_length=2000)
+    evidence_url: str | None = Field(default=None, max_length=2000)
+    owner_confirmed: bool
+
+    @model_validator(mode="after")
+    def require_at_least_one_reported_metric(self):
+        metrics = (
+            self.impressions, self.visits, self.qualified_leads,
+            self.trials, self.reported_sales, self.spend_amount,
+        )
+        if all(value is None for value in metrics):
+            raise ValueError("Provide at least one measured funnel metric or spend observation.")
+        return self
+
+    @field_validator("measurement_reference", "evidence_note")
+    @classmethod
+    def clean_channel_measurement_text(cls, value: str, info) -> str:
+        minimum = 2 if info.field_name == "measurement_reference" else 20
+        cleaned = _clean_text(value, info.field_name.replace("_", " ").title(), minimum)
+        if any(ord(char) < 32 for char in cleaned):
+            raise ValueError(f"{info.field_name.replace('_', ' ').title()} cannot contain control characters.")
+        if info.field_name == "evidence_note" and (
+            re.search(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b", cleaned)
+            or re.search(r"(?:\+?\d[\d .()/-]{6,}\d)", cleaned)
+        ):
+            raise ValueError("Use anonymised evidence notes; do not store buyer contact details.")
+        return cleaned
+
+    @field_validator("observed_at")
+    @classmethod
+    def channel_measurement_has_timezone(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Channel measurement time must include a timezone.")
+        return value.astimezone(timezone.utc)
+
+    @field_validator("spend_currency")
+    @classmethod
+    def normalize_channel_spend_currency(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().upper()
+        if len(cleaned) != 3 or not cleaned.isalpha():
+            raise ValueError("Spend currency must be a three-letter currency code.")
+        return cleaned
+
+    @field_validator("evidence_url")
+    @classmethod
+    def validate_channel_evidence_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        try:
+            parsed = urlsplit(cleaned)
+            hostname = (parsed.hostname or "").rstrip(".").casefold()
+            _ = parsed.port
+        except ValueError as exc:
+            raise ValueError("Evidence URL must be a safe public HTTPS URL.") from exc
+        if (
+            parsed.scheme != "https" or not hostname or parsed.username or parsed.password
+            or parsed.query or parsed.fragment or hostname == "localhost"
+            or hostname.endswith((".localhost", ".local", ".internal"))
+        ):
+            raise ValueError("Evidence URL must use public HTTPS without credentials, query strings or fragments.")
+        try:
+            address = ipaddress.ip_address(hostname)
+        except ValueError:
+            address = None
+        if address is not None and (
+            address.is_private or address.is_loopback or address.is_link_local
+            or address.is_multicast or address.is_reserved or address.is_unspecified
+        ):
+            raise ValueError("Private or non-public evidence IP addresses are not accepted.")
+        return cleaned
+
+    @model_validator(mode="after")
+    def channel_spend_requires_currency_pair(self):
+        if (self.spend_amount is None) != (self.spend_currency is None):
+            raise ValueError("Provide both spend_amount and spend_currency, or leave both unknown.")
+        return self
+
+
+class WorkspaceProductChannelPerformanceSnapshotOut(BaseModel):
+    id: str
+    product_id: str
+    plan_id: str
+    measurement_reference: str
+    channel_id: str
+    observed_at: datetime
+    impressions: int
+    visits: int
+    qualified_leads: int
+    trials: int
+    reported_sales: int
+    spend_amount: Decimal | None
+    spend_currency: str | None
+    evidence_note: str
+    evidence_url: str | None
+    owner_confirmed: bool
+    event_source: str
+    recorded_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class WorkspaceProductCommercialPilotIn(BaseModel):
     agreement_reference: str = Field(min_length=2, max_length=120)
     title: str = Field(min_length=3, max_length=240)

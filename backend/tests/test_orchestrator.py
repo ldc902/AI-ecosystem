@@ -13959,3 +13959,160 @@ def test_agent_builds_multi_channel_go_to_market_pack_in_its_own_private_product
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_agent_records_explicit_owner_confirmed_channel_results_in_its_private_product():
+    class ChannelPerformanceLLM:
+        def __init__(self):
+            self.turn = 0
+
+        @staticmethod
+        def result(call):
+            return {
+                "tool_calls": [call],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            self.turn += 1
+            if self.turn == 1:
+                definition = next(
+                    item for item in kwargs["tools"]
+                    if item["function"]["name"] == "record_workspace_product_channel_performance"
+                )
+                description = definition["function"]["description"]
+                assert "explicitly supplies the metrics" in description
+                assert "does not contact buyers" in description
+                assert "explicit owner-confirmation statement" in description
+                return self.result({
+                    "id": "record-private-channel-snapshot",
+                    "name": "record_workspace_product_channel_performance",
+                    "arguments": json.dumps({
+                        "product_id": "channel-private-product-1",
+                        "plan_id": "a1b2c3d4e5f60718",
+                        "measurement_reference": "search-week-01",
+                        "channel_id": "search_content",
+                        "observed_at": "2026-12-23T10:00:00+00:00",
+                        "impressions": 1000,
+                        "visits": 100,
+                        "qualified_leads": 10,
+                        "trials": 4,
+                        "reported_sales": 1,
+                        "spend_amount": 90.0,
+                        "spend_currency": "USD",
+                        "evidence_note": (
+                            "Owner-confirmed cumulative metrics for the first search experiment period."
+                        ),
+                        "evidence_url": "https://evidence.example.org/search-week-01",
+                        "owner_confirmed": True,
+                    }),
+                })
+
+            tool_result = next(
+                item for item in kwargs["tool_history"]
+                if item.get("role") == "tool"
+            )
+            output = json.loads(tool_result["content"])
+            assert output["success"] is True
+            assert output["status"] == "recorded"
+            assert output["cash_revenue_verified"] is False
+            assert output["reported_sales_verified"] is False
+            assert output["external_actions_performed"] is False
+            channel = output["channel_performance_summary"]["channels"][0]
+            assert channel["channel_id"] == "search_content"
+            assert channel["cumulative_metrics"]["qualified_leads"] == 10
+            assert channel["owner_reported_spend"]["cost_per_qualified_lead"] == "9.000000"
+            return {
+                "tool_calls": [],
+                "content": (
+                    "The cumulative search-channel snapshot was saved to the agent's private product. "
+                    "Reported sales remain owner-attested and cash revenue is not verified."
+                ),
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": "The channel experiment results were recorded.",
+                },
+            }
+
+    async def scenario():
+        from app.models import WorkspaceProductChannelPerformanceSnapshot
+
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _create_agents()
+        agent, other_agent = agents[0], agents[1]
+        agent.query = (
+            "I confirm these results. Record the channel performance results: impressions 1000, visits 100, "
+            "qualified leads 10, trials 4, reported sales 1, spend USD 90.00."
+        )
+        plan_id = "a1b2c3d4e5f60718"
+        product = WorkspaceProduct(
+            id="channel-private-product-1",
+            name="Reporting Toolkit",
+            description="A private reporting workflow product.",
+            files={
+                f"go-to-market/plans/{plan_id}/channel-experiments.json": json.dumps({
+                    "plan_id": plan_id,
+                    "product_id": "channel-private-product-1",
+                    "channels": [
+                        {"channel_id": "search_content"},
+                        {"channel_id": "communities"},
+                    ],
+                }),
+            },
+            created_by_agent_id=agent.id,
+            created_by_agent_name=agent.name,
+        )
+        llm = ChannelPerformanceLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, other_agent, product])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+            )
+            assert run.status == "completed", run.result
+            assert llm.turn == 2
+            assert "cash revenue is not verified" in run.result
+
+            snapshots = list((await session.scalars(
+                select(WorkspaceProductChannelPerformanceSnapshot).where(
+                    WorkspaceProductChannelPerformanceSnapshot.product_id == product.id
+                )
+            )).all())
+            assert len(snapshots) == 1
+            assert snapshots[0].owner_confirmed is True
+            assert snapshots[0].event_source == "owner_attestation"
+            assert snapshots[0].qualified_leads == 10
+            assert snapshots[0].reported_sales == 1
+
+            actions = list((await session.scalars(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.tool_name == "record_workspace_product_channel_performance",
+                )
+            )).all())
+            assert len(actions) == 1
+            assert actions[0].status == "executed"
+
+            from app.orchestrator import _require_agent_product_ownership
+            with pytest.raises(ValueError, match="different or unassigned"):
+                _require_agent_product_ownership(product, other_agent)
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
