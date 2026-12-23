@@ -739,3 +739,15 @@ The existing Income Scout already supported a daily schedule, but its default re
 - Updated the README to document the source coverage and persistent session behavior.
 
 This change only affects public-source research and durable session continuity. It does not create accounts, submit applications, contact employers or clients, send messages, accept work, spend funds, or change opportunity/payment lifecycle states. CI validation for the exact implementation and documentation commit is recorded below. **No verified revenue is claimed.**
+
+
+### Exact implementation-head CI validation: recurring Income Scout integration
+
+- Exact implementation/test/README head `f0e1de3fb75b515bfeabc0265f8cea0db147d6e4` passed [full CI workflow #51345486198](https://github.com/ldc902/AI-ecosystem/actions/runs/51345486198).
+- All five jobs succeeded: affected-component detection; backend tests and SQLite/PostgreSQL migration and recovery; Next.js type-check, production build, runtime and container/API-proxy smoke tests; isolated sandbox policy; and DNS-pinned public-browser/no-direct-egress validation.
+- Backend suite: **1,319 passed, 6 warnings in 46.75 seconds**.
+- The CI test process used mocked source transports and did not call Remote OK, Arbeitnow, Tavily, model providers, marketplaces, employers or payment services. No applications, messages, accounts, contracts, purchases or financial actions were performed.
+- The immediate recurring-scan kickoff now uses the schedule's own durable workflow session, matching subsequent scheduler runs. The prior exact default Income Scout query is upgraded; customized queries remain untouched.
+- The owner directive remains identical to `main` (SHA `1164d257c9d5863977121f2f2809a189baaa44fb`). The docs directory still contains only the mandatory directive and this canonical progress record; no superseded progress records remain.
+- PR [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open and draft against main. No merge or production deployment was performed. **No verified revenue is claimed.**
+
