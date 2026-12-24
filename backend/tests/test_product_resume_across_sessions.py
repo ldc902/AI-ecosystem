@@ -362,8 +362,8 @@ def test_agent_resumes_own_product_across_sessions_and_reruns_stale_verification
                     agent_ids=[owner.id],
                     agent_queries={
                         owner.id: (
-                            "Resume my saved JavaScript product widget, update its implementation, compare prior "
-                            "verification evidence with the current files, and rerun the Node check if stale."
+                            "Update my existing saved JavaScript product widget while resuming work in a new session. "
+                            "Compare prior verification evidence with the current files, and rerun the Node check if stale."
                         )
                     },
                     connections=[],
