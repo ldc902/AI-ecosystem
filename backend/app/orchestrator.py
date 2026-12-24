@@ -9165,14 +9165,111 @@ class AgentOrchestrator:
                                                 exclude_run_id=run.id,
                                                 query=private_query,
                                             )
+                                            search_terms = [
+                                                item for item in re.findall(
+                                                    r"[^\\W_][\\w-]{1,}",
+                                                    private_query.casefold(),
+                                                )
+                                                if len(item) >= 2
+                                            ]
+                                            candidate_product_actions = list((await session.scalars(
+                                                select(AgentToolAction)
+                                                .where(
+                                                    AgentToolAction.agent_id == agent.id,
+                                                    AgentToolAction.tool_name.in_([
+                                                        "create_or_update_workspace_product",
+                                                        "run_workspace_product_check",
+                                                        "get_workspace_product_check_history",
+                                                    ]),
+                                                )
+                                                .order_by(
+                                                    AgentToolAction.created_at.desc(),
+                                                    AgentToolAction.id.desc(),
+                                                )
+                                                .limit(500)
+                                            )).all())
+                                            product_records = []
+                                            seen_product_ids = set()
+                                            for candidate in candidate_product_actions:
+                                                recorded_arguments = (
+                                                    candidate.arguments
+                                                    if isinstance(candidate.arguments, dict)
+                                                    else {}
+                                                )
+                                                saved_result = {}
+                                                if candidate.result:
+                                                    try:
+                                                        parsed_result = json.loads(candidate.result)
+                                                        if isinstance(parsed_result, dict):
+                                                            saved_result = parsed_result
+                                                    except (TypeError, ValueError, json.JSONDecodeError):
+                                                        saved_result = {}
+                                                product_id = str(
+                                                    recorded_arguments.get("product_id")
+                                                    or saved_result.get("product_id")
+                                                    or ""
+                                                ).strip()
+                                                product_name = str(
+                                                    recorded_arguments.get("name")
+                                                    or saved_result.get("name")
+                                                    or saved_result.get("product_name")
+                                                    or ""
+                                                ).strip()
+                                                if (
+                                                    not product_id
+                                                    or product_id in seen_product_ids
+                                                    or not search_terms
+                                                ):
+                                                    continue
+                                                searchable = " ".join((
+                                                    product_name,
+                                                    str(candidate.operation_id or ""),
+                                                    str(candidate.tool_name or ""),
+                                                )).casefold()
+                                                relevance = sum(
+                                                    1 for term in search_terms if term in searchable
+                                                )
+                                                if relevance <= 0:
+                                                    continue
+                                                seen_product_ids.add(product_id)
+                                                revision_sha256 = (
+                                                    recorded_arguments.get("artifact_revision_sha256")
+                                                    or saved_result.get("artifact_revision_sha256")
+                                                )
+                                                product_records.append({
+                                                    "product_id": product_id[:36],
+                                                    "product_name": _redact_text(product_name)[:160],
+                                                    "last_recorded_operation": str(
+                                                        candidate.operation_id or candidate.tool_name or ""
+                                                    )[:160],
+                                                    "audit_status": str(candidate.status or "")[:24],
+                                                    "result_status": str(saved_result.get("status") or "")[:24],
+                                                    "revision_sha256": (
+                                                        revision_sha256
+                                                        if isinstance(revision_sha256, str)
+                                                        and re.fullmatch(r"[0-9a-fA-F]{64}", revision_sha256)
+                                                        else None
+                                                    ),
+                                                    "recorded_at": (
+                                                        candidate.created_at.isoformat()
+                                                        if candidate.created_at else None
+                                                    ),
+                                                })
+                                                if len(product_records) >= 10:
+                                                    break
                                             tool_result = {
                                                 "query": private_query,
-                                                "found": bool(private_history.strip()),
+                                                "found": bool(private_history.strip() or product_records),
                                                 "memory": _redact_text(private_history)[:9000],
+                                                "product_records": product_records,
+                                                "product_record_scan_limited": (
+                                                    len(candidate_product_actions) == 500
+                                                ),
                                                 "scope": (
                                                     "Only the currently executing agent's own private memory "
-                                                    "across its earlier sessions. No other agent's private memory "
-                                                    "or repository was searched."
+                                                    "and private product-action audit records across earlier sessions. "
+                                                    "No other agent's private memory, product warehouse, or repository was searched. "
+                                                    "Product records contain metadata only, never source files or tool transcripts."
                                                 ),
                                                 "read_only": True,
                                             }
