@@ -1590,7 +1590,7 @@ def _check_markdown_document(source: str, relative_name: str) -> tuple[list[str]
 
     for line_number, line in enumerate(source.splitlines(), start=1):
         if fence is not None:
-            closing = re.match(r"^ {0,3}([~\\x60]+)\\s*$", line)
+            closing = re.match(r"^ {0,3}([~\x60]+)\s*$", line)
             if (
                 closing
                 and closing.group(1)[0] == fence[0]
@@ -1599,7 +1599,7 @@ def _check_markdown_document(source: str, relative_name: str) -> tuple[list[str]
                 fence = None
             continue
 
-        opening = re.match(r"^ {0,3}([~\\x60]{3,})(.*)$", line)
+        opening = re.match(r"^ {0,3}((?:~{3,}|[\x60]{3,}))(.*)$", line)
         if opening:
             marker = opening.group(1)
             if marker[0] == chr(96) and chr(96) in opening.group(2):
@@ -1609,7 +1609,7 @@ def _check_markdown_document(source: str, relative_name: str) -> tuple[list[str]
             fence = (marker[0], len(marker), line_number)
             continue
 
-        heading = re.match(r"^ {0,3}(#{1,6})(?:[ \\t]+(.*)|[ \\t]*)$", line)
+        heading = re.match(r"^ {0,3}(#{1,6})(?:[ \t]+(.*)|[ \t]*)$", line)
         if heading:
             heading_levels.append((len(heading.group(1)), line_number))
 
@@ -1636,7 +1636,7 @@ def _check_csv_document(
     warnings: list[str] = []
     data_rows = 0
     reader = csv.reader(
-        io.StringIO(source.lstrip("\\ufeff"), newline=""),
+        io.StringIO(source.lstrip("\ufeff"), newline=""),
         delimiter=delimiter,
         strict=True,
     )
@@ -1735,7 +1735,7 @@ def _document_check_job(root: Path, raw_path: object = None) -> dict:
         except (OSError, UnicodeDecodeError):
             errors.append(f"{relative_name}: could not read valid UTF-8 text.")
             continue
-        if "\\x00" in source:
+        if "\x00" in source:
             errors.append(f"{relative_name}: contains NUL characters and is not a supported text document.")
             continue
         if not source.strip():
@@ -1750,7 +1750,7 @@ def _document_check_job(root: Path, raw_path: object = None) -> dict:
             file_errors, file_warnings, row_count = _check_csv_document(
                 source,
                 relative_name,
-                "\\t" if suffix == ".tsv" else ",",
+                "\t" if suffix == ".tsv" else ",",
             )
             errors.extend(file_errors)
             warnings.extend(file_warnings)
@@ -1761,7 +1761,7 @@ def _document_check_job(root: Path, raw_path: object = None) -> dict:
             except ValueError as exc:
                 errors.append(f"{relative_name}: {exc}.")
         elif suffix == ".xml":
-            if re.search(r"<!\\s*(?:DOCTYPE|ENTITY)\\b", source, re.IGNORECASE):
+            if re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", source, re.IGNORECASE):
                 errors.append(f"{relative_name}: DTD and entity declarations are not allowed.")
             else:
                 try:
@@ -1798,11 +1798,11 @@ def _document_check_job(root: Path, raw_path: object = None) -> dict:
         "status": "failed" if errors else "passed",
         "exit_code": 1 if errors else 0,
         "stdout": summary,
-        "stderr": "\\n".join(diagnostics)[:40_000],
+        "stderr": "\n".join(diagnostics)[:40_000],
     }
 
 
-def _html_check_job(root: Path, raw_path: object = None) -> dict
+def _html_check_job(root: Path, raw_path: object = None) -> dict:
     """Check HTML structure, local files and anchor fragments without network access."""
     workspace = root.resolve()
     if raw_path is not None and str(raw_path).strip():
