@@ -93,11 +93,11 @@ Added the separate `node_dependency_check` action to the existing network-disabl
 
 ## 2026-12-24 implementation: offline OpenAPI contract validation
 
-Added \`openapi_check\` to the existing product sandbox and exposed it through the agent's \`run_workspace_product_check\` action.
+Added `openapi_check` to the existing product sandbox and exposed it through the agent's `run_workspace_product_check` action.
 
-- The action requires one selected product file with a \`.json\`, \`.yaml\`, or \`.yml\` extension. JSON is parsed with the standard library; YAML uses PyYAML's safe loader and rejects duplicate mapping keys. PyYAML is declared in backend requirements and installed in the isolated runner image.
-- The structural checker accepts OpenAPI 3.0.x, 3.1.x, and 3.2.x documents. It checks the root/info/paths shape, path keys, common HTTP operations (including \`query\` for 3.2), unique \`operationId\` values, parameter locations and required path parameters, response maps/descriptions, request-body content, server URLs, and common security-scheme fields.
-- Local \`$ref\` values are checked across the selected document and referenced JSON/YAML files. JSON Pointers and JSON Schema anchors are resolved locally; missing targets and paths escaping the product workspace are reported. Remote references are intentionally not fetched.
+- The action requires one selected product file with a `.json`, `.yaml`, or `.yml` extension. JSON is parsed with the standard library; YAML uses PyYAML's safe loader and rejects duplicate mapping keys. PyYAML is declared in backend requirements and installed in the isolated runner image.
+- The structural checker accepts OpenAPI 3.0.x, 3.1.x, and 3.2.x documents. It checks the root/info/paths shape, path keys, common HTTP operations (including `query` for 3.2), unique `operationId` values, parameter locations and required path parameters, response maps/descriptions, request-body content, server URLs, and common security-scheme fields.
+- Local `$ref` values are checked across the selected document and referenced JSON/YAML files. JSON Pointers and JSON Schema anchors are resolved locally; missing targets and paths escaping the product workspace are reported. Remote references are intentionally not fetched.
 - The validator is a bounded structural check, not the complete OpenAPI specification schema or a substitute for generated-client checks, contract tests, live endpoint calls, authentication tests, or runtime response verification.
 - Added regression tests for JSON OpenAPI 3.2/3.1, YAML parsing and local external references, duplicate YAML keys, malformed operation/response structures, duplicate operation IDs, missing path parameters, broken JSON Pointers, missing local reference files, workspace escapes, selected-file validation, and backend/runner action registration.
 
@@ -105,7 +105,7 @@ The current official specification source is [OpenAPI Specification](https://spe
 
 ## Verification for OpenAPI contract validation
 
-- Exact implementation head \`3c5cd4de6da75fdde2c0d195214a40bb26ab1ba3\` passed [push CI #51599643810](https://github.com/ldc902/AI-ecosystem/actions/runs/51599643810) and [PR CI #51599653648](https://github.com/ldc902/AI-ecosystem/actions/runs/51599653648).
+- Exact implementation head `3c5cd4de6da75fdde2c0d195214a40bb26ab1ba3` passed [push CI #51599643810](https://github.com/ldc902/AI-ecosystem/actions/runs/51599643810) and [PR CI #51599653648](https://github.com/ldc902/AI-ecosystem/actions/runs/51599653648).
 - The PR workflow passed all five jobs: **1,421 backend tests passed, 6 warnings in 52.79 seconds**, plus frontend type-check/production/runtime checks, database migration/recovery, isolated sandbox-container smoke, and DNS-pinned public-browser/no-direct-egress checks.
 - The push workflow passed the isolated sandbox-container image/policy check. Backend, frontend and public-browser jobs were skipped by the workflow's changed-path filter because the final correction changed only the sandbox runner error wording; the full PR workflow above validates the entire code change set.
-- Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against \`main\`; this work has not been merged or deployed.
+- Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; this work has not been merged or deployed.
