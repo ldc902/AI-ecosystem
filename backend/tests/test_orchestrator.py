@@ -14594,9 +14594,10 @@ def test_agent_completes_product_create_check_revise_recheck_lifecycle(monkeypat
             self.observed_history = []
 
         @staticmethod
-        def result(call):
+        def result(call_or_calls):
+            calls = call_or_calls if isinstance(call_or_calls, list) else [call_or_calls]
             return {
-                "tool_calls": [call],
+                "tool_calls": calls,
                 "assistant_message": {
                     "role": "assistant",
                     "content": None,
@@ -14607,7 +14608,7 @@ def test_agent_completes_product_create_check_revise_recheck_lifecycle(monkeypat
                             "name": call["name"],
                             "arguments": call["arguments"],
                         },
-                    }],
+                    } for call in calls],
                 },
             }
 
@@ -14696,51 +14697,34 @@ def test_agent_completes_product_create_check_revise_recheck_lifecycle(monkeypat
                 assert len(products) == 2
                 assert len(checks) == 1
                 assert checks[0]["artifact_revision_sha256"] == self.initial_revision
-                return self.result({
-                    "id": "confirm-prior-check-is-stale",
-                    "name": "get_workspace_product_check_history",
-                    "arguments": json.dumps({
-                        "product_id": products[0]["product_id"],
-                        "limit": 20,
-                    }),
-                })
+                # Use the runtime's ordered multi-tool-call support: verify the updated
+                # source first, then read history against that exact final source revision.
+                return self.result([
+                    {
+                        "id": "recheck-final-product-revision",
+                        "name": "run_workspace_product_check",
+                        "arguments": json.dumps({
+                            "product_id": products[0]["product_id"],
+                            "action": "node_check",
+                            "path": "app.js",
+                        }),
+                    },
+                    {
+                        "id": "confirm-final-check-applies",
+                        "name": "get_workspace_product_check_history",
+                        "arguments": json.dumps({
+                            "product_id": products[0]["product_id"],
+                            "limit": 20,
+                        }),
+                    },
+                ])
 
             if self.turn == 5:
-                assert len(histories) == 1
-                history = histories[-1]
-                assert history["check_count"] == 1
-                assert history["checks"][0]["matches_current_revision"] is False
-                self.observed_history.append(history)
-                return self.result({
-                    "id": "recheck-final-product-revision",
-                    "name": "run_workspace_product_check",
-                    "arguments": json.dumps({
-                        "product_id": products[0]["product_id"],
-                        "action": "node_check",
-                        "path": "app.js",
-                    }),
-                })
-
-            if self.turn == 6:
                 assert len(checks) == 2
                 assert checks[-1]["artifact_revision_sha256"] != self.initial_revision
-                return self.result({
-                    "id": "confirm-final-check-applies",
-                    "name": "get_workspace_product_check_history",
-                    "arguments": json.dumps({
-                        "product_id": products[0]["product_id"],
-                        "limit": 20,
-                    }),
-                })
-
-            if self.turn == 7:
-                assert len(histories) == 2
+                assert len(histories) == 1
                 current_history = histories[-1]
                 assert current_history["check_count"] == 2
-                by_action = {
-                    item["action_id"]: item
-                    for item in current_history["checks"]
-                }
                 matching = [
                     item for item in current_history["checks"]
                     if item["matches_current_revision"] is True
@@ -14815,7 +14799,7 @@ def test_agent_completes_product_create_check_revise_recheck_lifecycle(monkeypat
             )
 
             assert run.status == "completed", run.result
-            assert llm.turn == 7
+            assert llm.turn == 5
             assert all(
                 "get_workspace_product_check_history" in tool_set
                 for tool_set in llm.tool_sets
@@ -14834,10 +14818,15 @@ def test_agent_completes_product_create_check_revise_recheck_lifecycle(monkeypat
             assert len(sandbox_calls) == 2
             assert "version = 'one'" in sandbox_calls[0]["files"]["app.js"]
             assert "version = 'two'" in sandbox_calls[1]["files"]["app.js"]
-            assert llm.observed_history[0]["checks"][0]["matches_current_revision"] is False
+            assert len(llm.observed_history) == 1
+            assert len(llm.observed_history[0]["checks"]) == 2
+            assert sum(
+                item["matches_current_revision"] is False
+                for item in llm.observed_history[0]["checks"]
+            ) == 1
             assert sum(
                 item["matches_current_revision"] is True
-                for item in llm.observed_history[1]["checks"]
+                for item in llm.observed_history[0]["checks"]
             ) == 1
 
             actions = list((await session.scalars(
