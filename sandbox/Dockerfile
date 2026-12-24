@@ -18,7 +18,7 @@ RUN apt-get update \
     && test "$(pwsh -NoLogo -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()')" = "7.7.0" \
     && rm -f /tmp/powershell.tar.gz \
     && rm -rf /var/lib/apt/lists/* \
-    && python -m pip install --no-cache-dir pytest \
+    && python -m pip install --no-cache-dir "PyYAML>=6.0,<7.0" pytest \
     && adduser --disabled-password --gecos "" --uid 10001 sandbox \
     && mkdir -p /jobs/inbox /jobs/processing /jobs/outbox \
     && chown -R root:10001 /jobs \

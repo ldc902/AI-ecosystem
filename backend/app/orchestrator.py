@@ -6018,8 +6018,8 @@ class AgentOrchestrator:
                             "name": "run_workspace_product_check",
                             "description": (
                                 "Build, compile, test, or run a saved product using a separate network-disabled sandbox. "
-                                "Supported actions are python_compile, python_tests, python_run, node_check, node_run, npm_build, html_check, and node_dependency_check. "
-                                "html_check inspects one HTML file or every HTML page when path is omitted, checking duplicate IDs, local page/download links and fragments, plus recursively referenced local CSS imports and url() assets. ""node_dependency_check inspects one JavaScript/TypeScript file or all source files when path is omitted, checking literal relative/root-local imports, re-exports, dynamic imports and CommonJS requires without installing packages or accessing the network. "
+                                "Supported actions are python_compile, python_tests, python_run, node_check, node_run, npm_build, html_check, node_dependency_check, and openapi_check. "
+                                "html_check inspects one HTML file or every HTML page when path is omitted, checking duplicate IDs, local page/download links and fragments, plus recursively referenced local CSS imports and url() assets. ""node_dependency_check inspects one JavaScript/TypeScript file or all source files when path is omitted, checking literal relative/root-local imports, re-exports, dynamic imports and CommonJS requires without installing packages or accessing the network. ""openapi_check validates one selected OpenAPI 3.0/3.1/3.2 JSON or YAML contract, including operations, responses, parameters, request bodies, security schemes, and local JSON Pointer references; remote references are never fetched. "
                                 "No arbitrary shell commands, package downloads, network access, or host files are available. "
                                 "Use this after creating a project when the current query asks you to build, test, or verify it. "
                                 "A passed result is required before claiming that the corresponding check passed."
@@ -6033,12 +6033,12 @@ class AgentOrchestrator:
                                         "enum": [
                                             "python_compile", "python_tests", "python_run",
                                             "node_check", "node_run", "npm_build", "html_check",
-                                            "node_dependency_check",
+                                            "node_dependency_check", "openapi_check",
                                         ],
                                     },
                                     "path": {
                                         "type": "string",
-                                        "description": "Required for python_run, node_check, and node_run; optional for html_check and node_dependency_check (relative source path; omit to scan every HTML or JavaScript/TypeScript source file).",
+                                        "description": "Required for python_run, node_check, node_run, and openapi_check; optional for html_check and node_dependency_check (relative source path; omit to scan every HTML or JavaScript/TypeScript source file).",
                                     },
                                 },
                                 "required": ["product_id", "action"],

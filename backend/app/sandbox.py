@@ -35,6 +35,7 @@ SUPPORTED_ACTIONS = {
     "powershell_run",
     "html_check",
     "node_dependency_check",
+    "openapi_check",
 }
 
 

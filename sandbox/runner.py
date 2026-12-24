@@ -34,6 +34,7 @@ ACTIONS = {
     "powershell_run",
     "html_check",
     "node_dependency_check",
+    "openapi_check",
 }
 GIT_ACTIONS = {
     "git_init", "git_status", "git_branches", "git_branch_create",
@@ -1152,6 +1153,416 @@ def _node_dependency_check_job(root: Path, raw_path: object = None) -> dict:
     }
 
 
+_OPENAPI_SUFFIXES = {".json", ".yaml", ".yml"}
+_OPENAPI_HTTP_METHODS = {"get", "put", "post", "delete", "options", "head", "patch", "trace"}
+
+
+def _openapi_load_document(path: Path) -> object:
+    """Load JSON or safe YAML while rejecting duplicate mapping keys."""
+    try:
+        source = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"could not read valid UTF-8 document: {path.name}") from exc
+
+    if path.suffix.casefold() == ".json":
+        def unique_object(pairs: list[tuple[str, object]]) -> dict:
+            result: dict = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError(f"duplicate JSON object key {key!r}")
+                result[key] = value
+            return result
+        try:
+            return json.loads(source, object_pairs_hook=unique_object)
+        except (json.JSONDecodeError, ValueError) as exc:
+            raise ValueError(f"invalid JSON: {str(exc)[:220]}") from exc
+
+    try:
+        import yaml
+    except ImportError as exc:
+        raise ValueError("YAML parsing is unavailable in this sandbox image.") from exc
+
+    class UniqueKeySafeLoader(yaml.SafeLoader):
+        pass
+
+    def construct_unique_mapping(loader, node, deep=False):
+        mapping = {}
+        for key_node, value_node in node.value:
+            key = loader.construct_object(key_node, deep=deep)
+            try:
+                duplicate = key in mapping
+            except TypeError as exc:
+                raise ValueError("YAML mapping keys must be scalar values.") from exc
+            if duplicate:
+                raise ValueError(f"duplicate YAML mapping key {key!r}")
+            mapping[key] = loader.construct_object(value_node, deep=deep)
+        return mapping
+
+    UniqueKeySafeLoader.add_constructor(
+        yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+        construct_unique_mapping,
+    )
+    try:
+        return yaml.load(source, Loader=UniqueKeySafeLoader)
+    except (yaml.YAMLError, ValueError) as exc:
+        raise ValueError(f"invalid YAML: {str(exc)[:220]}") from exc
+
+
+def _iter_openapi_refs(value: object, seen: set[int] | None = None):
+    """Yield literal $ref values while guarding against YAML alias cycles."""
+    if seen is None:
+        seen = set()
+    if isinstance(value, (dict, list)):
+        identity = id(value)
+        if identity in seen:
+            return
+        seen.add(identity)
+    if isinstance(value, dict):
+        reference = value.get("$ref")
+        if isinstance(reference, str):
+            yield reference
+        for child in value.values():
+            yield from _iter_openapi_refs(child, seen)
+    elif isinstance(value, list):
+        for child in value:
+            yield from _iter_openapi_refs(child, seen)
+
+
+def _resolve_openapi_pointer(document: object, fragment: str) -> tuple[bool, str | None]:
+    """Resolve a local JSON Pointer or named JSON Schema anchor."""
+    if not fragment:
+        return True, None
+    if not fragment.startswith("/"):
+        seen: set[int] = set()
+        stack = [document]
+        while stack:
+            current = stack.pop()
+            if isinstance(current, dict):
+                identity = id(current)
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                if current.get("$anchor") == fragment or current.get("$dynamicAnchor") == fragment:
+                    return True, None
+                stack.extend(current.values())
+            elif isinstance(current, list):
+                identity = id(current)
+                if identity in seen:
+                    continue
+                seen.add(identity)
+                stack.extend(current)
+        return False, f"missing JSON Schema anchor #{fragment}"
+
+    current = document
+    for raw_segment in fragment[1:].split("/"):
+        if re.search(r"~(?![01])", raw_segment):
+            return False, f"invalid JSON Pointer escape in #{fragment}"
+        segment = raw_segment.replace("~1", "/").replace("~0", "~")
+        if isinstance(current, dict) and segment in current:
+            current = current[segment]
+        elif isinstance(current, list) and segment.isdigit():
+            position = int(segment)
+            if position >= len(current):
+                return False, f"missing JSON Pointer target #{fragment}"
+            current = current[position]
+        else:
+            return False, f"missing JSON Pointer target #{fragment}"
+    return True, None
+
+
+def _openapi_check_references(
+    workspace: Path,
+    root_path: Path,
+    root_document: object,
+) -> tuple[list[str], int]:
+    """Validate local $ref targets only; never fetch remote references."""
+    errors: list[str] = []
+    documents: dict[Path, object] = {root_path: root_document}
+    pending: list[Path] = [root_path]
+    scanned: set[Path] = set()
+    reference_count = 0
+
+    while pending:
+        source_path = pending.pop(0)
+        if source_path in scanned:
+            continue
+        scanned.add(source_path)
+        source_name = source_path.relative_to(workspace).as_posix()
+        source_document = documents[source_path]
+
+        for reference in _iter_openapi_refs(source_document):
+            reference_count += 1
+            try:
+                parsed = urlsplit(reference)
+            except ValueError:
+                errors.append(f"{source_name}: invalid $ref URL {reference[:160]!r}.")
+                continue
+            if parsed.scheme or parsed.netloc:
+                # External network references are intentionally not requested.
+                continue
+            if parsed.query:
+                errors.append(f"{source_name}: local $ref query strings are not supported: {reference[:160]!r}.")
+                continue
+
+            decoded_path = unquote(parsed.path)
+            if "\x00" in decoded_path or "\\" in decoded_path:
+                errors.append(f"{source_name}: unsafe local $ref {reference[:160]!r}.")
+                continue
+            if decoded_path:
+                target_candidate = (
+                    workspace / decoded_path.lstrip("/")
+                    if decoded_path.startswith("/")
+                    else source_path.parent / decoded_path
+                )
+                try:
+                    target_path = target_candidate.resolve()
+                except (OSError, RuntimeError, ValueError):
+                    errors.append(f"{source_name}: local $ref path could not be resolved safely: {reference[:160]!r}.")
+                    continue
+                if not target_path.is_relative_to(workspace):
+                    errors.append(f"{source_name}: local $ref escapes the product workspace: {reference[:160]!r}.")
+                    continue
+                if target_path.suffix.casefold() not in _OPENAPI_SUFFIXES:
+                    errors.append(f"{source_name}: local $ref must target JSON or YAML: {reference[:160]!r}.")
+                    continue
+                if not target_path.is_file():
+                    errors.append(f"{source_name}: missing local $ref target {decoded_path[:160]!r}.")
+                    continue
+                if target_path not in documents:
+                    try:
+                        documents[target_path] = _openapi_load_document(target_path)
+                    except ValueError as exc:
+                        errors.append(f"{target_path.relative_to(workspace).as_posix()}: {exc}.")
+                        continue
+                target_document = documents[target_path]
+                if target_path not in scanned and target_path not in pending:
+                    pending.append(target_path)
+            else:
+                target_path = source_path
+                target_document = source_document
+
+            fragment = unquote(parsed.fragment)
+            found, message = _resolve_openapi_pointer(target_document, fragment)
+            if not found and message:
+                target_name = target_path.relative_to(workspace).as_posix()
+                errors.append(f"{source_name}: {target_name}: {message}.")
+    return list(dict.fromkeys(errors)), reference_count
+
+
+def _validate_openapi_structure(document: object, relative_name: str) -> tuple[list[str], list[str], int]:
+    """Perform bounded structural checks for OpenAPI 3.0, 3.1 and 3.2 documents."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    operation_count = 0
+    prefix = f"{relative_name}: "
+
+    if not isinstance(document, dict):
+        return [prefix + "the document root must be an object."], warnings, operation_count
+
+    version = document.get("openapi")
+    version_match = re.fullmatch(r"3\\.(0|1|2)\\.\\d+", version) if isinstance(version, str) else None
+    minor_version = int(version_match.group(1)) if version_match else -1
+    if not version_match:
+        errors.append(prefix + "openapi must declare a supported 3.0.x, 3.1.x, or 3.2.x version.")
+
+    info = document.get("info")
+    if not isinstance(info, dict):
+        errors.append(prefix + "info must be an object.")
+    else:
+        for field in ("title", "version"):
+            if not isinstance(info.get(field), str) or not info[field].strip():
+                errors.append(prefix + f"info.{field} must be a non-empty string.")
+
+    paths = document.get("paths")
+    if not isinstance(paths, dict):
+        errors.append(prefix + "paths must be an object (it may be empty).")
+        paths = {}
+
+    seen_operation_ids: set[str] = set()
+
+    def validate_parameters(parameters: object, context: str) -> list[dict]:
+        usable: list[dict] = []
+        if not isinstance(parameters, list):
+            errors.append(prefix + f"{context} parameters must be an array.")
+            return usable
+        for index, parameter in enumerate(parameters):
+            if not isinstance(parameter, dict):
+                errors.append(prefix + f"{context} parameter {index} must be an object.")
+                continue
+            if "$ref" in parameter:
+                usable.append(parameter)
+                continue
+            name = parameter.get("name")
+            location = parameter.get("in")
+            if not isinstance(name, str) or not name.strip():
+                errors.append(prefix + f"{context} parameter {index} needs a non-empty name.")
+            if location not in {"query", "header", "path", "cookie"}:
+                errors.append(prefix + f"{context} parameter {index} has an invalid 'in' location.")
+            if location == "path" and parameter.get("required") is not True:
+                errors.append(prefix + f"{context} path parameter {name!r} must set required: true.")
+            usable.append(parameter)
+        return usable
+
+    for path_template, path_item in paths.items():
+        if not isinstance(path_template, str) or not path_template.startswith("/"):
+            errors.append(prefix + f"path key {path_template!r} must start with '/'.")
+            continue
+        if not isinstance(path_item, dict):
+            errors.append(prefix + f"path item {path_template!r} must be an object.")
+            continue
+        path_parameters = validate_parameters(
+            path_item["parameters"], f"path {path_template!r}"
+        ) if "parameters" in path_item else []
+        methods = _OPENAPI_HTTP_METHODS | ({"query"} if minor_version == 2 else set())
+        for method, operation in path_item.items():
+            if not isinstance(method, str) or method.casefold() not in methods:
+                continue
+            operation_count += 1
+            context = f"{method.upper()} {path_template}"
+            if not isinstance(operation, dict):
+                errors.append(prefix + f"{context} operation must be an object.")
+                continue
+
+            operation_id = operation.get("operationId")
+            if operation_id is not None:
+                if not isinstance(operation_id, str) or not operation_id.strip():
+                    errors.append(prefix + f"{context} operationId must be a non-empty string.")
+                elif operation_id in seen_operation_ids:
+                    errors.append(prefix + f"duplicate operationId {operation_id!r}.")
+                else:
+                    seen_operation_ids.add(operation_id)
+
+            operation_parameters = validate_parameters(
+                operation["parameters"], context
+            ) if "parameters" in operation else []
+            all_path_parameters = path_parameters + operation_parameters
+            path_variables = set(re.findall(r"{([^{}]+)}", path_template))
+            declared_path_variables = {
+                parameter.get("name")
+                for parameter in all_path_parameters
+                if isinstance(parameter, dict)
+                and parameter.get("in") == "path"
+                and isinstance(parameter.get("name"), str)
+            }
+            for variable in sorted(path_variables - declared_path_variables):
+                errors.append(prefix + f"{context} is missing path parameter {variable!r}.")
+
+            responses = operation.get("responses")
+            if not isinstance(responses, dict) or not responses:
+                errors.append(prefix + f"{context} must define a non-empty responses object.")
+            else:
+                for response_code, response in responses.items():
+                    if not isinstance(response_code, str) or not re.fullmatch(
+                        r"(?i)(?:[1-5](?:[0-9]{2}|XX)|default)", response_code
+                    ):
+                        errors.append(prefix + f"{context} has invalid response key {response_code!r}.")
+                    if not isinstance(response, dict):
+                        errors.append(prefix + f"{context} response {response_code!r} must be an object.")
+                    elif "$ref" not in response and (
+                        not isinstance(response.get("description"), str)
+                        or not response["description"].strip()
+                    ):
+                        errors.append(prefix + f"{context} response {response_code!r} needs a description.")
+                    elif "content" in response and not isinstance(response["content"], dict):
+                        errors.append(prefix + f"{context} response {response_code!r} content must be an object.")
+
+            request_body = operation.get("requestBody")
+            if request_body is not None and not isinstance(request_body, dict):
+                errors.append(prefix + f"{context} requestBody must be an object.")
+            elif isinstance(request_body, dict) and "$ref" not in request_body:
+                if not isinstance(request_body.get("content"), dict) or not request_body["content"]:
+                    errors.append(prefix + f"{context} requestBody needs a non-empty content object.")
+
+    servers = document.get("servers", [])
+    if not isinstance(servers, list):
+        errors.append(prefix + "servers must be an array.")
+    else:
+        for index, server in enumerate(servers):
+            if not isinstance(server, dict) or not isinstance(server.get("url"), str) or not server["url"].strip():
+                errors.append(prefix + f"server {index} must be an object with a non-empty url.")
+
+    components = document.get("components")
+    if components is not None and not isinstance(components, dict):
+        errors.append(prefix + "components must be an object.")
+    elif isinstance(components, dict):
+        schemes = components.get("securitySchemes", {})
+        if not isinstance(schemes, dict):
+            errors.append(prefix + "components.securitySchemes must be an object.")
+        else:
+            for name, scheme in schemes.items():
+                if not isinstance(scheme, dict):
+                    errors.append(prefix + f"security scheme {name!r} must be an object.")
+                    continue
+                scheme_type = scheme.get("type")
+                if scheme_type not in {"apiKey", "http", "mutualTLS", "oauth2", "openIdConnect"}:
+                    errors.append(prefix + f"security scheme {name!r} has an unsupported type.")
+                elif scheme_type == "apiKey":
+                    if not isinstance(scheme.get("name"), str) or scheme.get("in") not in {"query", "header", "cookie"}:
+                        errors.append(prefix + f"apiKey security scheme {name!r} needs name and a valid in location.")
+                elif scheme_type == "http":
+                    if not isinstance(scheme.get("scheme"), str) or not scheme["scheme"].strip():
+                        errors.append(prefix + f"HTTP security scheme {name!r} needs a scheme.")
+                elif scheme_type == "oauth2" and not isinstance(scheme.get("flows"), dict):
+                    errors.append(prefix + f"OAuth2 security scheme {name!r} needs a flows object.")
+                elif scheme_type == "openIdConnect" and not isinstance(scheme.get("openIdConnectUrl"), str):
+                    errors.append(prefix + f"OpenID Connect security scheme {name!r} needs openIdConnectUrl.")
+
+    if minor_version >= 1 and "webhooks" in document and not isinstance(document["webhooks"], dict):
+        errors.append(prefix + "webhooks must be an object.")
+    if operation_count == 0:
+        warnings.append(prefix + "the document defines no HTTP path operations.")
+    return errors, warnings, operation_count
+
+
+def _openapi_check_job(root: Path, raw_path: object = None) -> dict:
+    """Check one OpenAPI JSON/YAML document and its local references offline."""
+    if raw_path is None or not str(raw_path).strip():
+        raise ValueError("openapi_check requires a relative .json, .yaml, or .yml document path.")
+    relative = _safe_relative_path(raw_path)
+    if relative.suffix.casefold() not in _OPENAPI_SUFFIXES:
+        raise ValueError("openapi_check path must point to a .json, .yaml, or .yml document.")
+    workspace = root.resolve()
+    selected = workspace.joinpath(*relative.parts)
+    if not selected.is_file() or selected.is_symlink():
+        raise ValueError("The selected OpenAPI document does not exist in this product.")
+    document_path = selected.resolve()
+    if not document_path.is_relative_to(workspace):
+        raise ValueError("The selected OpenAPI document escapes the product workspace.")
+
+    relative_name = document_path.relative_to(workspace).as_posix()
+    try:
+        document = _openapi_load_document(document_path)
+    except ValueError as exc:
+        return {
+            "status": "failed",
+            "exit_code": 1,
+            "stdout": f"OpenAPI check could not parse {relative_name}.",
+            "stderr": f"ERROR: {relative_name}: {exc}"[:40_000],
+        }
+
+    structural_errors, warnings, operation_count = _validate_openapi_structure(document, relative_name)
+    reference_errors, reference_count = _openapi_check_references(
+        workspace,
+        document_path,
+        document,
+    )
+    errors = list(dict.fromkeys(structural_errors + reference_errors))
+    summary = (
+        f"Checked {relative_name}: {operation_count} operation(s), "
+        f"{reference_count} $ref value(s), {len(errors)} error(s), {len(warnings)} warning(s)."
+    )
+    diagnostic_lines = [
+        *(f"ERROR: {item}" for item in errors[:80]),
+        *(f"WARNING: {item}" for item in warnings[:80]),
+    ]
+    return {
+        "status": "failed" if errors else "passed",
+        "exit_code": 1 if errors else 0,
+        "stdout": summary,
+        "stderr": "\n".join(diagnostic_lines)[:40_000],
+    }
+
+
 def _html_check_job(root: Path, raw_path: object = None) -> dict:
     """Check HTML structure, local files and anchor fragments without network access."""
     workspace = root.resolve()
@@ -1411,6 +1822,10 @@ async def _execute_job_as_current_user(job: dict) -> dict:
             return result
         if job.get("action") == "node_dependency_check":
             result = _node_dependency_check_job(workdir, job.get("path"))
+            result["duration_ms"] = int((time.monotonic() - started) * 1000)
+            return result
+        if job.get("action") == "openapi_check":
+            result = _openapi_check_job(workdir, job.get("path"))
             result["duration_ms"] = int((time.monotonic() - started) * 1000)
             return result
         powershell_script_path = None

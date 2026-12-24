@@ -801,3 +801,183 @@ def test_node_dependency_check_is_a_supported_backend_sandbox_action():
 
     assert "node_dependency_check" in SUPPORTED_ACTIONS
     assert "node_dependency_check" in runner.ACTIONS
+
+
+
+def test_openapi_check_validates_json_openapi_32_and_31_documents(tmp_path):
+    document = {
+        "openapi": "3.2.1",
+        "info": {"title": "Inventory API", "version": "1.0.0"},
+        "paths": {
+            "/items/{itemId}": {
+                "get": {
+                    "operationId": "getItem",
+                    "parameters": [
+                        {"name": "itemId", "in": "path", "required": True, "schema": {"type": "string"}}
+                    ],
+                    "responses": {"200": {"description": "Item returned"}},
+                }
+            },
+            "/search": {
+                "query": {
+                    "operationId": "searchItems",
+                    "responses": {"200": {"description": "Search results"}},
+                }
+            },
+        },
+        "components": {
+            "securitySchemes": {
+                "BearerAuth": {"type": "http", "scheme": "bearer"}
+            }
+        },
+    }
+    (tmp_path / "openapi.json").write_text(json.dumps(document), encoding="utf-8")
+
+    result = runner._openapi_check_job(tmp_path, "openapi.json")
+
+    assert result["status"] == "passed"
+    assert "2 operation(s)" in result["stdout"]
+    assert "0 error(s)" in result["stdout"]
+
+    document["openapi"] = "3.1.2"
+    document["paths"] = {"/items": {"get": {"responses": {"200": {"description": "OK"}}}}}
+    (tmp_path / "openapi-31.json").write_text(json.dumps(document), encoding="utf-8")
+    assert runner._openapi_check_job(tmp_path, "openapi-31.json")["status"] == "passed"
+
+
+def test_openapi_check_validates_yaml_and_local_external_references(tmp_path):
+    (tmp_path / "schemas").mkdir()
+    (tmp_path / "schemas" / "common.yaml").write_text(
+        """components:
+  schemas:
+    Item:
+      type: object
+      properties:
+        name:
+          type: string
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "openapi.yaml").write_text(
+        """openapi: 3.2.1
+info:
+  title: Catalog API
+  version: 2.0.0
+paths:
+  /items:
+    get:
+      operationId: listItems
+      responses:
+        '200':
+          description: Items
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/common.yaml#/components/schemas/Item'
+components:
+  schemas:
+    LocalItem:
+      type: object
+""",
+        encoding="utf-8",
+    )
+
+    result = runner._openapi_check_job(tmp_path, "openapi.yaml")
+
+    assert result["status"] == "passed"
+    assert "1 $ref value(s)" in result["stdout"]
+
+
+def test_openapi_check_reports_structural_errors_and_duplicate_operation_ids(tmp_path):
+    document = {
+        "openapi": "3.1.0",
+        "info": {"title": "", "version": "1"},
+        "paths": {
+            "items": {
+                "get": {"operationId": "same", "responses": {}}
+            },
+            "/items": {
+                "post": {
+                    "operationId": "same",
+                    "parameters": [{"name": "itemId", "in": "path", "schema": {"type": "string"}}],
+                    "responses": {"200": {}},
+                }
+            },
+        },
+    }
+    (tmp_path / "invalid.json").write_text(json.dumps(document), encoding="utf-8")
+
+    result = runner._openapi_check_job(tmp_path, "invalid.json")
+
+    assert result["status"] == "failed"
+    assert "info.title must be a non-empty string" in result["stderr"]
+    assert "must start with '/'" in result["stderr"]
+    assert "duplicate operationId 'same'" in result["stderr"]
+    assert "must define a non-empty responses object" in result["stderr"]
+    assert "must set required: true" in result["stderr"]
+
+
+def test_openapi_check_reports_broken_refs_and_workspace_escapes(tmp_path):
+    document = {
+        "openapi": "3.0.4",
+        "info": {"title": "API", "version": "1"},
+        "paths": {
+            "/items": {
+                "get": {
+                    "responses": {
+                        "200": {
+                            "description": "OK",
+                            "content": {
+                                "application/json": {
+                                    "schema": {"$ref": "#/components/schemas/Missing"}
+                                }
+                            },
+                        }
+                    }
+                }
+            }
+        },
+        "components": {"schemas": {"Other": {"type": "string"}}},
+        "x-broken-file-ref": {"$ref": "./missing-schema.yaml#/Item"},
+        "x-outside-ref": {"$ref": "../../outside.yaml#/Item"},
+    }
+    (tmp_path / "openapi.json").write_text(json.dumps(document), encoding="utf-8")
+
+    result = runner._openapi_check_job(tmp_path, "openapi.json")
+
+    assert result["status"] == "failed"
+    assert "missing JSON Pointer target #/components/schemas/Missing" in result["stderr"]
+    assert "missing local $ref target './missing-schema.yaml'" in result["stderr"]
+    assert "local $ref escapes the product workspace" in result["stderr"]
+
+
+def test_openapi_check_rejects_duplicate_yaml_keys_and_invalid_document_paths(tmp_path):
+    (tmp_path / "duplicate.yaml").write_text(
+        """openapi: 3.1.0
+openapi: 3.2.1
+info:
+  title: Duplicate
+  version: 1
+paths: {}
+""",
+        encoding="utf-8",
+    )
+    parse_result = runner._openapi_check_job(tmp_path, "duplicate.yaml")
+    assert parse_result["status"] == "failed"
+    assert "duplicate YAML mapping key 'openapi'" in parse_result["stderr"]
+
+    with pytest.raises(ValueError, match="relative .json"):
+        runner._openapi_check_job(tmp_path)
+
+    with pytest.raises(ValueError, match="JSON or YAML"):
+        runner._openapi_check_job(tmp_path, "README.md")
+
+    with pytest.raises(ValueError, match="does not exist"):
+        runner._openapi_check_job(tmp_path, "missing.json")
+
+
+def test_openapi_check_is_a_supported_backend_sandbox_action():
+    from app.sandbox import SUPPORTED_ACTIONS
+
+    assert "openapi_check" in SUPPORTED_ACTIONS
+    assert "openapi_check" in runner.ACTIONS

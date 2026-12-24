@@ -11,3 +11,5 @@ pycountry>=24.6.1
 python-multipart>=0.0.9
 pytest>=8
 httpx>=0.27
+
+PyYAML>=6.0,<7.0
