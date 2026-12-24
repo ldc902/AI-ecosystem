@@ -48,7 +48,7 @@ Readiness and preflight commands validate only their documented scope. A configu
 
 ## Next engineering priorities
 
-1. Expand general-purpose artifact creation and verification across websites, applications, games, documents, APIs, media and service workflows, using reusable sandboxed tools rather than task-specific agent roles. The current product sandbox includes HTML/CSS reference validation and static JavaScript/TypeScript local-module dependency checks.
+1. Expand general-purpose artifact creation and verification across websites, applications, games, documents, APIs, media and service workflows, using reusable sandboxed tools rather than task-specific agent roles. The current product sandbox includes HTML/CSS reference validation, static JavaScript/TypeScript module checks and OpenAPI contract checks.
 2. Close production integration gaps with real provider credentials, scoped OAuth/MCP/OpenAPI connections and repeatable end-to-end checks.
 3. Validate supervised review/revision, durable recovery, repository isolation and bounded delegation under realistic multi-agent load.
 4. Prove a complete owner-authorized commercial delivery-to-reconciled-payment path before claiming revenue or enabling unattended external actions.
@@ -74,18 +74,38 @@ Extended `html_check` in two follow-up increments after the initial HTML validat
 
 ## 2026-12-24 implementation: offline JavaScript/TypeScript dependency validation
 
-Added the separate \`node_dependency_check\` action to the existing network-disabled product sandbox and exposed it through the agent's \`run_workspace_product_check\` tool.
+Added the separate `node_dependency_check` action to the existing network-disabled product sandbox and exposed it through the agent's `run_workspace_product_check` tool.
 
-- With no path supplied, the checker scans saved JavaScript/TypeScript source files (\`.js\`, \`.mjs\`, \`.cjs\`, \`.jsx\`, \`.ts\`, and \`.tsx\`). An optional relative source path limits the check to one file.
-- It recognises literal side-effect/static ES imports, re-exports, dynamic \`import("...")\` calls, and CommonJS \`require("...")\` calls. It resolves local relative/root-local specifiers against existing files, common source extensions, and directory index files.
+- With no path supplied, the checker scans saved JavaScript/TypeScript source files (`.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, and `.tsx`). An optional relative source path limits the check to one file.
+- It recognises literal side-effect/static ES imports, re-exports, dynamic `import("...")` calls, and CommonJS `require("...")` calls. It resolves local relative/root-local specifiers against existing files, common source extensions, and directory index files.
 - Missing local modules, unsafe references and resolved paths outside the product workspace are reported. Resolution is performed over the saved source files in the disposable worker; the action does not install dependencies, execute the application, access the network, or read host files.
-- Bare package imports (for example, \`react\`), configured aliases (for example, \`@/components\`), and non-literal dynamic imports are deliberately not certified by this local-file check. Package/bundler compatibility still requires the applicable package build/type-check and real runtime evidence.
-- The checker skips generated/dependency directories such as \`node_modules\`, \`.next\`, \`dist\`, \`build\`, and \`coverage\`. Existing per-job workspace, resource and output limits still apply.
+- Bare package imports (for example, `react`), configured aliases (for example, `@/components`), and non-literal dynamic imports are deliberately not certified by this local-file check. Package/bundler compatibility still requires the applicable package build/type-check and real runtime evidence.
+- The checker skips generated/dependency directories such as `node_modules`, `.next`, `dist`, `build`, and `coverage`. Existing per-job workspace, resource and output limits still apply.
 - Added tests for static/type imports, re-exports, dynamic imports, CommonJS requires, extensionless TypeScript resolution, missing modules, workspace escapes, selected-file checks, comments, and false-positive protection for ordinary strings. The new action is present in both backend and isolated-runner allow-lists and is described in the agent tool schema.
 
 ## Verification for JavaScript/TypeScript dependency validation
 
-- Exact implementation head \`1336d84a083687d338fa6f71d0afc368cff0abcf\` passed [push CI #51593637252](https://github.com/ldc902/AI-ecosystem/actions/runs/51593637252) and [PR CI #51593645032](https://github.com/ldc902/AI-ecosystem/actions/runs/51593645032).
+- Exact implementation head `1336d84a083687d338fa6f71d0afc368cff0abcf` passed [push CI #51593637252](https://github.com/ldc902/AI-ecosystem/actions/runs/51593637252) and [PR CI #51593645032](https://github.com/ldc902/AI-ecosystem/actions/runs/51593645032).
 - Backend: **1,415 passed, 6 warnings** in both runs. Push completed in 66.34 seconds; PR completed in 71.43 seconds.
 - Both workflows passed database migration/recovery, isolated sandbox-container smoke, and DNS-pinned public-browser/no-direct-egress checks. The PR workflow also passed frontend type-check, production build, frontend server/API rewrite and standalone Docker runtime checks. The push frontend job was skipped by the changed-path filter because this change did not modify frontend files.
+- Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; this work has not been merged or deployed.
+
+
+## 2026-12-24 implementation: offline OpenAPI contract validation
+
+Added \`openapi_check\` to the existing product sandbox and exposed it through the agent's \`run_workspace_product_check\` action.
+
+- The action requires one selected product file with a \`.json\`, \`.yaml\`, or \`.yml\` extension. JSON is parsed with the standard library; YAML uses PyYAML's safe loader and rejects duplicate mapping keys. PyYAML is declared in backend requirements and installed in the isolated runner image.
+- The structural checker accepts OpenAPI 3.0.x, 3.1.x, and 3.2.x documents. It checks the root/info/paths shape, path keys, common HTTP operations (including \`query\` for 3.2), unique \`operationId\` values, parameter locations and required path parameters, response maps/descriptions, request-body content, server URLs, and common security-scheme fields.
+- Local \`$ref\` values are checked across the selected document and referenced JSON/YAML files. JSON Pointers and JSON Schema anchors are resolved locally; missing targets and paths escaping the product workspace are reported. Remote references are intentionally not fetched.
+- The validator is a bounded structural check, not the complete OpenAPI specification schema or a substitute for generated-client checks, contract tests, live endpoint calls, authentication tests, or runtime response verification.
+- Added regression tests for JSON OpenAPI 3.2/3.1, YAML parsing and local external references, duplicate YAML keys, malformed operation/response structures, duplicate operation IDs, missing path parameters, broken JSON Pointers, missing local reference files, workspace escapes, selected-file validation, and backend/runner action registration.
+
+The current official specification source is [OpenAPI Specification](https://spec.openapis.org/oas/latest.html); it lists version 3.2.1 dated 10 September 2026, with the 3.0, 3.1 and 3.2 release lines.
+
+## Verification for OpenAPI contract validation
+
+- Exact implementation head \`3c5cd4de6da75fdde2c0d195214a40bb26ab1ba3\` passed [push CI #51599643810](https://github.com/ldc902/AI-ecosystem/actions/runs/51599643810) and [PR CI #51599653648](https://github.com/ldc902/AI-ecosystem/actions/runs/51599653648).
+- The PR workflow passed all five jobs: **1,421 backend tests passed, 6 warnings in 52.79 seconds**, plus frontend type-check/production/runtime checks, database migration/recovery, isolated sandbox-container smoke, and DNS-pinned public-browser/no-direct-egress checks.
+- The push workflow passed the isolated sandbox-container image/policy check. Backend, frontend and public-browser jobs were skipped by the workflow's changed-path filter because the final correction changed only the sandbox runner error wording; the full PR workflow above validates the entire code change set.
 - Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against \`main\`; this work has not been merged or deployed.
