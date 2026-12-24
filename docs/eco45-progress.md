@@ -54,14 +54,19 @@ Readiness and preflight commands validate only their documented scope. A configu
 4. Prove a complete owner-authorized commercial delivery-to-reconciled-payment path before claiming revenue or enabling unattended external actions.
 
 
-## 2026-12-24 implementation: local download and fragment validation
+## 2026-12-24 implementation: local downloads, fragments and recursive CSS assets
 
-Extended the isolated HTML checker after reviewing its first successful CI run.
+Extended `html_check` in two follow-up increments after the initial HTML validation change.
 
-- File links from anchor elements are now checked for any explicit file extension, not only .html and .htm. This includes downloadable PDFs and other local file assets while leaving extensionless client-side application routes alone.
-- Same-page fragments (for example, section anchors, including query-plus-fragment links) are checked against element IDs and named anchors in the current document.
-- Cross-page HTML fragments are checked against IDs and named anchors in the target page. Parsed fragment targets are cached per resolved file to avoid reparsing the same target repeatedly.
-- External URLs and non-HTTP schemes such as mailto: remain outside the local filesystem check. No external request is made.
-- Added regression tests for present/missing download links, same-page fragments, cross-page fragments and query-plus-fragment links.
+- Anchor links with explicit file extensions are checked regardless of file type, including downloadable PDFs and other local assets. Extensionless client-side application routes remain unclassified as file links.
+- Same-page fragments, including query-plus-fragment URLs, are checked against element IDs and named anchors in the current document. Cross-page HTML fragments are checked against IDs and named anchors in the target page; parsed fragment targets are cached per resolved file.
+- The checker follows linked local CSS files recursively through quoted `@import`, `@import url(...)`, and `url(...)` references. This catches missing local images, fonts, imported stylesheets and other CSS assets, and rejects references that resolve outside the product workspace.
+- CSS imports are tracked per resolved path so cyclic imports do not cause unbounded traversal. CSS comments are removed before reference scanning. External URLs, data URLs, blob URLs and fragment-only references are skipped; no network request is made.
+- Added regression tests for present/missing downloads, same- and cross-page fragments, query-plus-fragment links, nested CSS imports, imported-file cycles, missing CSS assets, workspace escapes, comments and external/data URLs.
+- This remains bounded static reference validation, not a full HTML/CSS standards validator or a browser rendering test. It does not execute page scripts or publish/deploy product files.
 
-The new fragment/download-link improvement is pending CI validation against its exact commit. The previously successful #51588100812/#51588106578 results apply to the prior HTML-check version, not this follow-up.
+## Verification for the latest implementation
+
+- Exact head `85c77cfbf7d4e0ef2d3fd0404429fc94931f24a9` passed [push CI #51590516450](https://github.com/ldc902/AI-ecosystem/actions/runs/51590516450) and [PR CI #51590523137](https://github.com/ldc902/AI-ecosystem/actions/runs/51590523137). Backend: **1,410 passed, 6 warnings** in both runs. Database migration/recovery, sandbox-container smoke and public-browser isolation checks passed; the PR workflow also passed frontend type-check, production build and runtime/API proxy checks.
+- Exact CSS implementation head `c64bd458ae3f73f32104de9a6e78ec22be6935b3` passed [push CI #51592102907](https://github.com/ldc902/AI-ecosystem/actions/runs/51592102907) and [PR CI #51592112931](https://github.com/ldc902/AI-ecosystem/actions/runs/51592112931). Backend: **1,411 passed, 6 warnings**; push run completed in 78.17 seconds and PR run in 51.27 seconds. Both workflows passed database migration/recovery, sandbox-container and DNS-pinned public-browser/no-direct-egress checks. The PR workflow additionally passed frontend type-check, production build, runtime/API proxy and standalone Docker-container checks. The push frontend job was skipped by the workflow's changed-path filter because this implementation did not change frontend files.
+- The added `eco45` push trigger continues to validate direct branch pushes. Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; it has not been merged or deployed.
