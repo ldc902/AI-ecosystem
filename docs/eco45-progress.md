@@ -159,3 +159,29 @@ Extended \`api_smoke_test\` from route/status cross-checking into runtime reques
 - Regression coverage exercises valid local schema/requestBody/response references, request and response type mismatches, remote-reference rejection before the API process starts, and OpenAPI 3.0 nullable behavior.
 - The runner remains read-only, loopback-only, package-install-free at job time, and bounded by the existing API manifest/request/response/process limits. This does not replace authentication, database integration, load/security, or production-provider testing.
 
+
+
+## 2026-12-24 scheduled audit: current branch, CI and income evidence
+
+- Re-read the mandatory owner directive on `eco45`; it is unchanged from `main`. The docs directory retains the canonical directive and this single current progress record.
+- Current branch head: `e3bd9ccdd4b5908d81d72aac3c5b56d6467a4609`. PR [#88](https://github.com/ldc902/AI-ecosystem/pull/88) is open, draft, targets `main`, and is not merged. GitHub reports 57 changed files, 16,866 additions and 219 deletions.
+- Exact-head PR workflow [#51616027391](https://github.com/ldc902/AI-ecosystem/actions/runs/51616027391) completed successfully on 2026-12-24. All five jobs succeeded: affected-component detection; backend tests including SQLite/PostgreSQL migrations and recovery; public-browser DNS-pinned/no-direct-egress smoke; frontend type-check, production build, runtime/API proxy and standalone Docker smoke; isolated sandbox container policy smoke. The workflow job metadata confirms success. The backend job's exact test count was not exposed in the retrieved job summary, so no count is asserted here.
+- Latest product-sandbox capability is runtime OpenAPI request/response schema validation integrated into `api_smoke_test`. It validates request and actual response bodies against local OpenAPI component schemas, selects media types from request/response Content-Type, handles OpenAPI 3.0 nullable and 3.1/3.2 JSON Schema dialects, and fails closed on remote/dynamic/recursive schema references. It remains loopback-only, offline, bounded and non-deploying. Its scope does not include auth-provider, database integration, load/security or production-provider tests.
+- CI success is not deployment, live integration proof, buyer acceptance or revenue. No production deployment or live commercial transaction was performed.
+
+### Income audit evidence — 2026-12-24
+
+- Rechecked official payment and onboarding documentation for Testlio, Mindrift, Outlier and uTest. These remain opportunity leads only; no application, acceptance, paid work, client acceptance, payment approval, payout initiation or receipt was verified.
+- Testlio's official support article (updated 2026-11-04) says tasks are reviewed and approved before weekly payment; its onboarding instructions require the freelancer to accept its agreement and complete personal contact/profile/identity steps. Existing mailbox outreach remains only outreach; no new application was submitted.
+- Mindrift's current payment FAQ states only completed and accepted tasks are payable; payout setup has provider minimums/fees, and AI use is subject to project rules. No account or task was created.
+- Outlier's official FAQ says payment is weekly after onboarding and project work; no account or application was created.
+- uTest's official support says payment availability depends on supported payout options; no account or application was created.
+- Gmail mailbox search found a new Payoneer onboarding notice dated 2026-12-24 requesting additional account information. This is an onboarding requirement, not a payment notification or receipt. No links, codes, identity documents or financial credentials were used or copied. The account holder must verify the request through the provider's official signed-in account and decide whether to complete any identity/business steps.
+- No reliable receipt evidence was found. Revenue remains zero verified. No money was spent, no fees paid, no contracts accepted, and no funds transferred or withdrawn.
+
+### Next priorities
+
+1. Connect the isolated product validators to agent-facing product creation workflows with artifact provenance and repeatable verification, without weakening workspace isolation or network restrictions.
+2. Run end-to-end tests that create a small product, execute applicable validators, preserve a private validation bundle, and verify agent ownership boundaries.
+3. Keep marketplace onboarding and all identity, contract and payout decisions owner-controlled.
+4. Do not claim production readiness or income until real provider integrations and a reconciled customer-to-cash path are demonstrated.
