@@ -1,5 +1,6 @@
 import asyncio
 import configparser
+import copy
 import csv
 import http.client
 import io
@@ -2161,7 +2162,8 @@ def _api_validate_schema_value(document: dict, schema: object, value: object, co
     try:
         from jsonschema import Draft4Validator, Draft202012Validator, FormatChecker
         from jsonschema.exceptions import SchemaError
-        from jsonschema.validators import RefResolver
+        from referencing import Registry, Resource
+        from referencing.jsonschema import DRAFT4, DRAFT202012
     except ImportError:
         return [f"{context}: JSON Schema validation is unavailable in this sandbox image."]
     if not isinstance(schema, (dict, bool)):
@@ -2177,18 +2179,37 @@ def _api_validate_schema_value(document: dict, schema: object, value: object, co
     try:
         validator_type.check_schema(effective_schema)
         base_uri = "https://api-schema-validation.invalid/openapi.json"
-        resolver = RefResolver(
-            base_uri=base_uri,
-            referrer=document,
-            store={base_uri: document},
-            handlers={
-                "http": lambda uri: (_ for _ in ()).throw(ValueError("remote schema references are disabled")),
-                "https": lambda uri: (_ for _ in ()).throw(ValueError("remote schema references are disabled")),
-                "file": lambda uri: (_ for _ in ()).throw(ValueError("file schema references are disabled")),
-                "ftp": lambda uri: (_ for _ in ()).throw(ValueError("remote schema references are disabled")),
-            },
+        specification = DRAFT4 if is_oas30 else DRAFT202012
+        registry = Registry().with_resource(
+            base_uri,
+            Resource.from_contents(document, default_specification=specification),
         )
-        validator = validator_type(effective_schema, resolver=resolver, format_checker=FormatChecker())
+        # A case's schema is a nested object, not the OpenAPI document root.
+        # Make local fragment references absolute so they resolve against the
+        # registered OpenAPI document resource rather than the nested schema.
+        effective_schema = copy.deepcopy(effective_schema)
+        pending = [effective_schema]
+        visited: set[int] = set()
+        while pending:
+            current = pending.pop()
+            if isinstance(current, (dict, list)):
+                identity = id(current)
+                if identity in visited:
+                    continue
+                visited.add(identity)
+            if isinstance(current, dict):
+                for reference_key in ("$ref", "$dynamicRef", "$recursiveRef"):
+                    reference = current.get(reference_key)
+                    if isinstance(reference, str) and reference.startswith("#"):
+                        current[reference_key] = base_uri + reference
+                pending.extend(current.values())
+            elif isinstance(current, list):
+                pending.extend(current)
+        validator = validator_type(
+            effective_schema,
+            registry=registry,
+            format_checker=FormatChecker(),
+        )
         failures: list[str] = []
         for error in validator.iter_errors(value):
             location = "$"

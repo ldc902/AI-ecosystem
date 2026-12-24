@@ -1513,3 +1513,39 @@ def test_api_smoke_test_applies_openapi_30_nullable_schema_semantics():
     assert runner._api_validate_schema_value(document, schema, None, "nullable field") == []
     assert runner._api_validate_schema_value(document, schema, 42, "nullable field")
 
+
+
+def test_api_schema_validator_resolves_local_component_references_without_network():
+    document = {
+        "openapi": "3.1.0",
+        "info": {"title": "Registry API", "version": "1.0"},
+        "components": {
+            "schemas": {
+                "Envelope": {
+                    "type": "object",
+                    "required": ["item"],
+                    "properties": {"item": {"$ref": "#/components/schemas/Item"}},
+                },
+                "Item": {
+                    "type": "object",
+                    "required": ["id"],
+                    "properties": {"id": {"type": "integer"}},
+                },
+            }
+        },
+    }
+
+    assert runner._api_validate_schema_value(
+        document,
+        {"$ref": "#/components/schemas/Envelope"},
+        {"item": {"id": 7}},
+        "valid local ref",
+    ) == []
+    assert runner._api_validate_schema_value(
+        document,
+        {"$ref": "#/components/schemas/Envelope"},
+        {"item": {"id": "wrong"}},
+        "invalid local ref",
+    )
+
+
