@@ -272,7 +272,7 @@ def test_accepted_pilot_links_terminal_prospect_stage_only_after_proposal_sent()
     }
     session = ProspectLinkedPilotSession(_product(), proposal)
     pilot = asyncio.run(main.record_workspace_product_commercial_pilot(
-        session.product.id, _payload(**values), session
+        session.product.id, _payload(**values, accepted_at=datetime(2026, 12, 24, 16, 0, tzinfo=timezone.utc)), session
     ))
     assert pilot.prospect_reference == "prospect-001"
     assert pilot.source_plan_id == "a1b2c3d4e5f60718"
