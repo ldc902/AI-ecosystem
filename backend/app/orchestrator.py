@@ -5606,6 +5606,8 @@ class AgentOrchestrator:
                                 "Omit product_id to create a new product. Supply product_id only when the user explicitly asks to revise "
                                 "an existing product in this agent's own warehouse. Provide complete file contents as a path-to-text object. "
                                 "On revision, provide only changed files and optionally delete_paths; files are merged unless replace_all is true. "
+                                "When the task requests a build and test, do not stop after saving: run the appropriate isolated product checks after the final edit. "
+                                "A later file revision makes earlier checks stale and requires fresh verification. "
                                 "This tool never publishes, contacts buyers, spends money, accepts commitments, or deploys the saved source."
                             ),
                             "parameters": {
@@ -5682,6 +5684,7 @@ class AgentOrchestrator:
                                 "Returns each check action, timestamp, result status, path, and the SHA-256 fingerprint of the exact saved product files that were checked. "
                                 "Compares every recorded fingerprint with the product's current revision so the agent can tell whether a previous pass still applies after file changes. "
                                 "Legacy checks without a recorded fingerprint are marked unknown and must not be assumed to match the current files. "
+                                "Use this before relying on previous test results when resuming a product. If a check does not match the current revision, rerun the appropriate check after the last edit. "
                                 "This tool is read-only, does not rerun checks, does not change files or permissions, and cannot inspect another agent's product."
                             ),
                             "parameters": {
@@ -6059,7 +6062,9 @@ class AgentOrchestrator:
                                 "document_check parses saved Markdown, text, CSV/TSV, JSON/YAML, XML, TOML, and INI files; it checks Markdown heading/fence structure, tabular row widths and headers, and data/config syntax without network access. "
                                 "api_smoke_test starts a saved Python or Node API entrypoint on a temporary loopback-only port and runs up to 20 bounded local HTTP cases from one JSON manifest, checking status, response headers, JSON and text. An optional openapi_document field requires each case's path, method and expected status to match a saved OpenAPI 3.0/3.1/3.2 document, then validates declared request and response body schemas including local component references. External schema references are rejected and never fetched. No external URL, package install, or deployment is used. "
                                 "No arbitrary shell commands, package downloads, network access, or host files are available. "
-                                "Use this after creating a project when the current query asks you to build, test, or verify it. "
+                                "Use this after creating or revising a project when the current query asks you to build, test, or verify it. "
+                                "Each result is bound to the exact saved file revision using SHA-256. Any later edit makes that result stale. "
+                                "Run relevant checks after the final edit, then consult get_workspace_product_check_history when resuming prior work or confirming revision freshness. "
                                 "A passed result is required before claiming that the corresponding check passed."
                             ),
                             "parameters": {

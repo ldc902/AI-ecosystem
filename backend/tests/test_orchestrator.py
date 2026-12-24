@@ -14583,3 +14583,283 @@ def test_agent_can_read_its_own_product_check_history_and_match_exact_revisions(
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_agent_completes_product_create_check_revise_recheck_lifecycle(monkeypatch):
+    class ProductRevisionLifecycleLLM:
+        def __init__(self):
+            self.turn = 0
+            self.tool_sets = []
+            self.observed_history = []
+
+        @staticmethod
+        def result(call):
+            return {
+                "tool_calls": [call],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    }],
+                },
+            }
+
+        @staticmethod
+        def outputs(kwargs):
+            return [
+                json.loads(item["content"])
+                for item in kwargs.get("tool_history", [])
+                if item.get("role") == "tool"
+            ]
+
+        async def complete_with_tools(self, **kwargs):
+            self.turn += 1
+            tool_names = {
+                item["function"]["name"] for item in kwargs.get("tools", [])
+            }
+            self.tool_sets.append(tool_names)
+            outputs = self.outputs(kwargs)
+            products = [
+                item for item in outputs
+                if item.get("success") is True and "product_id" in item
+            ]
+            checks = [
+                item for item in outputs
+                if item.get("artifact_revision_sha256")
+                and item.get("action") == "node_check"
+            ]
+            histories = [
+                item for item in outputs
+                if item.get("fingerprint_algorithm") == "sha256-canonical-json-v1"
+                and "current_revision_sha256" in item
+            ]
+
+            assert "create_or_update_workspace_product" in tool_names
+            assert "run_workspace_product_check" in tool_names
+            assert "get_workspace_product_check_history" in tool_names
+
+            if self.turn == 1:
+                return self.result({
+                    "id": "create-revision-aware-product",
+                    "name": "create_or_update_workspace_product",
+                    "arguments": json.dumps({
+                        "name": "Revision Lifecycle Widget",
+                        "description": "A small browser widget used to test revision-aware verification.",
+                        "files": {
+                            "app.js": "export const version = 'one';\\nconsole.log(version);\\n",
+                            "README.md": "# Revision Lifecycle Widget\\n",
+                        },
+                    }),
+                })
+
+            if self.turn == 2:
+                assert len(products) == 1
+                return self.result({
+                    "id": "check-initial-product-revision",
+                    "name": "run_workspace_product_check",
+                    "arguments": json.dumps({
+                        "product_id": products[0]["product_id"],
+                        "action": "node_check",
+                        "path": "app.js",
+                    }),
+                })
+
+            if self.turn == 3:
+                assert len(checks) == 1
+                assert checks[0]["status"] == "passed"
+                self.initial_revision = checks[0]["artifact_revision_sha256"]
+                return self.result({
+                    "id": "revise-existing-product",
+                    "name": "create_or_update_workspace_product",
+                    "arguments": json.dumps({
+                        "product_id": products[0]["product_id"],
+                        "name": "Revision Lifecycle Widget",
+                        "description": "The revised widget after a feature update.",
+                        "files": {
+                            "app.js": (
+                                "export const version = 'two';\\n"
+                                "export const label = 'updated';\\n"
+                                "console.log(label);\\n"
+                            ),
+                        },
+                    }),
+                })
+
+            if self.turn == 4:
+                assert len(products) == 2
+                assert len(checks) == 1
+                assert checks[0]["artifact_revision_sha256"] == self.initial_revision
+                return self.result({
+                    "id": "confirm-prior-check-is-stale",
+                    "name": "get_workspace_product_check_history",
+                    "arguments": json.dumps({
+                        "product_id": products[0]["product_id"],
+                        "limit": 20,
+                    }),
+                })
+
+            if self.turn == 5:
+                assert len(histories) == 1
+                history = histories[-1]
+                assert history["check_count"] == 1
+                assert history["checks"][0]["matches_current_revision"] is False
+                self.observed_history.append(history)
+                return self.result({
+                    "id": "recheck-final-product-revision",
+                    "name": "run_workspace_product_check",
+                    "arguments": json.dumps({
+                        "product_id": products[0]["product_id"],
+                        "action": "node_check",
+                        "path": "app.js",
+                    }),
+                })
+
+            if self.turn == 6:
+                assert len(checks) == 2
+                assert checks[-1]["artifact_revision_sha256"] != self.initial_revision
+                return self.result({
+                    "id": "confirm-final-check-applies",
+                    "name": "get_workspace_product_check_history",
+                    "arguments": json.dumps({
+                        "product_id": products[0]["product_id"],
+                        "limit": 20,
+                    }),
+                })
+
+            if self.turn == 7:
+                assert len(histories) == 2
+                current_history = histories[-1]
+                assert current_history["check_count"] == 2
+                by_action = {
+                    item["action_id"]: item
+                    for item in current_history["checks"]
+                }
+                matching = [
+                    item for item in current_history["checks"]
+                    if item["matches_current_revision"] is True
+                ]
+                stale = [
+                    item for item in current_history["checks"]
+                    if item["matches_current_revision"] is False
+                ]
+                assert len(matching) == 1
+                assert len(stale) == 1
+                assert matching[0]["result_status"] == "passed"
+                assert stale[0]["result_status"] == "passed"
+                self.observed_history.append(current_history)
+                return {
+                    "tool_calls": [],
+                    "content": (
+                        "The product was created, tested, revised, and tested again. "
+                        "The first passing check is stale; the final passing check matches the current product revision."
+                    ),
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "Product verification lifecycle completed.",
+                    },
+                }
+
+            raise AssertionError(f"Unexpected LLM turn: {self.turn}")
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[1]
+        agent.query = (
+            "Create a JavaScript widget, test the initial version, revise the same product, "
+            "test the final version again, and review whether earlier checks still apply."
+        )
+        sandbox_calls = []
+
+        async def fake_product_sandbox(files, action, path):
+            sandbox_calls.append({
+                "files": dict(files),
+                "action": action,
+                "path": path,
+            })
+            return {
+                "status": "passed",
+                "exit_code": 0,
+                "stdout": "Node.js syntax check passed for app.js.",
+                "stderr": "",
+                "duration_ms": 8,
+                "action": action,
+            }
+
+        monkeypatch.setattr(
+            "app.orchestrator.run_product_sandbox",
+            fake_product_sandbox,
+        )
+        llm = ProductRevisionLifecycleLLM()
+
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[agent.id],
+                    connections=[],
+                    operating_mode="unsupervised",
+                    allow_auto_spawn=False,
+                ),
+            )
+
+            assert run.status == "completed", run.result
+            assert llm.turn == 7
+            assert all(
+                "get_workspace_product_check_history" in tool_set
+                for tool_set in llm.tool_sets
+            )
+            products = list((await session.scalars(
+                select(WorkspaceProduct).where(
+                    WorkspaceProduct.created_by_agent_id == agent.id,
+                    WorkspaceProduct.run_id == run.id,
+                )
+            )).all())
+            assert len(products) == 1
+            product = products[0]
+            assert product.name == "Revision Lifecycle Widget"
+            assert "version = 'two'" in product.files["app.js"]
+            assert "version = 'one'" not in product.files["app.js"]
+            assert len(sandbox_calls) == 2
+            assert "version = 'one'" in sandbox_calls[0]["files"]["app.js"]
+            assert "version = 'two'" in sandbox_calls[1]["files"]["app.js"]
+            assert llm.observed_history[0]["checks"][0]["matches_current_revision"] is False
+            assert sum(
+                item["matches_current_revision"] is True
+                for item in llm.observed_history[1]["checks"]
+            ) == 1
+
+            actions = list((await session.scalars(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.agent_id == agent.id,
+                )
+            )).all())
+            operation_names = [item.tool_name for item in actions]
+            assert operation_names.count("create_or_update_workspace_product") == 2
+            assert operation_names.count("run_workspace_product_check") == 2
+            assert operation_names.count("get_workspace_product_check_history") == 2
+            check_actions = [
+                item for item in actions
+                if item.tool_name == "run_workspace_product_check"
+            ]
+            assert all(item.status == "executed" for item in check_actions)
+            assert all(
+                item.arguments.get("artifact_revision_sha256")
+                for item in check_actions
+            )
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
