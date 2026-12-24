@@ -37,6 +37,7 @@ Added an `html_check` action to the existing product sandbox and exposed it thro
 
 - The previously validated source head `5f9957c910dcead52edf950a1747f313c01368a3` passed [CI run #51585632238](https://github.com/ldc902/AI-ecosystem/actions/runs/51585632238): all five workflow jobs succeeded; backend 1,402 tests passed with 6 warnings, and migration/recovery, frontend production/type/runtime/container, isolated sandbox and browser-egress checks passed.
 - The pre-change documentation head `37036460439cbb9fe8988fbc5a8abb52d1c52c01` passed [CI run #51586316405](https://github.com/ldc902/AI-ecosystem/actions/runs/51586316405): all five jobs succeeded; backend 1,402 tests passed with 6 warnings, plus database migration/recovery, frontend production/type/runtime, sandbox and browser-egress checks.
+- Added `eco45` to the CI workflow's push-trigger branch list; before this correction, `eco45` was included in pull-request triggers but omitted from direct-push validation. The workflow file's affected-component filter enables backend, sandbox, frontend, migration/recovery and isolation checks for this branch head.
 - The HTML-validation change is a new implementation and must be considered pending until CI completes against its exact commit. Automated structural tests are not a live browser test or a production deployment result.
 - Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) is open as a draft against `main`; it has not been merged or deployed.
 
