@@ -51,6 +51,22 @@ Extended the provenance work into the actual agent execution path so deduplicati
 - The exact-head PR workflow [#51623172054](https://github.com/ldc902/AI-ecosystem/actions/runs/51623172054) completed with **all five jobs passed**: affected-component detection; backend and database migration/recovery; frontend type-check, production build, runtime/API rewrite and standalone Docker smoke; DNS-pinned browser/no-direct-egress smoke; and isolated sandbox-container policy smoke. Backend: **1,439 passed, 6 warnings in 56.74 seconds**.
 - Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; it has not been merged. No production deployment or live commercial transaction was performed.
 
+## 2026-12-24 follow-up: privacy-safe product verification continuity across sessions
+
+- Added a bounded shareable verification-receipt extractor to the agent-memory persistence path. It accepts only results paired with an actual `run_workspace_product_check` tool call and validates the supported check action, result state, fingerprint algorithm, 64-character SHA-256 revision digest and numeric metadata before sharing anything.
+- The receipt carries only the check action and status, exact saved-file revision digest, fingerprint algorithm, file count and a validated exit code. It deliberately excludes product IDs and names, file paths, source contents, tool arguments/transcripts, stdout/stderr and credentials.
+- The receipt is prepended to the normal workflow-shared memory contribution so it survives the existing bounded memory retention and can be delivered to direct successors through the validated handoff mechanism. The original tool transcript remains in the owning agent's private memory; no private product repository is shared.
+- Fixed the `search_workflow_memory` orchestrator dispatch to search prior sessions instead of always forcing the current session ID. Search remains limited to the active workflow's participant agent IDs; agents outside the run are still excluded. Explicit session-scoped searches remain supported by the memory service.
+- Resumed agent execution continues to use the saved checkpoint/tool history. The receipt is created when the agent turn is durably remembered after completion, not from incomplete or pending tool calls.
+- Reused the current private/shared memory tables and handoff envelopes. No database migration, new table, external integration, buyer contact, publication, spending or financial transfer was introduced.
+
+### Verification
+
+- Added three tests covering strict receipt parsing and privacy exclusion, rejection of malformed/untrusted and unrelated tool results, and cross-session retrieval restricted to participating agents.
+- Exact implementation head [`9fb6c9a`](https://github.com/ldc902/AI-ecosystem/commit/9fb6c9a5f3dae3be8f42675cbc4fe1f08df919e9) passed push workflow [#51626865807](https://github.com/ldc902/AI-ecosystem/actions/runs/51626865807): backend **1,442 passed, 6 warnings in 53.40 seconds**.
+- Exact implementation head also passed PR workflow [#51626875090](https://github.com/ldc902/AI-ecosystem/actions/runs/51626875090): **all five jobs passed**. Backend: **1,442 passed, 6 warnings in 51.58 seconds**. SQLite/PostgreSQL migrations and recovery, frontend type-check/production/Docker/API smoke, isolated sandbox policy and public-browser no-direct-egress checks passed.
+- Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; this work is not merged or deployed. Automated checks do not establish a live buyer, customer, paid pilot or received revenue.
+
 ## Production gates and evidence boundaries
 
 Before production use, configure and verify real model providers and required OAuth/integrations; establish managed secrets, HTTPS/reverse-proxy policy, exact CORS, backups and restore drills, monitoring, retention, load/concurrency and recovery testing, supervised approval procedures, and provider-specific signed payout/webhook reconciliation. Verify platform terms, deployment capacity, abuse controls, support and cost limits.
@@ -59,7 +75,7 @@ A successful local/CI check proves only its declared scope. A configured provide
 
 ## Next engineering priorities
 
-1. Extend the verified lifecycle across separate workflow sessions, agent handoffs and resumed execution so the next agent can recover the product revision and its matching verification evidence before making decisions.
+1. Add a full agent-to-agent integration scenario across distinct workflow runs: a successor explicitly retrieves a prior verification receipt, compares its revision with the current artifact, and reruns a check when the revision is stale; include recovery/resume coverage.
 2. Close provider/OAuth/MCP/OpenAPI setup gaps with real credentials and repeatable owner-authorized end-to-end checks.
 3. Validate supervised review/revision, durable recovery, private/shared repository boundaries and bounded delegation under realistic multi-agent load.
 4. Demonstrate an owner-authorized delivery-to-reconciled-payment path before claiming revenue or enabling unattended external actions.
