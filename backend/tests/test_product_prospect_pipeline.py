@@ -327,7 +327,7 @@ def test_prospect_pipeline_migration_adds_link_fields_indexes_and_append_only_hi
     engine = create_engine("sqlite:///:memory:")
     metadata = MetaData()
     Table("workspace_products", metadata, Column("id", String(36), primary_key=True))
-    Table("workspace_product_commercial_pilots", metadata, Column("id", String(36), primary_key=True))
+    Table("workspace_product_commercial_pilots", metadata, Column("id", String(36), primary_key=True), Column("product_id", String(36), nullable=False))
     try:
         metadata.create_all(engine)
         with engine.begin() as connection:
