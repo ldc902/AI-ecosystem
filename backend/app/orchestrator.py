@@ -6019,7 +6019,7 @@ class AgentOrchestrator:
                             "description": (
                                 "Build, compile, test, or run a saved product using a separate network-disabled sandbox. "
                                 "Supported actions are python_compile, python_tests, python_run, node_check, node_run, npm_build, and html_check. "
-                                "html_check inspects one HTML file or every HTML page when path is omitted, checking duplicate IDs and local asset/page references. "
+                                "html_check inspects one HTML file or every HTML page when path is omitted, checking duplicate IDs, local page/download links and fragments, plus recursively referenced local CSS imports and url() assets. "
                                 "No arbitrary shell commands, package downloads, network access, or host files are available. "
                                 "Use this after creating a project when the current query asks you to build, test, or verify it. "
                                 "A passed result is required before claiming that the corresponding check passed."

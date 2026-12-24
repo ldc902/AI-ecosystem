@@ -683,3 +683,50 @@ def test_html_check_validates_query_plus_fragment_against_current_page(tmp_path)
     assert result["status"] == "failed"
     assert "missing local fragment target #absent" in result["stderr"]
     assert "missing local fragment target #results" not in result["stderr"]
+
+
+
+def test_html_check_follows_local_css_imports_and_asset_references(tmp_path):
+    (tmp_path / "assets" / "nested").mkdir(parents=True)
+    (tmp_path / "images").mkdir()
+    (tmp_path / "index.html").write_text(
+        """<!doctype html><html><head><title>Site</title>
+<link rel="stylesheet" href="assets/site.css">
+</head><body></body></html>""",
+        encoding="utf-8",
+    )
+    (tmp_path / "assets" / "site.css").write_text(
+        """/* url("missing-comment.png") */
+@import "nested/theme.css";
+.hero { background: url("../images/hero.webp"); }
+.logo { mask: url("../missing-logo.svg"); }
+.remote { background: url("https://cdn.example.test/site.png"); }
+.inline { background: url("data:image/svg+xml,%3Csvg%3E"); }
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "assets" / "nested" / "theme.css").write_text(
+        """@import url("colors.css");
+@font-face { src: url("../../../outside-font.woff2"); }
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "assets" / "nested" / "colors.css").write_text(
+        """.texture { background: url("../../images/texture.png"); }
+@import "../site.css";
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "images" / "hero.webp").write_bytes(b"image")
+    (tmp_path / "images" / "texture.png").write_bytes(b"image")
+
+    result = runner._html_check_job(tmp_path)
+
+    assert result["status"] == "failed"
+    assert "missing local CSS target '../missing-logo.svg'" in result["stderr"]
+    assert "local CSS reference escapes the product workspace" in result["stderr"]
+    assert "missing-comment.png" not in result["stderr"]
+    assert "cdn.example.test" not in result["stderr"]
+    assert "data:image" not in result["stderr"]
+    assert "missing local CSS target '../images/hero.webp'" not in result["stderr"]
+    assert "missing local CSS target '../../images/texture.png'" not in result["stderr"]

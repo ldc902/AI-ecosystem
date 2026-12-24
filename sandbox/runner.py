@@ -826,6 +826,61 @@ class _HTMLDocumentInspector(HTMLParser):
         self.handle_starttag(tag, attrs)
 
 
+_CSS_URL_REFERENCE = re.compile(
+    r"""url\(\s*(?:(?P<quote>["'])(?P<quoted>.*?)(?P=quote)|(?P<bare>[^)]*?))\s*\)""",
+    flags=re.IGNORECASE | re.DOTALL,
+)
+_CSS_IMPORT_REFERENCE = re.compile(
+    r"""@import\s+(?P<quote>["'])(?P<quoted>.*?)(?P=quote)""",
+    flags=re.IGNORECASE | re.DOTALL,
+)
+
+
+def _strip_css_comments(source: str) -> str:
+    """Remove CSS comments without treating comment markers inside strings as comments."""
+    output: list[str] = []
+    index = 0
+    quote: str | None = None
+    while index < len(source):
+        character = source[index]
+        if quote:
+            output.append(character)
+            if character == "\\" and index + 1 < len(source):
+                index += 1
+                output.append(source[index])
+            elif character == quote:
+                quote = None
+        elif character in {"'", '"'}:
+            quote = character
+            output.append(character)
+        elif source.startswith("/*", index):
+            end = source.find("*/", index + 2)
+            if end < 0:
+                output.append(" ")
+                break
+            output.append(" ")
+            index = end + 1
+        else:
+            output.append(character)
+        index += 1
+    return "".join(output)
+
+
+def _css_local_references(source: str) -> list[str]:
+    """Collect local url() and quoted @import paths from a CSS stylesheet."""
+    cleaned = _strip_css_comments(source)
+    references: list[str] = []
+    for match in _CSS_URL_REFERENCE.finditer(cleaned):
+        value = match.group("quoted") if match.group("quote") else match.group("bare")
+        if isinstance(value, str) and value.strip():
+            references.append(value.strip())
+    for match in _CSS_IMPORT_REFERENCE.finditer(cleaned):
+        value = match.group("quoted")
+        if isinstance(value, str) and value.strip():
+            references.append(value.strip())
+    return list(dict.fromkeys(references))
+
+
 def _html_check_job(root: Path, raw_path: object = None) -> dict:
     """Check HTML structure, local files and anchor fragments without network access."""
     workspace = root.resolve()
@@ -855,6 +910,7 @@ def _html_check_job(root: Path, raw_path: object = None) -> dict:
     warnings: list[str] = []
     local_reference_count = 0
     fragment_cache: dict[Path, set[str] | None] = {}
+    stylesheet_paths: list[Path] = []
 
     def fragment_targets_for(target: Path) -> set[str] | None:
         resolved = target.resolve()
@@ -960,6 +1016,9 @@ def _html_check_job(root: Path, raw_path: object = None) -> dict:
                 )
                 continue
 
+            if target.suffix.casefold() == ".css" and target not in stylesheet_paths:
+                stylesheet_paths.append(target)
+
             if (
                 tag == "a"
                 and attribute == "href"
@@ -976,6 +1035,80 @@ def _html_check_job(root: Path, raw_path: object = None) -> dict:
                     errors.append(
                         f"{relative_document}: {decoded_path[:120]!r} is missing fragment target #{fragment[:120]}."
                     )
+
+
+    # Follow local CSS imports and url() references from linked stylesheets. This
+    # remains an offline filesystem check; external, data, blob and fragment URLs
+    # are intentionally not fetched or treated as local files.
+    css_queue = list(stylesheet_paths)
+    scanned_stylesheets: set[Path] = set()
+    while css_queue:
+        stylesheet = css_queue.pop(0)
+        try:
+            resolved_stylesheet = stylesheet.resolve()
+        except (OSError, RuntimeError, ValueError):
+            errors.append("A local stylesheet path could not be resolved safely.")
+            continue
+        if resolved_stylesheet in scanned_stylesheets:
+            continue
+        scanned_stylesheets.add(resolved_stylesheet)
+        if not resolved_stylesheet.is_relative_to(workspace):
+            errors.append("A local stylesheet path escapes the product workspace.")
+            continue
+
+        stylesheet_name = resolved_stylesheet.relative_to(workspace).as_posix()
+        try:
+            css_source = resolved_stylesheet.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            errors.append(f"{stylesheet_name}: could not read valid UTF-8 CSS.")
+            continue
+
+        for raw_reference in _css_local_references(css_source):
+            try:
+                parsed = urlsplit(raw_reference)
+            except ValueError:
+                errors.append(
+                    f"{stylesheet_name}: invalid local CSS reference {raw_reference[:160]!r}."
+                )
+                continue
+            if parsed.scheme or parsed.netloc:
+                continue
+
+            decoded_path = unquote(parsed.path)
+            if not decoded_path:
+                continue
+            if "\x00" in decoded_path or "\\" in decoded_path:
+                errors.append(
+                    f"{stylesheet_name}: unsafe local CSS reference {raw_reference[:160]!r}."
+                )
+                continue
+
+            target_path = (
+                workspace / decoded_path.lstrip("/")
+                if decoded_path.startswith("/")
+                else resolved_stylesheet.parent / decoded_path
+            )
+            try:
+                target = target_path.resolve()
+            except (OSError, RuntimeError, ValueError):
+                errors.append(
+                    f"{stylesheet_name}: local CSS reference could not be resolved safely."
+                )
+                continue
+            if not target.is_relative_to(workspace):
+                errors.append(
+                    f"{stylesheet_name}: local CSS reference escapes the product workspace."
+                )
+                continue
+
+            local_reference_count += 1
+            if not target.is_file():
+                errors.append(
+                    f"{stylesheet_name}: missing local CSS target {decoded_path[:160]!r}."
+                )
+                continue
+            if target.suffix.casefold() == ".css" and target not in scanned_stylesheets:
+                css_queue.append(target)
 
     errors = list(dict.fromkeys(errors))
     warnings = list(dict.fromkeys(warnings))
