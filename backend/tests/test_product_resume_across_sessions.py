@@ -210,29 +210,31 @@ class CrossSessionProductResumeLLM:
             assert prior["artifact_revision_sha256"] == self.initial_revision
             assert prior["matches_current_revision"] is False
             self.observed_history = history
-            return self.result({
-                "id": "rerun-stale-widget-check",
-                "name": "run_workspace_product_check",
-                "arguments": json.dumps({
-                    "product_id": self.product_id,
-                    "action": "node_check",
-                    "path": "app.js",
-                }),
-            })
+            # Tool calls in a single batch are dispatched in order, so the
+            # following history read observes the just-recorded check result.
+            return self.result([
+                {
+                    "id": "rerun-stale-widget-check",
+                    "name": "run_workspace_product_check",
+                    "arguments": json.dumps({
+                        "product_id": self.product_id,
+                        "action": "node_check",
+                        "path": "app.js",
+                    }),
+                },
+                {
+                    "id": "confirm-resumed-widget-check",
+                    "name": "get_workspace_product_check_history",
+                    "arguments": json.dumps({"product_id": self.product_id, "limit": 20}),
+                },
+            ])
 
         if self.turn == 5:
             checked = self.output_for(outputs, "rerun-stale-widget-check")
+            history = self.output_for(outputs, "confirm-resumed-widget-check")
             assert checked["status"] == "passed"
             assert checked["artifact_revision_sha256"] != self.initial_revision
             self.current_revision = checked["artifact_revision_sha256"]
-            return self.result({
-                "id": "confirm-resumed-widget-check",
-                "name": "get_workspace_product_check_history",
-                "arguments": json.dumps({"product_id": self.product_id, "limit": 20}),
-            })
-
-        if self.turn == 6:
-            history = self.output_for(outputs, "confirm-resumed-widget-check")
             assert history["check_count"] == 2
             matching = [
                 item for item in history["checks"]
@@ -252,7 +254,7 @@ class CrossSessionProductResumeLLM:
                 "tool_calls": [],
                 "content": (
                     "I recovered the earlier verification receipt, found my own saved widget, "
-                    "detected that its revised source made the previous check stale, and reran "
+                    "detected that the revised source made the prior check stale, and reran "
                     "the Node check successfully for the current revision."
                 ),
                 "assistant_message": {
@@ -373,7 +375,7 @@ def test_agent_resumes_own_product_across_sessions_and_reruns_stale_verification
                 ),
             )
             assert resumed_run.status == "completed", resumed_run.result
-            assert llm.turn == 6
+            assert llm.turn == 5
             assert llm.observed_receipt is not None
             assert llm.initial_revision in llm.observed_receipt
             assert llm.current_revision is not None
