@@ -33,6 +33,7 @@ SUPPORTED_ACTIONS = {
     "node_run",
     "npm_build",
     "powershell_run",
+    "html_check",
 }
 
 

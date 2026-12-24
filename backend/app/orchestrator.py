@@ -6018,7 +6018,8 @@ class AgentOrchestrator:
                             "name": "run_workspace_product_check",
                             "description": (
                                 "Build, compile, test, or run a saved product using a separate network-disabled sandbox. "
-                                "Supported actions are python_compile, python_tests, python_run, node_check, node_run, and npm_build. "
+                                "Supported actions are python_compile, python_tests, python_run, node_check, node_run, npm_build, and html_check. "
+                                "html_check inspects one HTML file or every HTML page when path is omitted, checking duplicate IDs and local asset/page references. "
                                 "No arbitrary shell commands, package downloads, network access, or host files are available. "
                                 "Use this after creating a project when the current query asks you to build, test, or verify it. "
                                 "A passed result is required before claiming that the corresponding check passed."
@@ -6031,12 +6032,12 @@ class AgentOrchestrator:
                                         "type": "string",
                                         "enum": [
                                             "python_compile", "python_tests", "python_run",
-                                            "node_check", "node_run", "npm_build",
+                                            "node_check", "node_run", "npm_build", "html_check",
                                         ],
                                     },
                                     "path": {
                                         "type": "string",
-                                        "description": "Required for python_run, node_check, and node_run; relative path of the script.",
+                                        "description": "Required for python_run, node_check, and node_run; optional for html_check (relative .html/.htm path; omit to check every HTML page).",
                                     },
                                 },
                                 "required": ["product_id", "action"],

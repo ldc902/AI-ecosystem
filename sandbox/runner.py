@@ -3,6 +3,8 @@ import json
 import os
 import re
 import signal
+from html.parser import HTMLParser
+from urllib.parse import unquote, urlsplit
 import tempfile
 import time
 import uuid
@@ -30,6 +32,7 @@ ACTIONS = {
     "node_run",
     "npm_build",
     "powershell_run",
+    "html_check",
 }
 GIT_ACTIONS = {
     "git_init", "git_status", "git_branches", "git_branch_create",
@@ -772,6 +775,168 @@ async def _read_limited(stream: asyncio.StreamReader) -> bytes:
             raise ValueError("Program output exceeded the 48 KB limit.")
 
 
+class _HTMLDocumentInspector(HTMLParser):
+    """Collect bounded structural signals from one local HTML document."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.element_ids: set[str] = set()
+        self.duplicate_ids: set[str] = set()
+        self.local_references: list[tuple[str, str, str]] = []
+        self.has_title = False
+        self.has_doctype = False
+        self.images_missing_alt = 0
+
+    def handle_decl(self, decl: str) -> None:
+        if str(decl or "").strip().casefold().startswith("doctype html"):
+            self.has_doctype = True
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        normalized_tag = str(tag or "").casefold()
+        attributes = {
+            str(name or "").casefold(): value
+            for name, value in attrs
+            if name
+        }
+        if normalized_tag == "title":
+            self.has_title = True
+        if normalized_tag == "img" and "alt" not in attributes:
+            self.images_missing_alt += 1
+
+        element_id = attributes.get("id")
+        if isinstance(element_id, str) and element_id:
+            if element_id in self.element_ids:
+                self.duplicate_ids.add(element_id)
+            self.element_ids.add(element_id)
+
+        for attribute in ("src", "href", "poster"):
+            value = attributes.get(attribute)
+            if isinstance(value, str) and value.strip():
+                self.local_references.append(
+                    (normalized_tag, attribute, value.strip())
+                )
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)
+
+
+def _html_check_job(root: Path, raw_path: object = None) -> dict:
+    """Check HTML structure and local references without network access."""
+    workspace = root.resolve()
+    if raw_path is not None and str(raw_path).strip():
+        relative = _safe_relative_path(raw_path)
+        if relative.suffix.casefold() not in {".html", ".htm"}:
+            raise ValueError("html_check path must point to an .html or .htm file.")
+        selected = workspace.joinpath(*relative.parts)
+        if not selected.is_file() or selected.is_symlink():
+            raise ValueError("The selected HTML document does not exist in this product.")
+        documents = [selected]
+    else:
+        documents = sorted(
+            (
+                candidate for candidate in workspace.rglob("*")
+                if candidate.is_file()
+                and not candidate.is_symlink()
+                and candidate.suffix.casefold() in {".html", ".htm"}
+                and candidate.resolve().is_relative_to(workspace)
+            ),
+            key=lambda candidate: candidate.as_posix(),
+        )
+    if not documents:
+        raise ValueError("html_check requires at least one .html or .htm file.")
+
+    errors: list[str] = []
+    warnings: list[str] = []
+    local_reference_count = 0
+
+    for document in documents:
+        relative_document = document.relative_to(workspace).as_posix()
+        try:
+            source = document.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            errors.append(f"{relative_document}: could not read valid UTF-8 HTML.")
+            continue
+
+        inspector = _HTMLDocumentInspector()
+        try:
+            inspector.feed(source)
+            inspector.close()
+        except Exception:
+            errors.append(f"{relative_document}: HTML parsing failed.")
+            continue
+
+        for element_id in sorted(inspector.duplicate_ids):
+            errors.append(
+                f"{relative_document}: duplicate element id {element_id[:120]!r}."
+            )
+        if not inspector.has_doctype:
+            warnings.append(f"{relative_document}: missing <!doctype html> declaration.")
+        if not inspector.has_title:
+            warnings.append(f"{relative_document}: missing a document <title>.")
+        if inspector.images_missing_alt:
+            warnings.append(
+                f"{relative_document}: {inspector.images_missing_alt} image(s) missing an alt attribute."
+            )
+
+        for tag, attribute, raw_reference in inspector.local_references:
+            try:
+                parsed = urlsplit(raw_reference)
+            except ValueError:
+                errors.append(
+                    f"{relative_document}: invalid {attribute} reference {raw_reference[:160]!r}."
+                )
+                continue
+            if parsed.scheme or parsed.netloc or not parsed.path:
+                continue
+            if attribute == "href" and tag == "a":
+                suffix = Path(unquote(parsed.path)).suffix.casefold()
+                # Extensionless anchor routes may be handled by an application router.
+                if suffix not in {".html", ".htm"}:
+                    continue
+
+            decoded_path = unquote(parsed.path)
+            if "\\" in decoded_path:
+                errors.append(
+                    f"{relative_document}: unsafe local {attribute} reference {raw_reference[:160]!r}."
+                )
+                continue
+            target_path = (
+                workspace / decoded_path.lstrip("/")
+                if decoded_path.startswith("/")
+                else document.parent / decoded_path
+            )
+            target = target_path.resolve()
+            if not target.is_relative_to(workspace):
+                errors.append(
+                    f"{relative_document}: local {attribute} reference escapes the product workspace."
+                )
+                continue
+            if target.is_dir():
+                target = target / "index.html"
+            local_reference_count += 1
+            if not target.is_file():
+                errors.append(
+                    f"{relative_document}: missing local {attribute} target {decoded_path[:160]!r}."
+                )
+
+    errors = list(dict.fromkeys(errors))
+    warnings = list(dict.fromkeys(warnings))
+    summary = (
+        f"Checked {len(documents)} HTML document(s) and {local_reference_count} local reference(s): "
+        f"{len(errors)} error(s), {len(warnings)} warning(s)."
+    )
+    diagnostic_lines = [
+        *(f"ERROR: {item}" for item in errors[:80]),
+        *(f"WARNING: {item}" for item in warnings[:80]),
+    ]
+    return {
+        "status": "failed" if errors else "passed",
+        "exit_code": 1 if errors else 0,
+        "stdout": summary,
+        "stderr": "\n".join(diagnostic_lines)[:40_000],
+    }
+
+
 async def _execute_job_as_current_user(job: dict) -> dict:
     """Run in a child already demoted to its per-job UID and GID."""
     started = time.monotonic()
@@ -779,6 +944,10 @@ async def _execute_job_as_current_user(job: dict) -> dict:
         workdir = Path(temporary)
         workdir.chmod(0o700)
         _write_product_files(workdir, job.get("files"))
+        if job.get("action") == "html_check":
+            result = _html_check_job(workdir, job.get("path"))
+            result["duration_ms"] = int((time.monotonic() - started) * 1000)
+            return result
         powershell_script_path = None
         if job.get("action") == "powershell_run":
             script = job.get("script")

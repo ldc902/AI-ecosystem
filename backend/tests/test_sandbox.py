@@ -534,3 +534,91 @@ def test_git_sandbox_is_disabled_outside_the_containerized_runtime(monkeypatch):
                 "git_init",
             )
         )
+
+
+
+def test_html_check_passes_when_local_pages_and_assets_exist(tmp_path):
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "index.html").write_text(
+        """<!doctype html>
+<html><head><title>Home</title>
+<link rel="stylesheet" href="assets/site.css">
+<script src="assets/app.js"></script></head>
+<body><img src="assets/logo.svg" alt="Brand">
+<a href="about.html">About</a></body></html>""",
+        encoding="utf-8",
+    )
+    (tmp_path / "about.html").write_text(
+        "<!doctype html><html><head><title>About</title></head><body></body></html>",
+        encoding="utf-8",
+    )
+    for asset in ("site.css", "app.js", "logo.svg"):
+        (tmp_path / "assets" / asset).write_text("/* local asset */", encoding="utf-8")
+
+    result = runner._html_check_job(tmp_path)
+
+    assert result["status"] == "passed"
+    assert result["exit_code"] == 0
+    assert "Checked 2 HTML document(s)" in result["stdout"]
+    assert "4 local reference(s)" in result["stdout"]
+    assert result["stderr"] == ""
+
+
+def test_html_check_reports_duplicate_ids_missing_assets_and_accessibility_warnings(tmp_path):
+    (tmp_path / "index.html").write_text(
+        """<html><body>
+<div id="repeated"></div><section id="repeated"></section>
+<img src="assets/missing.svg">
+<script src="app.js"></script>
+</body></html>""",
+        encoding="utf-8",
+    )
+
+    result = runner._html_check_job(tmp_path)
+
+    assert result["status"] == "failed"
+    assert result["exit_code"] == 1
+    assert "duplicate element id 'repeated'" in result["stderr"]
+    assert "missing local src target 'assets/missing.svg'" in result["stderr"]
+    assert "missing a document <title>" in result["stderr"]
+    assert "image(s) missing an alt attribute" in result["stderr"]
+    assert "missing <!doctype html>" in result["stderr"]
+
+
+def test_html_check_rejects_local_reference_that_escapes_workspace(tmp_path):
+    (tmp_path / "index.html").write_text(
+        '<!doctype html><html><head><title>Safe</title></head><body><script src="../../outside.js"></script></body></html>',
+        encoding="utf-8",
+    )
+
+    result = runner._html_check_job(tmp_path)
+
+    assert result["status"] == "failed"
+    assert "escapes the product workspace" in result["stderr"]
+
+
+def test_html_check_supports_one_document_and_rejects_invalid_paths(tmp_path):
+    (tmp_path / "index.html").write_text(
+        "<!doctype html><html><head><title>Home</title></head></html>",
+        encoding="utf-8",
+    )
+    (tmp_path / "nested").mkdir()
+    (tmp_path / "nested" / "page.htm").write_text(
+        "<!doctype html><html><head><title>Nested</title></head></html>",
+        encoding="utf-8",
+    )
+
+    selected = runner._html_check_job(tmp_path, "nested/page.htm")
+    assert selected["status"] == "passed"
+    assert "Checked 1 HTML document(s)" in selected["stdout"]
+
+    with pytest.raises(ValueError, match="at least one"):
+        runner._html_check_job(tmp_path / "missing")
+    with pytest.raises(ValueError, match="\\.html or \\.htm"):
+        runner._html_check_job(tmp_path, "README.md")
+
+
+def test_html_check_is_a_supported_backend_sandbox_action():
+    from app.sandbox import SUPPORTED_ACTIONS
+
+    assert "html_check" in SUPPORTED_ACTIONS
