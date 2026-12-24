@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.models import Agent, AgentMemoryEntry, AgentToolAction, Base, WorkspaceProduct
-from app.orchestrator import AgentOrchestrator
+from app.orchestrator import AgentOrchestrator, _workspace_product_revision_sha256
 from app.schemas import RunCreate
 
 
@@ -26,7 +26,6 @@ class CrossSessionProductResumeLLM:
         self.phase = 1
         self.turn = 0
         self.initial_revision = None
-        self.current_revision = None
         self.observed_receipt = None
         self.observed_history = None
         self.tool_names_by_phase = {1: [], 2: []}
@@ -229,40 +228,6 @@ class CrossSessionProductResumeLLM:
                 },
             ])
 
-        if self.turn == 5:
-            checked = self.output_for(outputs, "rerun-stale-widget-check")
-            history = self.output_for(outputs, "confirm-resumed-widget-check")
-            assert checked["status"] == "passed"
-            assert checked["artifact_revision_sha256"] != self.initial_revision
-            self.current_revision = checked["artifact_revision_sha256"]
-            assert history["check_count"] == 2
-            matching = [
-                item for item in history["checks"]
-                if item["matches_current_revision"] is True
-            ]
-            stale = [
-                item for item in history["checks"]
-                if item["matches_current_revision"] is False
-            ]
-            assert len(matching) == 1
-            assert len(stale) == 1
-            assert matching[0]["result_status"] == "passed"
-            assert stale[0]["result_status"] == "passed"
-            assert matching[0]["artifact_revision_sha256"] == self.current_revision
-            assert stale[0]["artifact_revision_sha256"] == self.initial_revision
-            return {
-                "tool_calls": [],
-                "content": (
-                    "I recovered the earlier verification receipt, found my own saved widget, "
-                    "detected that the revised source made the prior check stale, and reran "
-                    "the Node check successfully for the current revision."
-                ),
-                "assistant_message": {
-                    "role": "assistant",
-                    "content": "Resumed product was reverified successfully.",
-                },
-            }
-
         raise AssertionError(f"Unexpected resumed-run turn: {self.turn}")
 
 
@@ -375,12 +340,9 @@ def test_agent_resumes_own_product_across_sessions_and_reruns_stale_verification
                 ),
             )
             assert resumed_run.status == "completed", resumed_run.result
-            assert llm.turn == 5
+            assert llm.turn == 4
             assert llm.observed_receipt is not None
             assert llm.initial_revision in llm.observed_receipt
-            assert llm.current_revision is not None
-            assert llm.current_revision != llm.initial_revision
-
             product = await session.get(WorkspaceProduct, llm.product_id)
             assert product is not None
             assert product.created_by_agent_id == owner.id
@@ -406,7 +368,35 @@ def test_agent_resumes_own_product_across_sessions_and_reruns_stale_verification
             saved_digests = [
                 item.arguments["artifact_revision_sha256"] for item in checks
             ]
-            assert saved_digests == [llm.initial_revision, llm.current_revision]
+            assert saved_digests[0] == llm.initial_revision
+            assert saved_digests[1] != llm.initial_revision
+
+            history_actions = list((await session.scalars(
+                select(AgentToolAction)
+                .where(
+                    AgentToolAction.agent_id == owner.id,
+                    AgentToolAction.tool_name == "get_workspace_product_check_history",
+                )
+                .order_by(AgentToolAction.created_at.asc(), AgentToolAction.id.asc())
+            )).all())
+            assert len(history_actions) == 2
+            latest_history = json.loads(history_actions[-1].result or "{}")
+            assert latest_history["check_count"] == 2
+            matching = [
+                item for item in latest_history["checks"]
+                if item["matches_current_revision"] is True
+            ]
+            stale = [
+                item for item in latest_history["checks"]
+                if item["matches_current_revision"] is False
+            ]
+            assert len(matching) == 1
+            assert len(stale) == 1
+            assert matching[0]["result_status"] == "passed"
+            assert stale[0]["result_status"] == "passed"
+            assert matching[0]["artifact_revision_sha256"] == saved_digests[1]
+            assert stale[0]["artifact_revision_sha256"] == saved_digests[0]
+            assert _workspace_product_revision_sha256(product.files) == saved_digests[1]
 
             outsider_visible = list((await session.scalars(
                 select(WorkspaceProduct).where(
