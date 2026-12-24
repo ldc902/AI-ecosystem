@@ -14720,6 +14720,38 @@ def test_agent_completes_product_create_check_revise_recheck_lifecycle(monkeypat
                     },
                 ])
 
+            if self.turn == 5:
+                assert len(checks) == 2
+                assert checks[0]["artifact_revision_sha256"] == self.initial_revision
+                assert checks[1]["artifact_revision_sha256"] != self.initial_revision
+                assert len(histories) == 1
+                current_history = histories[-1]
+                assert current_history["check_count"] == 2
+                matching = [
+                    item for item in current_history["checks"]
+                    if item["matches_current_revision"] is True
+                ]
+                stale = [
+                    item for item in current_history["checks"]
+                    if item["matches_current_revision"] is False
+                ]
+                assert len(matching) == 1
+                assert len(stale) == 1
+                assert matching[0]["result_status"] == "passed"
+                assert stale[0]["result_status"] == "passed"
+                self.observed_history.append(current_history)
+                return {
+                    "tool_calls": [],
+                    "content": (
+                        "The product was created, tested, revised, and tested again. "
+                        "The first passing check is stale; the final passing check matches the current product revision."
+                    ),
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "Product verification lifecycle completed.",
+                    },
+                }
+
             raise AssertionError(f"Unexpected LLM turn: {self.turn}")
 
     async def scenario():
@@ -14769,7 +14801,8 @@ def test_agent_completes_product_create_check_revise_recheck_lifecycle(monkeypat
             )
 
             assert run.status == "completed", run.result
-            assert llm.turn == 4
+            assert llm.turn == 5
+            assert len(llm.observed_history) == 1
             assert all(
                 "get_workspace_product_check_history" in tool_set
                 for tool_set in llm.tool_sets
