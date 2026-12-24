@@ -164,8 +164,8 @@ Extended \`api_smoke_test\` from route/status cross-checking into runtime reques
 ## 2026-12-24 scheduled audit: current branch, CI and income evidence
 
 - Re-read the mandatory owner directive on `eco45`; it is unchanged from `main`. The docs directory retains the canonical directive and this single current progress record.
-- Current branch head: `e3bd9ccdd4b5908d81d72aac3c5b56d6467a4609`. PR [#88](https://github.com/ldc902/AI-ecosystem/pull/88) is open, draft, targets `main`, and is not merged. GitHub reports 57 changed files, 16,866 additions and 219 deletions.
-- Exact-head PR workflow [#51616027391](https://github.com/ldc902/AI-ecosystem/actions/runs/51616027391) completed successfully on 2026-12-24. All five jobs succeeded: affected-component detection; backend tests including SQLite/PostgreSQL migrations and recovery; public-browser DNS-pinned/no-direct-egress smoke; frontend type-check, production build, runtime/API proxy and standalone Docker smoke; isolated sandbox container policy smoke. The workflow job metadata confirms success. The backend job's exact test count was not exposed in the retrieved job summary, so no count is asserted here.
+- Historical first schema-validation checkpoint: `e3bd9ccdd4b5908d81d72aac3c5b56d6467a4609`; the resolver and OpenAPI 3.0 nullable follow-ups are recorded in the latest verification section below. PR [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; it is not merged.
+- Exact-head PR workflow [#51616027391](https://github.com/ldc902/AI-ecosystem/actions/runs/51616027391) completed successfully on 2026-12-24. All five jobs succeeded: affected-component detection; backend tests including SQLite/PostgreSQL migrations and recovery; public-browser DNS-pinned/no-direct-egress smoke; frontend type-check, production build, runtime/API proxy and standalone Docker smoke; isolated sandbox container policy smoke. The backend job completed with **1,435 passed, 13 warnings in 47.24 seconds**; this first run emitted the now-resolved `jsonschema.RefResolver` deprecation warning.
 - Latest product-sandbox capability is runtime OpenAPI request/response schema validation integrated into `api_smoke_test`. It validates request and actual response bodies against local OpenAPI component schemas, selects media types from request/response Content-Type, handles OpenAPI 3.0 nullable and 3.1/3.2 JSON Schema dialects, and fails closed on remote/dynamic/recursive schema references. It remains loopback-only, offline, bounded and non-deploying. Its scope does not include auth-provider, database integration, load/security or production-provider tests.
 - CI success is not deployment, live integration proof, buyer acceptance or revenue. No production deployment or live commercial transaction was performed.
 
@@ -185,3 +185,15 @@ Extended \`api_smoke_test\` from route/status cross-checking into runtime reques
 2. Run end-to-end tests that create a small product, execute applicable validators, preserve a private validation bundle, and verify agent ownership boundaries.
 3. Keep marketplace onboarding and all identity, contract and payout decisions owner-controlled.
 4. Do not claim production readiness or income until real provider integrations and a reconciled customer-to-cash path are demonstrated.
+
+
+## Final verification — OpenAPI schema registry and referenced nullable handling
+
+- Current implementation head: \`926cb90ca1b471df49bf27c289429ada5a6e6a17\`.
+- Replaced the deprecated \`jsonschema.RefResolver\` API with the \`referencing.Registry\` / \`Resource\` APIs. Local fragment references are converted to absolute references against a synthetic in-memory URI registered only to the saved OpenAPI document. No network or filesystem retrieval is enabled.
+- OpenAPI 3.0 \`nullable: true\` conversion is applied to the in-memory OpenAPI document as well as the operation schema, so nullable types continue to work when reached through local component references. Added regression assertions for both inline and referenced nullable schemas.
+- Four focused tests pass: local component-reference resolution, request/response schema mismatch reporting, remote-reference rejection before server launch, and OpenAPI 3.0 nullable behavior including referenced components.
+- Exact-head PR workflow [#51617150355](https://github.com/ldc902/AI-ecosystem/actions/runs/51617150355) completed successfully on 2026-12-24. All five jobs passed: affected-component detection; backend and database migration/recovery suite; frontend type-check, production build, runtime/API rewrite and standalone Docker smoke; DNS-pinned public-browser isolation; and isolated sandbox container smoke.
+- Backend: **1,436 passed, 6 warnings in 76.66 seconds**. The former \`RefResolver\` deprecation warning is absent.
+- PR [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft and has not been merged. No deployment or live transaction was performed. CI validates the repository test environment; it does not establish production readiness or verified revenue.
+
