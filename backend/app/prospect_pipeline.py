@@ -415,9 +415,26 @@ def summarize_product_prospect_pipeline(
             "verified_receipt_count": len(verified_receipts),
         })
 
+    latest_prospects = [
+        {
+            "prospect_reference": str(_value(item, "prospect_reference")),
+            "channel_id": str(_value(item, "channel_id")),
+            "latest_stage": str(_value(item, "stage")),
+            "buyer_segment": str(_value(item, "buyer_segment")),
+            "observed_at": _utc(_value(item, "observed_at")).isoformat(),
+            "event_count": len(history.get(str(_value(item, "prospect_reference")), [])),
+        }
+        for item in latest_by_reference.values()
+    ]
+    latest_prospects.sort(
+        key=lambda item: (item["observed_at"], item["prospect_reference"]),
+        reverse=True,
+    )
+
     return {
         "plan_id": plan_id,
         "summary_status": "partial" if has_more_events else "complete",
+        "latest_prospects": latest_prospects,
         "prospect_record_count": len(latest_by_reference),
         "event_count": len(scoped),
         "latest_stage_counts": dict(counts),

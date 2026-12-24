@@ -102,6 +102,9 @@ import {
   type ProductValidationEvidenceOutcome,
   type ProductCommercialPilot,
   type ProductCommercialPilotInput,
+  type ProductProspectPipelineSummary,
+  type ProductProspectStage,
+  type ProductProspectStageInput,
   type WorkspaceRepositorySummary,
   type WorkspaceAssetSummary,
   type Metrics,
@@ -8463,6 +8466,38 @@ function localDateTimeInputValue () {
 }
 
 function ProductValidationPanel ({ product }: { product: WorkspaceProductDetail }) {
+  const goToMarketPlans = useMemo(() => {
+    return Object.entries(product.files ?? {}).flatMap(([path, content]) => {
+      const match = path.match(/^go-to-market\/plans\/([a-f0-9]{16})\/channel-experiments\.json$/)
+      if (!match || typeof content !== 'string') return []
+      try {
+        const parsed = JSON.parse(content) as {
+          plan_id?: string
+          product_id?: string
+          channels?: Array<{ channel_id?: string }>
+        }
+        if (parsed.plan_id !== match[1] || parsed.product_id !== product.id || !Array.isArray(parsed.channels)) return []
+        const channelIds = [...new Set(parsed.channels
+          .map(channel => String(channel.channel_id ?? ''))
+          .filter(Boolean))]
+        return [{ id: match[1], channels: channelIds }]
+      } catch {
+        return []
+      }
+    })
+  }, [product.files, product.id])
+  const [selectedPlanId, setSelectedPlanId] = useState(goToMarketPlans[0]?.id ?? '')
+  const [pipeline, setPipeline] = useState<ProductProspectPipelineSummary | null>(null)
+  const [prospectDraft, setProspectDraft] = useState({
+    prospect_reference: 'prospect-001',
+    stage: 'identified' as Exclude<ProductProspectStage, 'paid_pilot_accepted'>,
+    channel_id: goToMarketPlans[0]?.channels[0] ?? '',
+    buyer_segment: '',
+    observed_at: localDateTimeInputValue(),
+    evidence_note: '',
+    evidence_url: '',
+    owner_confirmed: false
+  })
   const [events, setEvents] = useState<ProductValidationEvidence[]>([])
   const [pilots, setPilots] = useState<ProductCommercialPilot[]>([])
   const [pilotDraft, setPilotDraft] = useState({
@@ -8477,12 +8512,31 @@ function ProductValidationPanel ({ product }: { product: WorkspaceProductDetail 
     accepted_at: localDateTimeInputValue(),
     evidence_note: '',
     evidence_url: '',
+    prospect_reference: '',
     owner_confirmed: false
   })
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  useEffect(() => {
+    if (goToMarketPlans.some(plan => plan.id === selectedPlanId)) return
+    const nextPlan = goToMarketPlans[0]
+    setSelectedPlanId(nextPlan?.id ?? '')
+    setPipeline(null)
+    setProspectDraft(current => ({
+      ...current,
+      channel_id: nextPlan?.channels[0] ?? ''
+    }))
+  }, [goToMarketPlans, selectedPlanId])
+
+  const selectedPlan = goToMarketPlans.find(plan => plan.id === selectedPlanId) ?? null
+  const proposalStageProspects = (pipeline?.latest_prospects ?? [])
+    .filter(item => item.latest_stage === 'proposal_sent')
+  const selectedPilotProspect = proposalStageProspects.find(
+    item => item.prospect_reference === pilotDraft.prospect_reference
+  )
+
   const [draft, setDraft] = useState({
     event_type: 'problem_interview' as ProductValidationEvidenceEventType,
     outcome: 'inconclusive' as ProductValidationEvidenceOutcome,
@@ -8498,20 +8552,24 @@ function ProductValidationPanel ({ product }: { product: WorkspaceProductDetail 
     setLoading(true)
     setError('')
     try {
-      const [validationEvents, commercialPilots] = await Promise.all([
+      const [validationEvents, commercialPilots, prospectPipeline] = await Promise.all([
         api.productValidationEvidence(product.id),
         product.created_by_agent_id
           ? api.productCommercialPilots(product.id)
-          : Promise.resolve([])
+          : Promise.resolve([]),
+        product.created_by_agent_id && selectedPlanId
+          ? api.productProspectPipeline(product.id, selectedPlanId)
+          : Promise.resolve(null)
       ])
       setEvents(validationEvents)
       setPilots(commercialPilots)
+      setPipeline(prospectPipeline)
     } catch (issue) {
       setError(issue instanceof Error ? issue.message : 'Could not load validation evidence.')
     } finally {
       setLoading(false)
     }
-  }, [product.id])
+  }, [product.id, selectedPlanId])
 
   useEffect(() => {
     void reload()
@@ -8576,6 +8634,52 @@ function ProductValidationPanel ({ product }: { product: WorkspaceProductDetail 
     }
   }
 
+  const submitProspectStage = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!product.created_by_agent_id || !selectedPlanId || !prospectDraft.owner_confirmed) return
+    if (!selectedPlan?.channels.includes(prospectDraft.channel_id)) {
+      setError('Choose a channel contained in the selected private go-to-market plan.')
+      return
+    }
+    setSaving(true)
+    setError('')
+    setNotice('')
+    try {
+      const observedAt = new Date(prospectDraft.observed_at)
+      if (!Number.isFinite(observedAt.getTime())) throw new Error('Enter a valid prospect observation time.')
+      const reference = prospectDraft.prospect_reference.trim().toLowerCase()
+      const payload: ProductProspectStageInput = {
+        plan_id: selectedPlanId,
+        prospect_reference: reference,
+        event_reference: reference + '-' + prospectDraft.stage + '-' + Date.now().toString(36),
+        channel_id: prospectDraft.channel_id,
+        stage: prospectDraft.stage,
+        buyer_segment: prospectDraft.buyer_segment.trim(),
+        observed_at: observedAt.toISOString(),
+        evidence_note: prospectDraft.evidence_note.trim(),
+        evidence_url: prospectDraft.evidence_url.trim() || null,
+        owner_confirmed: true
+      }
+      await api.recordProductProspectStage(product.id, payload)
+      setProspectDraft(current => ({
+        ...current,
+        prospect_reference: '',
+        stage: 'identified',
+        buyer_segment: '',
+        observed_at: localDateTimeInputValue(),
+        evidence_note: '',
+        evidence_url: '',
+        owner_confirmed: false
+      }))
+      setNotice('Anonymised prospect stage added to the append-only pipeline. No buyer was contacted and no proposal was sent.')
+      await reload()
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not record the prospect stage.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
   const submitCommercialPilot = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!product.created_by_agent_id || !pilotDraft.owner_confirmed) return
@@ -8597,7 +8701,17 @@ function ProductValidationPanel ({ product }: { product: WorkspaceProductDetail 
         accepted_at: acceptedAt.toISOString(),
         evidence_note: pilotDraft.evidence_note.trim(),
         evidence_url: pilotDraft.evidence_url.trim() || null,
+        ...(pilotDraft.prospect_reference && selectedPilotProspect && selectedPlanId
+          ? {
+              prospect_reference: pilotDraft.prospect_reference,
+              source_plan_id: selectedPlanId,
+              source_channel_id: selectedPilotProspect.channel_id
+            }
+          : {}),
         owner_confirmed: true
+      }
+      if (pilotDraft.prospect_reference && !selectedPilotProspect) {
+        throw new Error('Select a current proposal-stage prospect from this plan, or clear the prospect link.')
       }
       const saved = await api.createProductCommercialPilot(product.id, payload)
       setPilotDraft({
@@ -8612,6 +8726,7 @@ function ProductValidationPanel ({ product }: { product: WorkspaceProductDetail 
         accepted_at: localDateTimeInputValue(),
         evidence_note: '',
         evidence_url: '',
+        prospect_reference: '',
         owner_confirmed: false
       })
       setNotice('Accepted paid pilot recorded. Find income workflow ' + saved.income_opportunity_id + ' in the Income workspace to continue delivery and invoicing; no cash receipt was recorded.')
@@ -8775,6 +8890,157 @@ function ProductValidationPanel ({ product }: { product: WorkspaceProductDetail 
         )}
       </div>
 
+      <div className='product-validation-events product-prospect-pipeline'>
+        <div className='product-validation-heading'>
+          <div>
+            <strong>Prospect conversion pipeline</strong>
+            <p>Track anonymised, owner-confirmed stages against experiments in this product's private go-to-market plans.</p>
+          </div>
+          <button type='button' className='button button-secondary button-small' disabled={loading || !selectedPlanId} onClick={() => void reload()}>
+            Refresh pipeline
+          </button>
+        </div>
+        {goToMarketPlans.length ? (
+          <>
+            <label className='product-prospect-plan-select'>
+              <span>Go-to-market plan</span>
+              <select
+                value={selectedPlanId}
+                onChange={event => {
+                  const plan = goToMarketPlans.find(item => item.id === event.target.value)
+                  setSelectedPlanId(event.target.value)
+                  setProspectDraft(current => ({ ...current, channel_id: plan?.channels[0] ?? '' }))
+                  setPilotDraft(current => ({ ...current, prospect_reference: '' }))
+                }}
+              >
+                {goToMarketPlans.map(plan => <option value={plan.id} key={plan.id}>{plan.id}</option>)}
+              </select>
+            </label>
+            {pipeline ? (
+              <>
+                <div className='product-validation-stats product-prospect-stats'>
+                  <div><strong>{pipeline.funnel_progression_counts.identified ?? 0}</strong><span>Identified</span></div>
+                  <div><strong>{pipeline.funnel_progression_counts.qualified ?? 0}</strong><span>Qualified</span></div>
+                  <div><strong>{pipeline.funnel_progression_counts.proposal_sent ?? 0}</strong><span>Proposal stage</span></div>
+                  <div><strong>{pipeline.paid_pilot_count}</strong><span>Accepted pilots</span></div>
+                </div>
+                <div className='product-prospect-value-grid'>
+                  <div><span>Contract value</span><strong>{Object.entries(pipeline.contract_value_by_currency).map(([currency, amount]) => currency + ' ' + amount).join(' · ') || '—'}</strong></div>
+                  <div><span>Invoice value</span><strong>{Object.entries(pipeline.invoice_value_by_currency).map(([currency, amount]) => currency + ' ' + amount).join(' · ') || '—'}</strong></div>
+                  <div><span>Verified received cash</span><strong>{Object.entries(pipeline.verified_received_cash_by_currency).map(([currency, amount]) => currency + ' ' + amount).join(' · ') || '—'}</strong></div>
+                </div>
+                <p className='product-validation-disclaimer'>
+                  {pipeline.summary_status === 'partial' ? 'This is a partial pipeline history. Increase the API page limit to inspect all events. ' : ''}
+                  Prospect references are anonymised records, not verified unique people. Contracts and invoices are not cash.
+                  Only current, signature-verified received ledger entries count as verified receipts.
+                </p>
+                <div className='product-prospect-channel-list'>
+                  <strong>Channel conversion</strong>
+                  {pipeline.channel_funnels.length ? pipeline.channel_funnels.map(item => (
+                    <div className='product-prospect-channel-row' key={item.channel_id}>
+                      <strong>{item.channel_id.replace(/_/g, ' ')}</strong>
+                      <span>{item.prospect_records} records</span>
+                      <span>Qualified {item.conversion_rates.identified_to_qualified === null ? '—' : Math.round(item.conversion_rates.identified_to_qualified * 100) + '%'}</span>
+                      <span>Proposal {item.conversion_rates.qualified_to_proposal_sent === null ? '—' : Math.round(item.conversion_rates.qualified_to_proposal_sent * 100) + '%'}</span>
+                      <span>Pilot {item.conversion_rates.proposal_sent_to_paid_pilot === null ? '—' : Math.round(item.conversion_rates.proposal_sent_to_paid_pilot * 100) + '%'}</span>
+                    </div>
+                  )) : <p>No prospect stages have been recorded for this plan.</p>}
+                </div>
+                <div className='product-prospect-records'>
+                  <strong>Latest anonymised prospect stages</strong>
+                  {pipeline.latest_prospects.length ? pipeline.latest_prospects.map(item => (
+                    <article className='product-validation-event' key={item.prospect_reference}>
+                      <div className='product-validation-event-meta'>
+                        <strong>{item.prospect_reference}</strong>
+                        <span className='product-validation-outcome'>{item.latest_stage.replace(/_/g, ' ')}</span>
+                        <time dateTime={item.observed_at}>{new Date(item.observed_at).toLocaleString()}</time>
+                      </div>
+                      <div className='product-validation-event-segment'>{item.buyer_segment} · {item.channel_id.replace(/_/g, ' ')}</div>
+                      <small>{item.event_count} stage record{item.event_count === 1 ? '' : 's'} · owner-attested · not independently verified</small>
+                    </article>
+                  )) : <p>No anonymised prospects have been recorded for this plan.</p>}
+                </div>
+              </>
+            ) : (
+              <p>{loading ? 'Loading prospect pipeline…' : 'No pipeline data is available for this plan yet.'}</p>
+            )}
+            {product.created_by_agent_id ? (
+              <form className='product-validation-form' onSubmit={event => void submitProspectStage(event)}>
+                <div className='product-validation-form-heading'>
+                  <strong>Record an observed prospect stage</strong>
+                  <span>Use an opaque reference such as prospect-001. Never enter names, email addresses or phone numbers.</span>
+                </div>
+                <div className='product-validation-fields'>
+                  <label>
+                    <span>Opaque prospect reference</span>
+                    <input required minLength={11} maxLength={80} pattern='(prospect|lead)-[a-zA-Z0-9][a-zA-Z0-9_-]{1,60}'
+                      placeholder='prospect-001' value={prospectDraft.prospect_reference}
+                      onChange={event => setProspectDraft(current => ({ ...current, prospect_reference: event.target.value }))} />
+                  </label>
+                  <label>
+                    <span>Observed stage</span>
+                    <select value={prospectDraft.stage}
+                      onChange={event => setProspectDraft(current => ({ ...current, stage: event.target.value as Exclude<ProductProspectStage, 'paid_pilot_accepted'> }))}>
+                      <option value='identified'>Identified</option>
+                      <option value='qualified'>Qualified</option>
+                      <option value='demo_completed'>Demo completed</option>
+                      <option value='proposal_prepared'>Proposal prepared</option>
+                      <option value='proposal_sent'>Proposal sent (owner-reported prior event)</option>
+                      <option value='lost'>Lost</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Acquisition channel</span>
+                    <select required value={prospectDraft.channel_id}
+                      onChange={event => setProspectDraft(current => ({ ...current, channel_id: event.target.value }))}>
+                      {selectedPlan.channels.map(channel => <option value={channel} key={channel}>{channel.replace(/_/g, ' ')}</option>)}
+                    </select>
+                  </label>
+                  <label>
+                    <span>Anonymised buyer segment</span>
+                    <input required minLength={2} maxLength={200} value={prospectDraft.buyer_segment}
+                      placeholder='e.g. Independent operations consultancies'
+                      onChange={event => setProspectDraft(current => ({ ...current, buyer_segment: event.target.value }))} />
+                  </label>
+                  <label>
+                    <span>Observation date and time</span>
+                    <input required type='datetime-local' value={prospectDraft.observed_at}
+                      onChange={event => setProspectDraft(current => ({ ...current, observed_at: event.target.value }))} />
+                  </label>
+                  <label>
+                    <span>Public evidence link (optional)</span>
+                    <input type='url' value={prospectDraft.evidence_url} placeholder='https://…'
+                      onChange={event => setProspectDraft(current => ({ ...current, evidence_url: event.target.value }))} />
+                  </label>
+                </div>
+                <label className='product-validation-note'>
+                  <span>What was observed?</span>
+                  <textarea required minLength={20} maxLength={2000} rows={3} value={prospectDraft.evidence_note}
+                    placeholder='Describe only the observed stage and evidence. Do not paste contact details.'
+                    onChange={event => setProspectDraft(current => ({ ...current, evidence_note: event.target.value }))} />
+                </label>
+                <label className='product-validation-confirm'>
+                  <input type='checkbox' checked={prospectDraft.owner_confirmed}
+                    onChange={event => setProspectDraft(current => ({ ...current, owner_confirmed: event.target.checked }))} />
+                  <span>I confirm this anonymised reference and stage reflect an event I reviewed.</span>
+                </label>
+                <div className='product-validation-actions'>
+                  <button className='button button-primary button-small' type='submit'
+                    disabled={saving || !prospectDraft.owner_confirmed || !selectedPlan.channels.length}>
+                    {saving ? 'Recording stage…' : 'Record prospect stage'}
+                  </button>
+                  <span>Recording proposal sent is historical evidence only; this form sends nothing and does not create a commitment.</span>
+                </div>
+              </form>
+            ) : null}
+          </>
+        ) : (
+          <div className='product-validation-empty'>
+            Create a go-to-market plan for this private product before recording prospects. The pipeline is scoped to channels already selected in that saved plan.
+          </div>
+        )}
+      </div>
+
       <div className='product-validation-events product-commercial-pilots'>
         <strong>Accepted paid pilots</strong>
         <p>
@@ -8788,6 +9054,29 @@ function ProductValidationPanel ({ product }: { product: WorkspaceProductDetail 
               <span>Use an anonymised buyer segment and agreement reference. Do not enter personal contact details.</span>
             </div>
             <div className='product-validation-fields'>
+              {proposalStageProspects.length > 0 && selectedPlanId ? (
+                <label className='product-prospect-link-select'>
+                  <span>Link to a recorded proposal-stage prospect (optional)</span>
+                  <select value={pilotDraft.prospect_reference}
+                    onChange={event => {
+                      const reference = event.target.value
+                      const prospect = proposalStageProspects.find(item => item.prospect_reference === reference)
+                      setPilotDraft(current => ({
+                        ...current,
+                        prospect_reference: reference,
+                        buyer_segment: prospect?.buyer_segment ?? current.buyer_segment
+                      }))
+                    }}>
+                    <option value=''>No prospect link</option>
+                    {proposalStageProspects.map(item => (
+                      <option value={item.prospect_reference} key={item.prospect_reference}>
+                        {item.prospect_reference} · {item.channel_id.replace(/_/g, ' ')} · {item.buyer_segment}
+                      </option>
+                    ))}
+                  </select>
+                  <small>Only an owner-recorded proposal_sent prospect can be linked. Acceptance is recorded by the accepted-pilot workflow.</small>
+                </label>
+              ) : null}
               <label>
                 <span>Agreement reference</span>
                 <input required minLength={2} maxLength={120} value={pilotDraft.agreement_reference}
@@ -8875,7 +9164,10 @@ function ProductValidationPanel ({ product }: { product: WorkspaceProductDetail 
             </div>
             <p>{pilot.scope_of_work}</p>
             <p>Payment terms: {pilot.payment_terms}</p>
-            <small>Income workflow: {pilot.income_opportunity_id} · Agreement {pilot.agreement_reference}</small>
+            <small>
+              Income workflow: {pilot.income_opportunity_id} · Agreement {pilot.agreement_reference}
+              {pilot.prospect_reference ? ' · Prospect ' + pilot.prospect_reference : ''}
+            </small>
           </article>
         )) : (
           <p>No accepted paid pilots have been recorded for this product.</p>

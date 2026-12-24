@@ -294,6 +294,12 @@ def test_prospect_pipeline_summary_links_contracts_invoices_and_only_verified_ca
         events, pilots, leads, ledger, plan_id=PLAN_ID
     )
     assert summary["prospect_record_count"] == 2
+    assert summary["latest_prospects"][0]["prospect_reference"] == "prospect-001"
+    assert summary["latest_prospects"][0]["latest_stage"] == "paid_pilot_accepted"
+    assert summary["latest_prospects"][0]["channel_id"] == "search_content"
+    assert summary["latest_prospects"][0]["event_count"] == 5
+    assert summary["latest_prospects"][1]["prospect_reference"] == "prospect-002"
+    assert summary["latest_prospects"][1]["latest_stage"] == "lost"
     assert summary["latest_stage_counts"]["paid_pilot_accepted"] == 1
     assert summary["latest_stage_counts"]["lost"] == 1
     assert summary["funnel_progression_counts"]["qualified"] == 1

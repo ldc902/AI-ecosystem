@@ -242,6 +242,9 @@ export type ProductCommercialPilotInput = {
   evidence_note: string;
   evidence_url: string | null;
   owner_confirmed: true;
+  prospect_reference?: string;
+  source_plan_id?: string;
+  source_channel_id?: string;
 };
 
 export type ProductCommercialPilot = Omit<ProductCommercialPilotInput, "amount"> & {
@@ -253,6 +256,72 @@ export type ProductCommercialPilot = Omit<ProductCommercialPilotInput, "amount">
   recorded_at: string;
 };
 
+
+export type ProductProspectStage =
+  | "identified"
+  | "qualified"
+  | "demo_completed"
+  | "proposal_prepared"
+  | "proposal_sent"
+  | "paid_pilot_accepted"
+  | "lost";
+
+export type ProductProspectStageInput = {
+  plan_id: string;
+  prospect_reference: string;
+  event_reference: string;
+  channel_id: string;
+  stage: Exclude<ProductProspectStage, "paid_pilot_accepted">;
+  buyer_segment: string;
+  observed_at: string;
+  evidence_note: string;
+  evidence_url: string | null;
+  owner_confirmed: true;
+};
+
+export type ProductProspectStageEvent = ProductProspectStageInput & {
+  id: string;
+  product_id: string;
+  commercial_pilot_id: string | null;
+  event_source: "owner_attestation";
+  recorded_at: string;
+};
+
+export type ProductProspectLatestRecord = {
+  prospect_reference: string;
+  channel_id: string;
+  latest_stage: ProductProspectStage;
+  buyer_segment: string;
+  observed_at: string;
+  event_count: number;
+};
+
+export type ProductProspectPipelineSummary = {
+  plan_id: string;
+  summary_status: "complete" | "partial";
+  prospect_record_count: number;
+  event_count: number;
+  latest_stage_counts: Record<ProductProspectStage, number>;
+  funnel_progression_counts: Record<string, number>;
+  channel_funnels: Array<{
+    channel_id: string;
+    prospect_records: number;
+    latest_stage_counts: Record<ProductProspectStage, number>;
+    conversion_rates: {
+      identified_to_qualified: number | null;
+      qualified_to_proposal_sent: number | null;
+      proposal_sent_to_paid_pilot: number | null;
+    };
+  }>;
+  latest_prospects: ProductProspectLatestRecord[];
+  paid_pilot_count: number;
+  accepted_paid_pilots: Array<Record<string, unknown>>;
+  contract_value_by_currency: Record<string, string>;
+  invoice_value_by_currency: Record<string, string>;
+  verified_received_cash_by_currency: Record<string, string>;
+  has_more_events: boolean;
+  interpretation_guardrails: Record<string, boolean | string>;
+};
 
 export type WorkspaceRepositoryFile = {
   path: string;
@@ -1301,6 +1370,15 @@ export const api = {
   createProductCommercialPilot: (id: string, body: ProductCommercialPilotInput) =>
     request<ProductCommercialPilot>(
       "/products/" + encodeURIComponent(id) + "/commercial-pilots",
+      { method: "POST", body: JSON.stringify(body) }
+    ),
+  productProspectPipeline: (id: string, planId: string) =>
+    request<ProductProspectPipelineSummary>(
+      "/products/" + encodeURIComponent(id) + "/prospect-pipeline?plan_id=" + encodeURIComponent(planId) + "&limit=1000"
+    ),
+  recordProductProspectStage: (id: string, body: ProductProspectStageInput) =>
+    request<ProductProspectStageEvent>(
+      "/products/" + encodeURIComponent(id) + "/prospect-stages",
       { method: "POST", body: JSON.stringify(body) }
     ),
   renameProductFile: (id: string, body: { old_path: string; new_path: string }) =>
