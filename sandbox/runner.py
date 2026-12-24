@@ -1360,7 +1360,7 @@ def _validate_openapi_structure(document: object, relative_name: str) -> tuple[l
         return [prefix + "the document root must be an object."], warnings, operation_count
 
     version = document.get("openapi")
-    version_match = re.fullmatch(r"3\\.(0|1|2)\\.\\d+", version) if isinstance(version, str) else None
+    version_match = re.fullmatch("3[.](0|1|2)[.][0-9]+", version) if isinstance(version, str) else None
     minor_version = int(version_match.group(1)) if version_match else -1
     if not version_match:
         errors.append(prefix + "openapi must declare a supported 3.0.x, 3.1.x, or 3.2.x version.")

@@ -894,7 +894,7 @@ def test_openapi_check_reports_structural_errors_and_duplicate_operation_ids(tmp
         "info": {"title": "", "version": "1"},
         "paths": {
             "items": {
-                "get": {"operationId": "same", "responses": {}}
+                "get": {"operationId": "invalidPath", "responses": {}}
             },
             "/items": {
                 "post": {
@@ -902,6 +902,12 @@ def test_openapi_check_reports_structural_errors_and_duplicate_operation_ids(tmp
                     "parameters": [{"name": "itemId", "in": "path", "schema": {"type": "string"}}],
                     "responses": {"200": {}},
                 }
+            },
+            "/items/alternate": {
+                "get": {"operationId": "same", "responses": {"200": {"description": "OK"}}}
+            },
+            "/empty-responses": {
+                "get": {"responses": {}}
             },
         },
     }
