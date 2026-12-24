@@ -48,7 +48,7 @@ Readiness and preflight commands validate only their documented scope. A configu
 
 ## Next engineering priorities
 
-1. Expand general-purpose artifact creation and verification across websites, applications, games, documents, APIs, media and service workflows, using reusable sandboxed tools rather than task-specific agent roles.
+1. Expand general-purpose artifact creation and verification across websites, applications, games, documents, APIs, media and service workflows, using reusable sandboxed tools rather than task-specific agent roles. The current product sandbox includes HTML/CSS reference validation and static JavaScript/TypeScript local-module dependency checks.
 2. Close production integration gaps with real provider credentials, scoped OAuth/MCP/OpenAPI connections and repeatable end-to-end checks.
 3. Validate supervised review/revision, durable recovery, repository isolation and bounded delegation under realistic multi-agent load.
 4. Prove a complete owner-authorized commercial delivery-to-reconciled-payment path before claiming revenue or enabling unattended external actions.
@@ -70,3 +70,22 @@ Extended `html_check` in two follow-up increments after the initial HTML validat
 - Exact head `85c77cfbf7d4e0ef2d3fd0404429fc94931f24a9` passed [push CI #51590516450](https://github.com/ldc902/AI-ecosystem/actions/runs/51590516450) and [PR CI #51590523137](https://github.com/ldc902/AI-ecosystem/actions/runs/51590523137). Backend: **1,410 passed, 6 warnings** in both runs. Database migration/recovery, sandbox-container smoke and public-browser isolation checks passed; the PR workflow also passed frontend type-check, production build and runtime/API proxy checks.
 - Exact CSS implementation head `c64bd458ae3f73f32104de9a6e78ec22be6935b3` passed [push CI #51592102907](https://github.com/ldc902/AI-ecosystem/actions/runs/51592102907) and [PR CI #51592112931](https://github.com/ldc902/AI-ecosystem/actions/runs/51592112931). Backend: **1,411 passed, 6 warnings**; push run completed in 78.17 seconds and PR run in 51.27 seconds. Both workflows passed database migration/recovery, sandbox-container and DNS-pinned public-browser/no-direct-egress checks. The PR workflow additionally passed frontend type-check, production build, runtime/API proxy and standalone Docker-container checks. The push frontend job was skipped by the workflow's changed-path filter because this implementation did not change frontend files.
 - The added `eco45` push trigger continues to validate direct branch pushes. Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; it has not been merged or deployed.
+
+
+## 2026-12-24 implementation: offline JavaScript/TypeScript dependency validation
+
+Added the separate \`node_dependency_check\` action to the existing network-disabled product sandbox and exposed it through the agent's \`run_workspace_product_check\` tool.
+
+- With no path supplied, the checker scans saved JavaScript/TypeScript source files (\`.js\`, \`.mjs\`, \`.cjs\`, \`.jsx\`, \`.ts\`, and \`.tsx\`). An optional relative source path limits the check to one file.
+- It recognises literal side-effect/static ES imports, re-exports, dynamic \`import("...")\` calls, and CommonJS \`require("...")\` calls. It resolves local relative/root-local specifiers against existing files, common source extensions, and directory index files.
+- Missing local modules, unsafe references and resolved paths outside the product workspace are reported. Resolution is performed over the saved source files in the disposable worker; the action does not install dependencies, execute the application, access the network, or read host files.
+- Bare package imports (for example, \`react\`), configured aliases (for example, \`@/components\`), and non-literal dynamic imports are deliberately not certified by this local-file check. Package/bundler compatibility still requires the applicable package build/type-check and real runtime evidence.
+- The checker skips generated/dependency directories such as \`node_modules\`, \`.next\`, \`dist\`, \`build\`, and \`coverage\`. Existing per-job workspace, resource and output limits still apply.
+- Added tests for static/type imports, re-exports, dynamic imports, CommonJS requires, extensionless TypeScript resolution, missing modules, workspace escapes, selected-file checks, comments, and false-positive protection for ordinary strings. The new action is present in both backend and isolated-runner allow-lists and is described in the agent tool schema.
+
+## Verification for JavaScript/TypeScript dependency validation
+
+- Exact implementation head \`1336d84a083687d338fa6f71d0afc368cff0abcf\` passed [push CI #51593637252](https://github.com/ldc902/AI-ecosystem/actions/runs/51593637252) and [PR CI #51593645032](https://github.com/ldc902/AI-ecosystem/actions/runs/51593645032).
+- Backend: **1,415 passed, 6 warnings** in both runs. Push completed in 66.34 seconds; PR completed in 71.43 seconds.
+- Both workflows passed database migration/recovery, isolated sandbox-container smoke, and DNS-pinned public-browser/no-direct-egress checks. The PR workflow also passed frontend type-check, production build, frontend server/API rewrite and standalone Docker runtime checks. The push frontend job was skipped by the changed-path filter because this change did not modify frontend files.
+- Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against \`main\`; this work has not been merged or deployed.
