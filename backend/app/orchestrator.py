@@ -9120,7 +9120,10 @@ class AgentOrchestrator:
                                             tool_result = await search_workflow_memory(
                                                 session,
                                                 workflow_id="workspace",
-                                                session_id=request.session_id,
+                                                # The search is already scoped to this run's
+                                                # participants; allow those agents to recover
+                                                # their earlier shared contributions across sessions.
+                                                session_id=None,
                                                 agent_ids=list(request.agent_ids or []),
                                                 query=str(arguments.get("query") or ""),
                                                 exclude_run_id=run.id,
