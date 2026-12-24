@@ -127,3 +127,20 @@ Added document_check to the existing network-disabled product sandbox and expose
 ## Verification for general text-document and data validation
 
 Implementation head `1d1056877675378d879c052e2435a6fc511d564a` passed full PR CI [#51604946033](https://github.com/ldc902/AI-ecosystem/actions/runs/51604946033): all five jobs succeeded. Backend: **1,427 passed, 6 warnings in 76.97 seconds**. SQLite/PostgreSQL migrations and recovery, frontend type-check/production/runtime checks, isolated sandbox container smoke, and public-browser egress isolation all passed. Matching push CI [#51604940382](https://github.com/ldc902/AI-ecosystem/actions/runs/51604940382) also passed all applicable jobs, including backend (1,427 passed, 6 warnings) and isolated sandbox/browser checks; frontend was skipped by the changed-path filter. No production-readiness or revenue claim is made by this static document-check capability.
+
+
+
+## 2026-12-24 implementation: local API runtime contract smoke tests
+
+Added api_smoke_test to the network-disabled product sandbox and exposed it through the general-purpose run_workspace_product_check tool.
+
+- The agent supplies one JSON manifest naming a saved Python (.py) or Node (.js/.mjs/.cjs) API entrypoint and 1–20 request cases. A temporary free loopback port is supplied through HOST and PORT; the application process is launched with a minimal environment and terminated after the suite.
+- Requests are made only to 127.0.0.1. External URL forms, protocol-relative paths, fragments, traversal path segments, restricted framing/host headers, oversized bodies and oversized response payloads are rejected or bounded. The checker does not follow redirects or use a configured proxy.
+- Cases support GET/POST/PUT/PATCH/DELETE/OPTIONS/HEAD, JSON or text request bodies, expected status codes, selected response headers, expected JSON (exact by default or recursive object subset), and expected response text. A failed assertion is reported per case while remaining cases continue where possible.
+- The test process is run within the existing disposable, per-job demoted sandbox workspace. It does not persist generated files, install dependencies, access host files, make outbound HTTP requests, publish or deploy the service.
+- This first runtime increment uses only already-available Python/Node runtimes and packaged dependencies. It is not a full OpenAPI conformance validator, database integration test, load/security test, auth-provider test, or test of services that require unavailable external dependencies. Apps must listen using the supplied HOST/PORT; Python apps must use dependencies already present in the sandbox image.
+- Added regression tests that launch a real Python HTTP server in the sandbox helper, validate GET/POST/status/header/JSON/text behavior, report multiple independent contract mismatches, reject external/protocol-relative paths, and check backend/runner registration.
+
+## Verification for local API runtime contract smoke tests
+
+The exact CI run for this implementation is pending. This capability performs local test requests only and does not establish production readiness or revenue.

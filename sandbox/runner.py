@@ -1,11 +1,13 @@
 import asyncio
 import configparser
 import csv
+import http.client
 import io
 import json
 import os
 import re
 import signal
+import socket
 import tomllib
 import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
@@ -41,6 +43,7 @@ ACTIONS = {
     "node_dependency_check",
     "openapi_check",
     "document_check",
+    "api_smoke_test",
 }
 GIT_ACTIONS = {
     "git_init", "git_status", "git_branches", "git_branch_create",
@@ -1802,6 +1805,372 @@ def _document_check_job(root: Path, raw_path: object = None) -> dict:
     }
 
 
+
+_API_TEST_MANIFEST_LIMIT = 64_000
+_API_TEST_CASE_LIMIT = 20
+_API_TEST_BODY_LIMIT = 64_000
+_API_TEST_RESPONSE_LIMIT = 256_000
+_API_TEST_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"}
+_API_TEST_BLOCKED_HEADERS = {"host", "connection", "content-length", "transfer-encoding", "upgrade"}
+
+
+def _api_json_matches(actual: object, expected: object, *, subset: bool) -> bool:
+    if subset and isinstance(expected, dict):
+        return (
+            isinstance(actual, dict)
+            and all(
+                key in actual and _api_json_matches(actual[key], value, subset=True)
+                for key, value in expected.items()
+            )
+        )
+    return actual == expected
+
+
+def _api_manifest_error(message: str) -> dict:
+    return {
+        "status": "rejected",
+        "exit_code": None,
+        "stdout": "",
+        "stderr": message[:2_000],
+    }
+
+
+def _api_validate_case(case: object, index: int) -> tuple[dict | None, str | None]:
+    if not isinstance(case, dict):
+        return None, f"API test case {index} must be an object."
+    allowed = {
+        "name", "method", "path", "headers", "json", "body",
+        "expected_status", "expected_json", "expected_json_subset",
+        "expected_text_contains", "expected_headers",
+    }
+    unknown = set(case) - allowed
+    if unknown:
+        return None, f"API test case {index} has unsupported field(s): {', '.join(sorted(map(str, unknown)))}."
+    name = case.get("name", f"case-{index}")
+    if not isinstance(name, str) or not name.strip() or len(name) > 100:
+        return None, f"API test case {index} needs a name between 1 and 100 characters."
+    method = str(case.get("method") or "GET").upper()
+    if method not in _API_TEST_METHODS:
+        return None, f"{name}: unsupported HTTP method."
+    raw_path = case.get("path")
+    if not isinstance(raw_path, str) or not raw_path.startswith("/") or len(raw_path) > 2_048:
+        return None, f"{name}: path must be a relative URL path beginning with '/'."
+    try:
+        parsed = urlsplit(raw_path)
+    except ValueError:
+        return None, f"{name}: invalid request path."
+    decoded_path = unquote(parsed.path)
+    if (
+        parsed.scheme or parsed.netloc or parsed.fragment
+        or not parsed.path.startswith("/") or parsed.path.startswith("//")
+        or "\\" in raw_path or "\x00" in raw_path or "\r" in raw_path or "\n" in raw_path
+        or any(part in {".", ".."} for part in decoded_path.split("/"))
+        or "\r" in decoded_path or "\n" in decoded_path
+    ):
+        return None, f"{name}: request path must stay on the local API and cannot contain fragments or traversal segments."
+
+    headers = case.get("headers", {})
+    if not isinstance(headers, dict) or len(headers) > 20:
+        return None, f"{name}: headers must be an object with at most 20 entries."
+    safe_headers: dict[str, str] = {}
+    for key, value in headers.items():
+        if (
+            not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_|~-]{1,80}", key)
+            or key.casefold() in _API_TEST_BLOCKED_HEADERS
+            or not isinstance(value, str) or len(value) > 2_000
+            or "\r" in value or "\n" in value
+        ):
+            return None, f"{name}: invalid or restricted request header."
+        safe_headers[key] = value
+
+    if "json" in case and "body" in case:
+        return None, f"{name}: supply either json or body, not both."
+    request_body: bytes | None = None
+    if "json" in case:
+        try:
+            request_body = json.dumps(
+                case["json"], ensure_ascii=False, allow_nan=False
+            ).encode("utf-8")
+        except (TypeError, ValueError):
+            return None, f"{name}: json request body is not valid JSON data."
+        if not any(key.casefold() == "content-type" for key in safe_headers):
+            safe_headers["Content-Type"] = "application/json"
+    elif "body" in case:
+        if not isinstance(case["body"], str):
+            return None, f"{name}: body must be a string."
+        request_body = case["body"].encode("utf-8")
+    if request_body is not None and len(request_body) > _API_TEST_BODY_LIMIT:
+        return None, f"{name}: request body exceeds the 64 KB limit."
+
+    expected_status = case.get("expected_status", 200)
+    if not isinstance(expected_status, int) or isinstance(expected_status, bool) or not 100 <= expected_status <= 599:
+        return None, f"{name}: expected_status must be an HTTP status integer from 100 to 599."
+    if "expected_json_subset" in case and not isinstance(case["expected_json_subset"], bool):
+        return None, f"{name}: expected_json_subset must be boolean."
+    expected_text = case.get("expected_text_contains")
+    if expected_text is not None and (
+        not isinstance(expected_text, str) or len(expected_text) > 2_000
+    ):
+        return None, f"{name}: expected_text_contains must be a string of at most 2,000 characters."
+    expected_headers = case.get("expected_headers", {})
+    if not isinstance(expected_headers, dict) or len(expected_headers) > 20:
+        return None, f"{name}: expected_headers must be an object with at most 20 entries."
+    for key, value in expected_headers.items():
+        if (
+            not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_|~-]{1,80}", key)
+            or not isinstance(value, str) or len(value) > 2_000
+        ):
+            return None, f"{name}: expected_headers contains an invalid name or value."
+
+    return {
+        "name": name,
+        "method": method,
+        "path": raw_path,
+        "headers": safe_headers,
+        "request_body": request_body,
+        "expected_status": expected_status,
+        "has_expected_json": "expected_json" in case,
+        "expected_json": case.get("expected_json"),
+        "expected_json_subset": case.get("expected_json_subset", False),
+        "expected_text_contains": expected_text,
+        "expected_headers": expected_headers,
+    }, None
+
+
+def _api_send_local_request(port: int, case: dict) -> tuple[int, dict[str, str], bytes]:
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2.5)
+    try:
+        connection.request(
+            case["method"],
+            case["path"],
+            body=case["request_body"],
+            headers=case["headers"],
+        )
+        response = connection.getresponse()
+        response_body = response.read(_API_TEST_RESPONSE_LIMIT + 1)
+        if len(response_body) > _API_TEST_RESPONSE_LIMIT:
+            raise ValueError("API response exceeded the 256 KB limit.")
+        response_headers = {
+            name.casefold(): value for name, value in response.getheaders()
+        }
+        return response.status, response_headers, response_body
+    finally:
+        connection.close()
+
+
+async def _api_smoke_test_job(root: Path, raw_path: object = None) -> dict:
+    """Start one saved API locally and run a bounded HTTP contract suite."""
+    workspace = root.resolve()
+    if raw_path is None or not str(raw_path).strip():
+        return _api_manifest_error("api_smoke_test requires a relative JSON test-manifest path.")
+    relative = _safe_relative_path(raw_path)
+    if relative.suffix.casefold() != ".json":
+        return _api_manifest_error("api_smoke_test path must point to a JSON test manifest.")
+    manifest_path = workspace.joinpath(*relative.parts)
+    if not manifest_path.is_file() or manifest_path.is_symlink():
+        return _api_manifest_error("The selected API test manifest does not exist in this product.")
+    manifest_resolved = manifest_path.resolve()
+    if not manifest_resolved.is_relative_to(workspace):
+        return _api_manifest_error("The API test manifest escapes the product workspace.")
+    if manifest_resolved.stat().st_size > _API_TEST_MANIFEST_LIMIT:
+        return _api_manifest_error("The API test manifest exceeds the 64 KB limit.")
+
+    try:
+        manifest = _openapi_load_document(manifest_resolved)
+    except ValueError as exc:
+        return _api_manifest_error(f"API test manifest is invalid: {exc}")
+    if not isinstance(manifest, dict):
+        return _api_manifest_error("API test manifest root must be a JSON object.")
+    unknown_manifest_fields = set(manifest) - {
+        "runtime", "entrypoint", "startup_timeout_seconds", "cases"
+    }
+    if unknown_manifest_fields:
+        return _api_manifest_error(
+            "API test manifest contains unsupported field(s): "
+            + ", ".join(sorted(map(str, unknown_manifest_fields)))
+            + "."
+        )
+
+    runtime = manifest.get("runtime")
+    if runtime not in {"python", "node"}:
+        return _api_manifest_error("API test manifest runtime must be 'python' or 'node'.")
+    entrypoint_raw = manifest.get("entrypoint")
+    try:
+        entrypoint = _safe_relative_path(entrypoint_raw)
+    except ValueError as exc:
+        return _api_manifest_error(f"API test manifest entrypoint is invalid: {exc}")
+    suffix = entrypoint.suffix.casefold()
+    if (runtime == "python" and suffix != ".py") or (
+        runtime == "node" and suffix not in {".js", ".mjs", ".cjs"}
+    ):
+        return _api_manifest_error("API test manifest runtime must match a Python or JavaScript entrypoint.")
+    entrypoint_path = workspace.joinpath(*entrypoint.parts)
+    if not entrypoint_path.is_file() or entrypoint_path.is_symlink():
+        return _api_manifest_error("The API entrypoint does not exist in this product.")
+    entrypoint_resolved = entrypoint_path.resolve()
+    if not entrypoint_resolved.is_relative_to(workspace):
+        return _api_manifest_error("The API entrypoint escapes the product workspace.")
+
+    startup_timeout = manifest.get("startup_timeout_seconds", 10)
+    if (
+        not isinstance(startup_timeout, int) or isinstance(startup_timeout, bool)
+        or not 2 <= startup_timeout <= 12
+    ):
+        return _api_manifest_error("startup_timeout_seconds must be an integer from 2 to 12.")
+    raw_cases = manifest.get("cases")
+    if not isinstance(raw_cases, list) or not 1 <= len(raw_cases) <= _API_TEST_CASE_LIMIT:
+        return _api_manifest_error(
+            f"API test manifest must define 1 to {_API_TEST_CASE_LIMIT} cases."
+        )
+    cases: list[dict] = []
+    for index, raw_case in enumerate(raw_cases, start=1):
+        validated, error = _api_validate_case(raw_case, index)
+        if error:
+            return _api_manifest_error(error)
+        assert validated is not None
+        cases.append(validated)
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reservation:
+        reservation.bind(("127.0.0.1", 0))
+        port = reservation.getsockname()[1]
+
+    command = (
+        [sys.executable, str(entrypoint_resolved)]
+        if runtime == "python"
+        else ["/usr/bin/node", str(entrypoint_resolved)]
+    )
+    environment = {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "HOME": "/tmp",
+        "TMPDIR": "/tmp",
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONUNBUFFERED": "1",
+        "PIP_NO_INDEX": "1",
+        "PIP_CONFIG_FILE": "/dev/null",
+        "NODE_OPTIONS": "--max-old-space-size=384",
+        "PORT": str(port),
+        "HOST": "127.0.0.1",
+        "CI": "1",
+    }
+    started = time.monotonic()
+    server = None
+    errors: list[str] = []
+    passed_cases = 0
+    try:
+        server = await asyncio.create_subprocess_exec(
+            *command,
+            cwd=str(workspace),
+            env=environment,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + startup_timeout
+        ready = False
+        while loop.time() < deadline:
+            if server.returncode is not None:
+                errors.append(
+                    f"API process exited with code {server.returncode} before it became ready."
+                )
+                break
+            try:
+                _reader, writer = await asyncio.wait_for(
+                    asyncio.open_connection("127.0.0.1", port),
+                    timeout=0.25,
+                )
+                writer.close()
+                await writer.wait_closed()
+                ready = True
+                break
+            except (OSError, asyncio.TimeoutError):
+                await asyncio.sleep(0.1)
+        if not ready and not errors:
+            errors.append(
+                f"API did not listen on 127.0.0.1:{port} within {startup_timeout} seconds."
+            )
+
+        if ready:
+            for case in cases:
+                try:
+                    status, headers, response_body = await asyncio.wait_for(
+                        asyncio.to_thread(_api_send_local_request, port, case),
+                        timeout=3,
+                    )
+                except Exception as exc:
+                    errors.append(
+                        f"{case['name']}: local request failed ({type(exc).__name__}: {str(exc)[:180]})."
+                    )
+                    continue
+
+                case_errors: list[str] = []
+                if status != case["expected_status"]:
+                    case_errors.append(
+                        f"expected HTTP {case['expected_status']}, received {status}"
+                    )
+                for header_name, expected_value in case["expected_headers"].items():
+                    actual_value = headers.get(header_name.casefold())
+                    if actual_value != expected_value:
+                        case_errors.append(
+                            f"header {header_name!r}: expected {expected_value!r}, received {actual_value!r}"
+                        )
+                response_text = response_body.decode("utf-8", errors="replace")
+                if case["has_expected_json"]:
+                    try:
+                        actual_json = json.loads(response_text)
+                    except json.JSONDecodeError:
+                        case_errors.append("response body was not valid JSON")
+                    else:
+                        if not _api_json_matches(
+                            actual_json,
+                            case["expected_json"],
+                            subset=case["expected_json_subset"],
+                        ):
+                            case_errors.append("JSON response did not match expected_json")
+                if (
+                    case["expected_text_contains"] is not None
+                    and case["expected_text_contains"] not in response_text
+                ):
+                    case_errors.append(
+                        f"response body did not contain {case['expected_text_contains']!r}"
+                    )
+                if case_errors:
+                    errors.append(f"{case['name']}: " + "; ".join(case_errors) + ".")
+                else:
+                    passed_cases += 1
+    except Exception as exc:
+        errors.append(f"API smoke test could not start the local process ({type(exc).__name__}).")
+    finally:
+        if server is not None and server.returncode is None:
+            try:
+                os.killpg(server.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                await asyncio.wait_for(server.wait(), timeout=2)
+            except asyncio.TimeoutError:
+                try:
+                    os.killpg(server.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                await server.wait()
+
+    errors = list(dict.fromkeys(errors))
+    summary = (
+        f"Ran {len(cases)} local API case(s): {passed_cases} passed, "
+        f"{len(errors)} error(s); external network access was not used."
+    )
+    return {
+        "status": "failed" if errors else "passed",
+        "exit_code": 1 if errors else 0,
+        "stdout": summary,
+        "stderr": "\n".join(f"ERROR: {item}" for item in errors[:80])[:40_000],
+        "duration_ms": int((time.monotonic() - started) * 1000),
+    }
+
+
+
 def _html_check_job(root: Path, raw_path: object = None) -> dict:
     """Check HTML structure, local files and anchor fragments without network access."""
     workspace = root.resolve()
@@ -2069,6 +2438,10 @@ async def _execute_job_as_current_user(job: dict) -> dict:
             return result
         if job.get("action") == "document_check":
             result = _document_check_job(workdir, job.get("path"))
+            result["duration_ms"] = int((time.monotonic() - started) * 1000)
+            return result
+        if job.get("action") == "api_smoke_test":
+            result = await _api_smoke_test_job(workdir, job.get("path"))
             result["duration_ms"] = int((time.monotonic() - started) * 1000)
             return result
         powershell_script_path = None

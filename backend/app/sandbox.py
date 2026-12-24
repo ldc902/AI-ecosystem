@@ -37,6 +37,7 @@ SUPPORTED_ACTIONS = {
     "node_dependency_check",
     "openapi_check",
     "document_check",
+    "api_smoke_test",
 }
 
 

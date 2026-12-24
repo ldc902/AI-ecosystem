@@ -6018,11 +6018,12 @@ class AgentOrchestrator:
                             "name": "run_workspace_product_check",
                             "description": (
                                 "Build, compile, test, run, or statically verify a saved product artifact using a separate network-disabled sandbox. "
-                                "Supported actions are python_compile, python_tests, python_run, node_check, node_run, npm_build, html_check, node_dependency_check, openapi_check, and document_check. "
+                                "Supported actions are python_compile, python_tests, python_run, node_check, node_run, npm_build, html_check, node_dependency_check, openapi_check, document_check, and api_smoke_test. "
                                 "html_check inspects one HTML file or every HTML page when path is omitted, checking duplicate IDs, local page/download links and fragments, plus recursively referenced local CSS imports and url() assets. "
                                 "node_dependency_check inspects one JavaScript/TypeScript file or all source files when path is omitted, checking literal relative/root-local imports, re-exports, dynamic imports and CommonJS requires without installing packages or accessing the network. "
                                 "openapi_check validates one selected OpenAPI 3.0/3.1/3.2 JSON or YAML contract, including operations, responses, parameters, request bodies, security schemes, and local JSON Pointer references; remote references are never fetched. "
                                 "document_check parses saved Markdown, text, CSV/TSV, JSON/YAML, XML, TOML, and INI files; it checks Markdown heading/fence structure, tabular row widths and headers, and data/config syntax without network access. "
+                                "api_smoke_test starts a saved Python or Node API entrypoint on a temporary loopback-only port and runs up to 20 bounded local HTTP cases from one JSON manifest, checking status, response headers, JSON and text; no external URL, package install, or deployment is used. "
                                 "No arbitrary shell commands, package downloads, network access, or host files are available. "
                                 "Use this after creating a project when the current query asks you to build, test, or verify it. "
                                 "A passed result is required before claiming that the corresponding check passed."
@@ -6037,11 +6038,12 @@ class AgentOrchestrator:
                                             "python_compile", "python_tests", "python_run",
                                             "node_check", "node_run", "npm_build", "html_check",
                                             "node_dependency_check", "openapi_check", "document_check",
+                                            "api_smoke_test",
                                         ],
                                     },
                                     "path": {
                                         "type": "string",
-                                        "description": "Required for python_run, node_check, node_run, and openapi_check; optional for html_check, node_dependency_check, and document_check (relative path; omit to scan every supported document).",
+                                        "description": "Required for python_run, node_check, node_run, openapi_check, and api_smoke_test; optional for html_check, node_dependency_check, and document_check (relative path; omit to scan every supported document).",
                                     },
                                 },
                                 "required": ["product_id", "action"],
