@@ -1273,7 +1273,6 @@ def test_api_smoke_test_cross_checks_openapi_paths_methods_and_status_codes(tmp_
                     "get": {
                         "responses": {
                             "200": {"description": "Healthy"},
-                            "default": {"description": "Fallback"},
                         }
                     }
                 }
