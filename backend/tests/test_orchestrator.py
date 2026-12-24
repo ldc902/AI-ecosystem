@@ -28,6 +28,7 @@ from app.orchestrator import (
     _filter_recurring_schedule_tool,
     _explicit_recurring_workflow_requested,
     _filter_child_agent_creation_tool,
+    _completed_tool_call_results,
     _require_child_agent_creation_enabled,
     _require_workflow_agent_capacity,
     _validate_specialist_dependency_change,
@@ -51,6 +52,7 @@ from app.orchestrator import (
     _persist_external_action_start,
     _prior_invocation_blocks_permission_prompt,
     _workspace_product_revision_sha256,
+    _tool_call_fingerprint,
     _tool_result_indicates_failure,
     RunExecutionLeaseLost,
     AGENT_BUDGET_TOOL_DESCRIPTION,
@@ -14677,29 +14679,43 @@ def test_agent_completes_product_create_check_revise_recheck_lifecycle(monkeypat
                 assert checks[0]["status"] == "passed"
                 self.initial_revision = checks[0]["artifact_revision_sha256"]
                 return self.result({
-                    "id": "revise-existing-product",
-                    "name": "create_or_update_workspace_product",
+                    "id": "suppress-same-revision-check",
+                    "name": "run_workspace_product_check",
                     "arguments": json.dumps({
                         "product_id": products[0]["product_id"],
-                        "name": "Revision Lifecycle Widget",
-                        "description": "The revised widget after a feature update.",
-                        "files": {
-                            "app.js": (
-                                "export const version = 'two';\\n"
-                                "export const label = 'updated';\\n"
-                                "console.log(label);\\n"
-                            ),
-                        },
+                        "action": "node_check",
+                        "path": "app.js",
                     }),
                 })
 
             if self.turn == 4:
-                assert len(products) == 2
+                duplicate_results = [
+                    item for item in outputs
+                    if item.get("duplicate") is True
+                    and item.get("executed") is False
+                ]
+                assert duplicate_results
+                assert len(products) == 1
                 assert len(checks) == 1
                 assert checks[0]["artifact_revision_sha256"] == self.initial_revision
-                # Use the runtime's ordered multi-tool-call support: verify the updated
-                # source first, then read history against that exact final source revision.
+                # Update first, then check the changed revision, then read history.
                 return self.result([
+                    {
+                        "id": "revise-existing-product",
+                        "name": "create_or_update_workspace_product",
+                        "arguments": json.dumps({
+                            "product_id": products[0]["product_id"],
+                            "name": "Revision Lifecycle Widget",
+                            "description": "The revised widget after a feature update.",
+                            "files": {
+                                "app.js": (
+                                    "export const version = 'two';\\n"
+                                    "export const label = 'updated';\\n"
+                                    "console.log(label);\\n"
+                                ),
+                            },
+                        }),
+                    },
                     {
                         "id": "recheck-final-product-revision",
                         "name": "run_workspace_product_check",
@@ -14852,3 +14868,49 @@ def test_agent_completes_product_create_check_revise_recheck_lifecycle(monkeypat
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_completed_product_check_fingerprint_is_bound_to_its_saved_revision():
+    arguments = {
+        "product_id": "revision-product",
+        "action": "node_check",
+        "path": "app.js",
+    }
+    old_revision = "a" * 64
+    new_revision = "b" * 64
+    history = [
+        {
+            "role": "assistant",
+            "tool_calls": [{
+                "id": "check-call",
+                "type": "function",
+                "function": {
+                    "name": "run_workspace_product_check",
+                    "arguments": json.dumps(arguments),
+                },
+            }],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "check-call",
+            "content": json.dumps({
+                "action": "node_check",
+                "status": "passed",
+                "artifact_revision_sha256": old_revision,
+            }),
+        },
+    ]
+
+    completed = _completed_tool_call_results(history)
+    old_fingerprint = _tool_call_fingerprint(
+        "run_workspace_product_check",
+        {**arguments, "_artifact_revision_sha256": old_revision},
+    )
+    new_fingerprint = _tool_call_fingerprint(
+        "run_workspace_product_check",
+        {**arguments, "_artifact_revision_sha256": new_revision},
+    )
+
+    assert old_fingerprint in completed
+    assert new_fingerprint not in completed

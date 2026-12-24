@@ -2715,8 +2715,8 @@ def _workspace_product_revision_sha256(files: dict[str, str]) -> str:
 
 
 def _completed_tool_call_results(tool_history: list[dict]) -> dict[str, str]:
-    """Recover completed invocations from assistant/tool messages, including resumed runs."""
-    pending: dict[str, str] = {}
+    """Recover completed invocations from history, binding product checks to their tested revision."""
+    pending: dict[str, tuple[str, Any]] = {}
     completed: dict[str, str] = {}
     for message in tool_history or []:
         if not isinstance(message, dict):
@@ -2730,14 +2730,37 @@ def _completed_tool_call_results(tool_history: list[dict]) -> dict[str, str]:
                 name = str(function.get("name") or "")
                 if not call_id or not name:
                     continue
-                pending[call_id] = _tool_call_fingerprint(
-                    name, function.get("arguments") or "{}"
-                )
+                raw_arguments = function.get("arguments") or "{}"
+                arguments = raw_arguments
+                if isinstance(raw_arguments, str):
+                    try:
+                        arguments = json.loads(raw_arguments)
+                    except (TypeError, ValueError, json.JSONDecodeError):
+                        arguments = raw_arguments
+                pending[call_id] = (name, arguments)
         elif message.get("role") == "tool":
             call_id = str(message.get("tool_call_id") or "")
-            fingerprint = pending.get(call_id)
-            if fingerprint:
-                completed[fingerprint] = str(message.get("content") or "")
+            invocation = pending.get(call_id)
+            if not invocation:
+                continue
+            name, arguments = invocation
+            content = str(message.get("content") or "")
+            fingerprint_arguments = arguments
+            if name == "run_workspace_product_check" and isinstance(arguments, dict):
+                try:
+                    result_payload = json.loads(content)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    result_payload = {}
+                revision_sha256 = (
+                    result_payload.get("artifact_revision_sha256")
+                    if isinstance(result_payload, dict) else None
+                )
+                if isinstance(revision_sha256, str) and revision_sha256:
+                    fingerprint_arguments = {
+                        **arguments,
+                        "_artifact_revision_sha256": revision_sha256,
+                    }
+            completed[_tool_call_fingerprint(name, fingerprint_arguments)] = content
     return completed
 
 
@@ -8364,7 +8387,35 @@ class AgentOrchestrator:
                                         )
                                         if not isinstance(arguments, dict):
                                             raise ValueError("Tool arguments must be a JSON object.")
-                                        tool_fingerprint = _tool_call_fingerprint(tool_name, arguments)
+                                        fingerprint_arguments = arguments
+                                        if tool_name == "run_workspace_product_check":
+                                            fingerprint_product_id = str(arguments.get("product_id") or "").strip()
+                                            fingerprint_product = (
+                                                await session.get(WorkspaceProduct, fingerprint_product_id)
+                                                if fingerprint_product_id else None
+                                            )
+                                            if (
+                                                fingerprint_product is not None
+                                                and fingerprint_product.created_by_agent_id == agent.id
+                                            ):
+                                                try:
+                                                    fingerprint_files = validate_product_files(
+                                                        fingerprint_product.files or {}
+                                                    )
+                                                except ValueError:
+                                                    # Keep the normal product-check handler responsible for
+                                                    # reporting malformed legacy data; do not salt invalid files.
+                                                    fingerprint_files = None
+                                                if fingerprint_files is not None:
+                                                    fingerprint_arguments = {
+                                                        **arguments,
+                                                        "_artifact_revision_sha256": (
+                                                            _workspace_product_revision_sha256(fingerprint_files)
+                                                        ),
+                                                    }
+                                        tool_fingerprint = _tool_call_fingerprint(
+                                            tool_name, fingerprint_arguments
+                                        )
                                         if tool_fingerprint in completed_tool_call_results:
                                             raise DuplicateToolCall(
                                                 tool_name,
