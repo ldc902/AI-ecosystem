@@ -1520,7 +1520,7 @@ def _openapi_check_job(root: Path, raw_path: object = None) -> dict:
         raise ValueError("openapi_check requires a relative .json, .yaml, or .yml document path.")
     relative = _safe_relative_path(raw_path)
     if relative.suffix.casefold() not in _OPENAPI_SUFFIXES:
-        raise ValueError("openapi_check path must point to a .json, .yaml, or .yml document.")
+        raise ValueError("openapi_check path must point to a JSON or YAML document (.json, .yaml, or .yml).")
     workspace = root.resolve()
     selected = workspace.joinpath(*relative.parts)
     if not selected.is_file() or selected.is_symlink():
