@@ -155,6 +155,38 @@ These checks complement rather than replace live integration-specific validation
 5. Choose the workflow mode. Unsupervised is the configured default; supervised mode adds an independent review stage and a user approval/revision gate.
 6. Use agent-private and shared repositories to provide persistent knowledge. Private memory and repositories remain separate from shared workflow context.
 
+## Local API runtime smoke tests
+
+To verify a saved Python or Node API, add a JSON manifest to the same private product as the application entrypoint. Example:
+
+```json
+{
+  "runtime": "python",
+  "entrypoint": "app.py",
+  "startup_timeout_seconds": 10,
+  "cases": [
+    {
+      "name": "health endpoint",
+      "method": "GET",
+      "path": "/health",
+      "expected_status": 200,
+      "expected_json": {"ok": true},
+      "expected_json_subset": true,
+      "expected_headers": {"Content-Type": "application/json"}
+    },
+    {
+      "name": "create item",
+      "method": "POST",
+      "path": "/items",
+      "json": {"name": "Widget"},
+      "expected_status": 201,
+      "expected_text_contains": "created"
+    }
+  ]
+}
+```
+
+The agent can run this manifest with the run_workspace_product_check tool using action api_smoke_test and the manifest's relative path (for example, api-tests.json). The runner starts the application with HOST=127.0.0.1 and a temporary PORT, executes cases against loopback only, and terminates the process group afterward. The application must use dependencies already available in the isolated image; the checker never installs packages or calls external services.
 ## Optional local model runtime
 
 The local Ollama service is an optional Compose profile:

@@ -48,7 +48,7 @@ Readiness and preflight commands validate only their documented scope. A configu
 
 ## Next engineering priorities
 
-1. Expand general-purpose artifact creation and verification across websites, applications, games, documents, APIs, media and service workflows, using reusable sandboxed tools rather than task-specific agent roles. The current product sandbox includes HTML/CSS reference validation, static JavaScript/TypeScript module checks and OpenAPI contract checks.
+1. Expand general-purpose artifact creation and verification across websites, applications, games, documents, APIs, media and service workflows, using reusable sandboxed tools rather than task-specific agent roles. The current product sandbox includes HTML/CSS reference validation, static JavaScript/TypeScript module checks, OpenAPI contract checks, text-document/data validation, and local Python/Node API runtime smoke tests.
 2. Close production integration gaps with real provider credentials, scoped OAuth/MCP/OpenAPI connections and repeatable end-to-end checks.
 3. Validate supervised review/revision, durable recovery, repository isolation and bounded delegation under realistic multi-agent load.
 4. Prove a complete owner-authorized commercial delivery-to-reconciled-payment path before claiming revenue or enabling unattended external actions.
@@ -143,4 +143,4 @@ Added api_smoke_test to the network-disabled product sandbox and exposed it thro
 
 ## Verification for local API runtime contract smoke tests
 
-The exact CI run for this implementation is pending. This capability performs local test requests only and does not establish production readiness or revenue.
+Implementation head `13e9b27f9fe9e8ab45faa6cfbf5e0175198ae824` passed full PR CI [#51609811161](https://github.com/ldc902/AI-ecosystem/actions/runs/51609811161): all five jobs succeeded. Backend: **1,431 passed, 6 warnings in 58.61 seconds**. SQLite/PostgreSQL migrations and recovery, frontend type-check/production/runtime checks, isolated sandbox container smoke, and public-browser egress isolation all passed. Matching push CI [#51609804424](https://github.com/ldc902/AI-ecosystem/actions/runs/51609804424) passed the affected-component and sandbox container checks; other code suites were skipped by the changed-path filter because the follow-up commit changed only sandbox runner cleanup. The earlier implementation head also passed full PR CI [#51609420376](https://github.com/ldc902/AI-ecosystem/actions/runs/51609420376): **1,431 passed, 6 warnings in 53.89 seconds**. One parallel push run on that earlier head exposed an intermittent failure in the existing specialist-parallelism timing test; the same commit passed the full PR workflow, and the newer cleanup head passed all five PR jobs. This capability performs local test requests only and does not establish production readiness or revenue.
