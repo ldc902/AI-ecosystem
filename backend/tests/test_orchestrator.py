@@ -50,6 +50,7 @@ from app.orchestrator import (
     _apply_planned_specialist_dependencies,
     _persist_external_action_start,
     _prior_invocation_blocks_permission_prompt,
+    _workspace_product_revision_sha256,
     _tool_result_indicates_failure,
     RunExecutionLeaseLost,
     AGENT_BUDGET_TOOL_DESCRIPTION,
@@ -14412,6 +14413,172 @@ def test_agent_prospect_write_is_blocked_without_explicit_owner_confirmation():
             )).all())
             assert len(actions) == 1
             assert actions[0].status == "blocked"
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_agent_can_read_its_own_product_check_history_and_match_exact_revisions():
+    class ProductCheckHistoryLLM:
+        def __init__(self):
+            self.turn = 0
+
+        @staticmethod
+        def result(call):
+            return {
+                "tool_calls": [call],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            self.turn += 1
+            if self.turn == 1:
+                definition = next(
+                    item for item in kwargs["tools"]
+                    if item["function"]["name"] == "get_workspace_product_check_history"
+                )
+                description = definition["function"]["description"]
+                assert "exact saved product files" in description
+                assert "cannot inspect another agent's product" in description
+                return self.result({
+                    "id": "read-private-product-check-history",
+                    "name": "get_workspace_product_check_history",
+                    "arguments": json.dumps({
+                        "product_id": "check-history-private-product",
+                        "limit": 20,
+                    }),
+                })
+
+            tool_result = next(
+                item for item in kwargs["tool_history"]
+                if item.get("role") == "tool"
+                and item.get("name") == "get_workspace_product_check_history"
+            )
+            output = json.loads(tool_result["content"])
+            assert output["product"]["name"] == "Private Product"
+            assert output["fingerprint_algorithm"] == "sha256-canonical-json-v1"
+            assert output["check_count"] == 2
+            by_id = {item["action_id"]: item for item in output["checks"]}
+            assert set(by_id) == {"check-old-revision", "check-current-revision"}
+            assert by_id["check-current-revision"]["matches_current_revision"] is True
+            assert by_id["check-old-revision"]["matches_current_revision"] is False
+            assert by_id["check-current-revision"]["result_status"] == "passed"
+            assert "OTHER_AGENT_PRIVATE_CHECK" not in json.dumps(output)
+            return {
+                "tool_calls": [],
+                "content": "The latest passing check matches the current product revision; the older check is stale.",
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": "Prior product verification history was reviewed.",
+                },
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent, other_agent = _create_agents()[:2]
+        agent.query = "Review the previous build and test results for my private product."
+        old_files = {"src/index.js": "console.log('old');"}
+        current_files = {"src/index.js": "console.log('current');"}
+        product = WorkspaceProduct(
+            id="check-history-private-product",
+            name="Private Product",
+            description="Agent-owned product for verification history.",
+            files=current_files,
+            created_by_agent_id=agent.id,
+            created_by_agent_name=agent.name,
+        )
+        other_product = WorkspaceProduct(
+            id="other-agent-check-history-product",
+            name="Other Agent Product",
+            description="Must remain private to another agent.",
+            files={"src/private.js": "/* private */"},
+            created_by_agent_id=other_agent.id,
+            created_by_agent_name=other_agent.name,
+        )
+        old_fingerprint = _workspace_product_revision_sha256(old_files)
+        current_fingerprint = _workspace_product_revision_sha256(current_files)
+
+        def check_action(action_id, owner, target_product_id, fingerprint, created_at, status, stdout):
+            return AgentToolAction(
+                id=action_id,
+                run_id=None,
+                agent_id=owner.id,
+                agent_name=owner.name,
+                integration_id="internal-products",
+                integration_name="Internal product workspace",
+                tool_name="run_workspace_product_check",
+                operation_id="node_check",
+                http_method="INTERNAL",
+                path=f"/api/v1/products/{target_product_id}/checks",
+                arguments={
+                    "product_id": target_product_id,
+                    "action": "node_check",
+                    "path": "src/index.js",
+                    "artifact_revision_sha256": fingerprint,
+                    "artifact_fingerprint_algorithm": "sha256-canonical-json-v1",
+                    "artifact_file_count": 1,
+                },
+                status="executed" if status == "passed" else "failed",
+                result=json.dumps({
+                    "product_id": target_product_id,
+                    "status": status,
+                    "exit_code": 0 if status == "passed" else 1,
+                    "stdout": stdout,
+                    "stderr": "",
+                }),
+                created_at=created_at,
+            )
+
+        session_actions = [
+            check_action(
+                "check-old-revision", agent, product.id, old_fingerprint,
+                datetime(2026, 12, 22, tzinfo=timezone.utc), "passed", "Old revision passed.",
+            ),
+            check_action(
+                "check-current-revision", agent, product.id, current_fingerprint,
+                datetime(2026, 12, 23, tzinfo=timezone.utc), "passed", "Current revision passed.",
+            ),
+            check_action(
+                "check-other-agent-private", other_agent, other_product.id,
+                _workspace_product_revision_sha256(other_product.files),
+                datetime(2026, 12, 24, tzinfo=timezone.utc), "passed",
+                "OTHER_AGENT_PRIVATE_CHECK",
+            ),
+        ]
+        llm = ProductCheckHistoryLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, other_agent, product, other_product, *session_actions])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+            )
+            assert run.status == "completed", run.result
+            assert llm.turn == 2
+            actions = list((await session.scalars(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.tool_name == "get_workspace_product_check_history",
+                )
+            )).all())
+            assert len(actions) == 1
+            assert actions[0].status == "executed"
         await engine.dispose()
 
     asyncio.run(scenario())

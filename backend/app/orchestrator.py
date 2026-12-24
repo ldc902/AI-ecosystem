@@ -952,6 +952,7 @@ _AGENT_CAPABILITY_TOOL_GROUPS = (
             "create_or_update_workspace_product",
             "list_workspace_products",
             "get_workspace_product_validation_evidence",
+            "get_workspace_product_check_history",
             "read_workspace_product_file",
             "run_workspace_product_check",
             "run_workspace_powershell",
@@ -2698,6 +2699,17 @@ def _tool_call_fingerprint(name: str, arguments: Any) -> str:
         separators=(",", ":"),
         ensure_ascii=False,
         default=str,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _workspace_product_revision_sha256(files: dict[str, str]) -> str:
+    """Fingerprint an exact saved product revision, independent of dictionary insertion order."""
+    canonical = json.dumps(
+        {str(path): str(content) for path, content in files.items()},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
     )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -5655,6 +5667,28 @@ class AgentOrchestrator:
                                 "properties": {
                                     "product_id": {"type": "string", "minLength": 1, "maxLength": 36},
                                     "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50},
+                                },
+                                "required": ["product_id"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    },
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "get_workspace_product_check_history",
+                            "description": (
+                                "Read prior isolated build/test/verification runs for one product in this agent's own private product warehouse. "
+                                "Returns each check action, timestamp, result status, path, and the SHA-256 fingerprint of the exact saved product files that were checked. "
+                                "Compares every recorded fingerprint with the product's current revision so the agent can tell whether a previous pass still applies after file changes. "
+                                "Legacy checks without a recorded fingerprint are marked unknown and must not be assumed to match the current files. "
+                                "This tool is read-only, does not rerun checks, does not change files or permissions, and cannot inspect another agent's product."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "product_id": {"type": "string", "minLength": 1, "maxLength": 36},
+                                    "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
                                 },
                                 "required": ["product_id"],
                                 "additionalProperties": False,
@@ -11420,6 +11454,103 @@ class AgentOrchestrator:
                                                 f"Read {tool_result['summary']['record_count']} owner-attested validation observation(s) "
                                                 f"for private product '{product.name}'. The records do not establish paid customers or revenue."
                                             )
+                                        elif tool_name == "get_workspace_product_check_history":
+                                            product_id = str(arguments.get("product_id") or "").strip()
+                                            if not product_id:
+                                                raise ValueError("product_id is required.")
+                                            product = await session.get(WorkspaceProduct, product_id)
+                                            if product is None:
+                                                raise ValueError("Workspace product was not found.")
+                                            _require_agent_product_ownership(product, agent)
+                                            requested_limit = int(arguments.get("limit") or 20)
+                                            safe_limit = max(1, min(requested_limit, 50))
+                                            current_revision_sha256 = _workspace_product_revision_sha256(
+                                                validate_product_files(product.files or {})
+                                            )
+                                            candidate_actions = list((await session.scalars(
+                                                select(AgentToolAction)
+                                                .where(
+                                                    AgentToolAction.agent_id == agent.id,
+                                                    AgentToolAction.tool_name == "run_workspace_product_check",
+                                                )
+                                                .order_by(
+                                                    AgentToolAction.created_at.desc(),
+                                                    AgentToolAction.id.desc(),
+                                                )
+                                                .limit(500)
+                                            )).all())
+                                            matching_actions = []
+                                            for candidate in candidate_actions:
+                                                recorded_arguments = (
+                                                    candidate.arguments
+                                                    if isinstance(candidate.arguments, dict)
+                                                    else {}
+                                                )
+                                                if recorded_arguments.get("product_id") != product.id:
+                                                    continue
+                                                saved_result = {}
+                                                if candidate.result:
+                                                    try:
+                                                        parsed_result = json.loads(candidate.result)
+                                                        if isinstance(parsed_result, dict):
+                                                            saved_result = parsed_result
+                                                    except (TypeError, ValueError, json.JSONDecodeError):
+                                                        saved_result = {}
+                                                revision_sha256 = recorded_arguments.get("artifact_revision_sha256")
+                                                matching_actions.append({
+                                                    "action_id": candidate.id,
+                                                    "run_id": candidate.run_id,
+                                                    "recorded_at": (
+                                                        candidate.created_at.isoformat()
+                                                        if candidate.created_at else None
+                                                    ),
+                                                    "action": candidate.operation_id,
+                                                    "path": recorded_arguments.get("path"),
+                                                    "audit_status": candidate.status,
+                                                    "result_status": saved_result.get("status"),
+                                                    "exit_code": saved_result.get("exit_code"),
+                                                    "stdout_summary": str(saved_result.get("stdout") or "")[:1000],
+                                                    "artifact_revision_sha256": revision_sha256,
+                                                    "artifact_file_count": recorded_arguments.get("artifact_file_count"),
+                                                    "matches_current_revision": (
+                                                        revision_sha256 == current_revision_sha256
+                                                        if isinstance(revision_sha256, str) and revision_sha256
+                                                        else None
+                                                    ),
+                                                })
+                                            has_more = len(matching_actions) > safe_limit
+                                            history = matching_actions[:safe_limit]
+                                            tool_result = {
+                                                "product": {
+                                                    "id": product.id,
+                                                    "name": product.name,
+                                                },
+                                                "current_revision_sha256": current_revision_sha256,
+                                                "fingerprint_algorithm": "sha256-canonical-json-v1",
+                                                "checks": history,
+                                                "check_count": len(history),
+                                                "has_more": has_more,
+                                                "history_scan_limited": len(candidate_actions) == 500,
+                                                "legacy_checks_without_fingerprint": sum(
+                                                    1 for item in history
+                                                    if item["artifact_revision_sha256"] is None
+                                                ),
+                                                "read_only": True,
+                                            }
+                                            await record_product_action(
+                                                tool_name,
+                                                "get_workspace_product_check_history",
+                                                {"product_id": product.id, "limit": safe_limit},
+                                                "executed",
+                                                json.dumps(tool_result, ensure_ascii=False, default=str),
+                                                integration_id="internal-products",
+                                                integration_name="Internal product workspace",
+                                                path=f"/api/v1/products/{product.id}/check-history",
+                                            )
+                                            research_notes.append(
+                                                f"Reviewed {len(history)} prior product check record(s) for '{product.name}'. "
+                                                "Only checks whose revision fingerprint matches the current saved files apply to this revision."
+                                            )
                                         elif tool_name == "get_workspace_product_channel_performance":
                                             product_id = str(arguments.get("product_id") or "").strip()
                                             plan_id = str(arguments.get("plan_id") or "").strip()
@@ -12052,6 +12183,7 @@ class AgentOrchestrator:
                                                     raise ValueError("Workspace product was not found.")
                                                 _require_agent_product_ownership(product, agent)
                                                 product_files = validate_product_files(product.files or {})
+                                                artifact_revision_sha256 = _workspace_product_revision_sha256(product_files)
                                                 try:
                                                     check_result = await run_product_sandbox(
                                                         product_files,
@@ -12070,6 +12202,9 @@ class AgentOrchestrator:
                                                 tool_result = {
                                                     "product_id": product.id,
                                                     "product_name": product.name,
+                                                    "artifact_revision_sha256": artifact_revision_sha256,
+                                                    "artifact_fingerprint_algorithm": "sha256-canonical-json-v1",
+                                                    "artifact_file_count": len(product_files),
                                                     **check_result,
                                                     "execution_environment": (
                                                         "separate network-disabled container; "
@@ -12088,6 +12223,9 @@ class AgentOrchestrator:
                                                         "product_id": product.id,
                                                         "action": check_action,
                                                         "path": entry_path,
+                                                        "artifact_revision_sha256": artifact_revision_sha256,
+                                                        "artifact_fingerprint_algorithm": "sha256-canonical-json-v1",
+                                                        "artifact_file_count": len(product_files),
                                                     },
                                                     action_status,
                                                     json.dumps(tool_result, ensure_ascii=False, default=str),
