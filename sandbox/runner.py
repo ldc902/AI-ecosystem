@@ -1992,7 +1992,7 @@ async def _api_smoke_test_job(root: Path, raw_path: object = None) -> dict:
         )
 
     runtime = manifest.get("runtime")
-    if runtime not in {"python", "node"}:
+    if not isinstance(runtime, str) or runtime not in {"python", "node"}:
         return _api_manifest_error("API test manifest runtime must be 'python' or 'node'.")
     entrypoint_raw = manifest.get("entrypoint")
     try:
@@ -2142,19 +2142,22 @@ async def _api_smoke_test_job(root: Path, raw_path: object = None) -> dict:
     except Exception as exc:
         errors.append(f"API smoke test could not start the local process ({type(exc).__name__}).")
     finally:
-        if server is not None and server.returncode is None:
+        if server is not None:
+            # Kill the process group even when the entrypoint has already exited:
+            # it may have left a child process running in the same sandbox group.
             try:
                 os.killpg(server.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
-            try:
-                await asyncio.wait_for(server.wait(), timeout=2)
-            except asyncio.TimeoutError:
+            if server.returncode is None:
                 try:
-                    os.killpg(server.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                await server.wait()
+                    await asyncio.wait_for(server.wait(), timeout=2)
+                except asyncio.TimeoutError:
+                    try:
+                        os.killpg(server.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    await server.wait()
 
     errors = list(dict.fromkeys(errors))
     summary = (
