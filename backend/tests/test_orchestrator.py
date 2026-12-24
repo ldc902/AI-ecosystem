@@ -11813,6 +11813,8 @@ def test_independent_coordinators_spawn_specialists_concurrently_in_the_same_wor
             self.max_active_child_calls = 0
             self.child_calls = set()
             self.lock = asyncio.Lock()
+            self.parent_spawn_gate = asyncio.Event()
+            self.child_spawn_gate = asyncio.Event()
 
         async def complete_with_tools(self, **kwargs):
             agent = kwargs["agent"]
@@ -11837,8 +11839,12 @@ def test_independent_coordinators_spawn_specialists_concurrently_in_the_same_wor
                         self.max_active_parent_spawns,
                         self.active_parent_spawns,
                     )
+                    if self.active_parent_spawns >= 2:
+                        self.parent_spawn_gate.set()
                 try:
-                    await asyncio.sleep(0.08)
+                    # Wait for both coordinators to reach the spawn call. This
+                    # tests actual overlap instead of relying on scheduler timing.
+                    await asyncio.wait_for(self.parent_spawn_gate.wait(), timeout=2)
                 finally:
                     async with self.lock:
                         self.active_parent_spawns -= 1
@@ -11871,8 +11877,12 @@ def test_independent_coordinators_spawn_specialists_concurrently_in_the_same_wor
                         self.max_active_child_calls,
                         self.active_child_calls,
                     )
+                    if self.active_child_calls >= 2:
+                        self.child_spawn_gate.set()
                 try:
-                    await asyncio.sleep(0.08)
+                    # Likewise prove that the independently created specialists
+                    # can execute concurrently, without an arbitrary sleep window.
+                    await asyncio.wait_for(self.child_spawn_gate.wait(), timeout=2)
                 finally:
                     async with self.lock:
                         self.active_child_calls -= 1
