@@ -67,6 +67,24 @@ Extended the provenance work into the actual agent execution path so deduplicati
 - Exact implementation head also passed PR workflow [#51627584318](https://github.com/ldc902/AI-ecosystem/actions/runs/51627584318): **all five jobs passed**. Backend: **1,442 passed, 6 warnings in 81.66 seconds**. SQLite/PostgreSQL migrations and recovery, frontend type-check/production/Docker/API smoke, isolated sandbox policy and public-browser no-direct-egress checks passed.
 - Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; this work is not merged or deployed. Automated checks do not establish a live buyer, customer, paid pilot or received revenue.
 
+## 2026-12-24 follow-up: owner-scoped product recovery and stale-check repair across sessions
+
+Extended the earlier metadata-only verification receipt into a practical owner-controlled resume path. This allows the same agent to continue its own saved digital product in a different workflow session without making private product files available to collaborators.
+
+- Added the read-only `search_agent_private_memory` tool. It accepts a search phrase but no agent ID; the runtime always scopes the lookup to the currently executing agent and excludes the active run. Historical memory is redacted before it is returned.
+- Added a bounded search of the same agent's private product-action audit records to recover product identity reliably even when a long private-memory excerpt has been truncated. The lookup scans at most 500 of that agent's recent product create/update/check/history actions and returns at most 10 matching metadata records. It includes only the product ID/name, operation, audit/result state, validated revision digest and timestamp; it never returns product source files, file paths, raw tool transcripts, stdout/stderr or credentials.
+- The private lookup cannot select or query another agent. The integration test seeds an outsider's private memory, a private product and a product-action record with the same display name as the owner's product; none of that outsider data is returned to the owner.
+- Updated the shared-memory search-tool guidance to use both privacy layers when resuming: retrieve the identity-free shared verification receipt, recover product identity from the owner's private history, confirm the artifact with `list_workspace_products`, then consult `get_workspace_product_check_history` before making a revision or relying on a prior pass.
+- Added a two-run integration scenario using the same owner agent and two distinct workflow session IDs. The resumed agent retrieves the earlier receipt, locates its own private product, updates it, sees that the old Node check no longer matches the current revision, reruns the check, and records a new passing result. The test verifies the two persisted check digests differ, the old result is marked stale, the new result is passing, and the recomputed digest of the final saved files equals the new check's digest.
+- The scenario asserts the durable action records rather than assuming a fixed number of model turns or forcing an identical read-only history call to run twice. The sandbox adapter is stubbed for deterministic local integration testing; the real CI sandbox policy job remains independently checked.
+- Reused existing private memory, product and audit tables. No migration or new table was added. No external service, publication, buyer contact, purchase, spending, transfer or deployment was initiated.
+
+### Verification
+
+- Exact code head [`902af85`](https://github.com/ldc902/AI-ecosystem/commit/902af853d43c1022c039ffb3f6a07b12ea02fcea) passed push workflow [#51633906865](https://github.com/ldc902/AI-ecosystem/actions/runs/51633906865): backend **1,443 passed, 6 warnings in 78.51 seconds**. The cross-session resume test passed.
+- The same exact code head passed PR workflow [#51633914413](https://github.com/ldc902/AI-ecosystem/actions/runs/51633914413): **all five jobs passed**. Backend: **1,443 passed, 6 warnings in 62.44 seconds**. SQLite/PostgreSQL migration and recovery, frontend type-check/production/Docker/API smoke, isolated sandbox policy and public-browser no-direct-egress checks all passed.
+- Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; this increment is not merged or deployed. Passing CI does not establish production readiness or received revenue.
+
 ## Production gates and evidence boundaries
 
 Before production use, configure and verify real model providers and required OAuth/integrations; establish managed secrets, HTTPS/reverse-proxy policy, exact CORS, backups and restore drills, monitoring, retention, load/concurrency and recovery testing, supervised approval procedures, and provider-specific signed payout/webhook reconciliation. Verify platform terms, deployment capacity, abuse controls, support and cost limits.
@@ -75,7 +93,7 @@ A successful local/CI check proves only its declared scope. A configured provide
 
 ## Next engineering priorities
 
-1. Add a full agent-to-agent integration scenario across distinct workflow runs: a successor explicitly retrieves a prior verification receipt, compares its revision with the current artifact, and reruns a check when the revision is stale; include recovery/resume coverage.
+1. Extend private product recovery into an explicit, owner-authorized artifact handoff: create a bounded, revision-pinned shared copy for selected successor agents, preserve the original private product, and test that only named recipients can read or continue the shared copy.
 2. Close provider/OAuth/MCP/OpenAPI setup gaps with real credentials and repeatable owner-authorized end-to-end checks.
 3. Validate supervised review/revision, durable recovery, private/shared repository boundaries and bounded delegation under realistic multi-agent load.
 4. Demonstrate an owner-authorized delivery-to-reconciled-payment path before claiming revenue or enabling unattended external actions.
