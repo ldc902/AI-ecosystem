@@ -34,12 +34,21 @@ Connected isolated product checks to durable, agent-readable artifact provenance
 - The history scan is bounded to the latest 500 product-check audit records for the agent; the response reports when this scan cap is reached and when additional matching history remains beyond the requested page.
 - The tool is read-only. It does not rerun checks, modify product files, publish artifacts, connect services, send messages, change permissions or initiate commercial activity.
 
+## 2026-12-24 follow-up: revision-aware repeated checks and complete product lifecycle
+
+Extended the provenance work into the actual agent execution path so deduplication is revision-aware rather than blocking a valid re-test after a source edit.
+
+- The invocation fingerprint for `run_workspace_product_check` now includes the SHA-256 of the agent-owned product's current validated file map. The fingerprint is computed only after enforcing the requesting agent's ownership and product-file validation.
+- The durable tool-history reconstruction reads the revision fingerprint from the prior check result and uses it when restoring the completed invocation key. An identical tool/action/path against the same product revision remains suppressed; the same check against a changed file revision gets a different key and can execute.
+- The behavior preserves idempotency for repeated checks of unchanged content while allowing the agent to re-run a check after changing the same product. It adds no table or migration, does not loosen sandbox isolation, and does not create an exception for external side effects.
+- The integration test now drives the full agent lifecycle: create one private product; run a first check; revise that same product; repeat the same check action and path on the new revision; read the check history; and verify that both executions passed, the first result is stale, and the latest result applies to the current files. A focused regression also verifies stable fingerprints for an unchanged revision and distinct fingerprints for changed revisions.
+- The history read and check evidence remain scoped to the owning agent and persist in the existing `AgentToolAction` audit trail. No external publishing, contacting, purchasing, spending or deployment occurs.
+
 ## Verification and release status
 
-- Before this implementation, exact branch head `db1a94f87d26568871d7448a9ccf2ae52c2d98cf` passed both the push workflow [#51617765973](https://github.com/ldc902/AI-ecosystem/actions/runs/51617765973) and pull-request workflow [#51617776315](https://github.com/ldc902/AI-ecosystem/actions/runs/51617776315). The prior exact-head workflow on parent `926cb90ca1b471df49bf27c289429ada5a6e6a17` passed all five jobs, with 1,436 backend tests passing.
-- This implementation adds an integration test that checks stale-versus-current revision results, agent-readable history, ownership isolation, and read-only behavior. The first CI attempt exposed a test-fixture assumption about an optional tool-history `name` field; the fixture was corrected to use the guaranteed tool-message role in commit [`33b317e`](https://github.com/ldc902/AI-ecosystem/commit/33b317e1bb4a0aa2bd0c547ef5645f83b49df806). No production runtime fallback or permission boundary was weakened.
-- Exact corrected-head push workflow [#51619319014](https://github.com/ldc902/AI-ecosystem/actions/runs/51619319014) completed successfully: backend **1,437 passed, 6 warnings in 50.94 seconds**, SQLite/PostgreSQL migrations and recovery checks passed, and sandbox-container and public-browser isolation jobs passed. Frontend jobs were skipped by the push changed-path filter.
-- Exact corrected-head pull-request workflow [#51619327657](https://github.com/ldc902/AI-ecosystem/actions/runs/51619327657) completed successfully with **all five jobs passed**: affected-component detection; backend and database migration/recovery checks; frontend type-check, production build, runtime/API rewrite and standalone Docker smoke; DNS-pinned browser/no-direct-egress smoke; and isolated sandbox-container policy smoke. Backend: **1,437 passed, 6 warnings in 64.88 seconds**.
+- Before this follow-up, exact branch head `d47340f5a460ddcfa097cdc2e93cce89b4461dd1` passed both push workflow [#51619761381](https://github.com/ldc902/AI-ecosystem/actions/runs/51619761381) and PR workflow [#51619767440](https://github.com/ldc902/AI-ecosystem/actions/runs/51619767440). The first revision-history implementation at [`33b317e`](https://github.com/ldc902/AI-ecosystem/commit/33b317e1bb4a0aa2bd0c547ef5645f83b49df806) also passed both full workflows, with **1,437 backend tests passed, 6 warnings**.
+- Exact current implementation head [`63e5e39`](https://github.com/ldc902/AI-ecosystem/commit/63e5e39abdb4f5ab46e84873634abbfbec9a5d8d) passed push workflow [#51623165570](https://github.com/ldc902/AI-ecosystem/actions/runs/51623165570): backend **1,439 passed, 6 warnings in 51.49 seconds**; database migrations/recovery, sandbox-container policy smoke and public-browser no-direct-egress checks passed. The frontend job was skipped by the push changed-path filter.
+- The exact-head PR workflow [#51623172054](https://github.com/ldc902/AI-ecosystem/actions/runs/51623172054) completed with **all five jobs passed**: affected-component detection; backend and database migration/recovery; frontend type-check, production build, runtime/API rewrite and standalone Docker smoke; DNS-pinned browser/no-direct-egress smoke; and isolated sandbox-container policy smoke. Backend: **1,439 passed, 6 warnings in 56.74 seconds**.
 - Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; it has not been merged. No production deployment or live commercial transaction was performed.
 
 ## Production gates and evidence boundaries
@@ -50,7 +59,7 @@ A successful local/CI check proves only its declared scope. A configured provide
 
 ## Next engineering priorities
 
-1. Exercise complete agent workflows that create a private digital product, run relevant checks, retrieve check history after a later file revision, and preserve handoff context across sessions.
+1. Extend the verified lifecycle across separate workflow sessions, agent handoffs and resumed execution so the next agent can recover the product revision and its matching verification evidence before making decisions.
 2. Close provider/OAuth/MCP/OpenAPI setup gaps with real credentials and repeatable owner-authorized end-to-end checks.
 3. Validate supervised review/revision, durable recovery, private/shared repository boundaries and bounded delegation under realistic multi-agent load.
 4. Demonstrate an owner-authorized delivery-to-reconciled-payment path before claiming revenue or enabling unattended external actions.
