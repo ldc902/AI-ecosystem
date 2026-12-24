@@ -6017,7 +6017,7 @@ class AgentOrchestrator:
                         "function": {
                             "name": "run_workspace_product_check",
                             "description": (
-                                "Build, compile, test, or run a saved product using a separate network-disabled sandbox. "
+                                "Build, compile, test, run, or statically verify a saved product artifact using a separate network-disabled sandbox. "
                                 "Supported actions are python_compile, python_tests, python_run, node_check, node_run, npm_build, html_check, node_dependency_check, openapi_check, and document_check. "
                                 "html_check inspects one HTML file or every HTML page when path is omitted, checking duplicate IDs, local page/download links and fragments, plus recursively referenced local CSS imports and url() assets. "
                                 "node_dependency_check inspects one JavaScript/TypeScript file or all source files when path is omitted, checking literal relative/root-local imports, re-exports, dynamic imports and CommonJS requires without installing packages or accessing the network. "
@@ -12028,8 +12028,8 @@ class AgentOrchestrator:
                                                 tool_result = {
                                                     "blocked": True,
                                                     "message": (
-                                                        "The current query does not explicitly ask to build, test, run, or verify a software product. "
-                                                        "No code was executed."
+                                                        "The current query does not explicitly ask to build, test, run, or verify a saved product or artifact. "
+                                                        "No sandbox check was run."
                                                     ),
                                                 }
                                                 await record_product_action(
