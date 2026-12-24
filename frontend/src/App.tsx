@@ -8531,6 +8531,8 @@ function ProductValidationPanel ({ product }: { product: WorkspaceProductDetail 
   }, [goToMarketPlans, selectedPlanId])
 
   const selectedPlan = goToMarketPlans.find(plan => plan.id === selectedPlanId) ?? null
+  const formatCurrencyTotals = (values: Record<string, string>) =>
+    Object.entries(values).map(([currency, amount]) => currency + ' ' + amount).join(' · ') || '—'
   const proposalStageProspects = (pipeline?.latest_prospects ?? [])
     .filter(item => item.latest_stage === 'proposal_sent')
   const selectedPilotProspect = proposalStageProspects.find(
@@ -8945,6 +8947,46 @@ function ProductValidationPanel ({ product }: { product: WorkspaceProductDetail 
                       <span>Pilot {item.conversion_rates.proposal_sent_to_paid_pilot === null ? '—' : Math.round(item.conversion_rates.proposal_sent_to_paid_pilot * 100) + '%'}</span>
                     </div>
                   )) : <p>No prospect stages have been recorded for this plan.</p>}
+                </div>
+                <div className='product-prospect-economics'>
+                  <div>
+                    <strong>Acquisition spend and commercial outcomes by channel</strong>
+                    <p>Latest cumulative owner-reported spend is shown beside contract, issued-invoice and reconciled-cash outcomes attributed to the recorded source channel.</p>
+                  </div>
+                  {pipeline.channel_economics.length ? pipeline.channel_economics.map(item => {
+                    const performance = item.performance_snapshot
+                    const spend = performance?.owner_reported_spend
+                    const spendText = spend && spend.amount !== null && spend.currency
+                      ? spend.currency + ' ' + spend.amount
+                      : '—'
+                    const qualifiedLeads = performance?.cumulative_metrics.qualified_leads
+                    return (
+                      <article className='product-prospect-economics-row' key={item.channel_id}>
+                        <div className='product-prospect-economics-title'>
+                          <strong>{item.channel_id.replace(/_/g, ' ')}</strong>
+                          <span>{item.prospect_record_count} prospect records · {item.accepted_paid_pilot_count} accepted pilots</span>
+                        </div>
+                        <div><span>Latest cumulative spend</span><strong>{spendText}</strong></div>
+                        <div><span>Qualified leads</span><strong>{qualifiedLeads === null || qualifiedLeads === undefined ? '—' : qualifiedLeads}</strong></div>
+                        <div><span>Cost per qualified lead</span><strong>
+                          {spend && spend.cost_per_qualified_lead !== null && spend.currency
+                            ? spend.currency + ' ' + spend.cost_per_qualified_lead
+                            : '—'}
+                        </strong></div>
+                        <div><span>Contract value</span><strong>{formatCurrencyTotals(item.contract_value_by_currency)}</strong></div>
+                        <div><span>Issued invoice value</span><strong>{formatCurrencyTotals(item.invoice_value_by_currency)}</strong></div>
+                        <div><span>Verified received cash</span><strong>{formatCurrencyTotals(item.verified_received_cash_by_currency)}</strong></div>
+                        <small>
+                          {performance
+                            ? 'Spend and funnel figures are owner-attested; latest snapshot ' + new Date(performance.observed_at).toLocaleString() + '.'
+                            : 'No channel-performance snapshot has been recorded.'}
+                        </small>
+                      </article>
+                    )
+                  }) : <p>No channel outcomes are available for this plan yet.</p>}
+                  <p className='product-validation-disclaimer'>
+                    Spend snapshots and commercial outcomes may cover different time periods. Contract and invoice values are not cash; verified cash requires current, signature-verified received ledger entries. This comparison is not profit or ROI.
+                  </p>
                 </div>
                 <div className='product-prospect-records'>
                   <strong>Latest anonymised prospect stages</strong>

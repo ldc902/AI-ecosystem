@@ -14191,6 +14191,14 @@ def test_agent_records_anonymised_prospect_stage_and_cannot_claim_contact_or_pil
             output = json.loads(tool_results[-1]["content"])
             assert output["success"] is True
             assert output["prospect_record_count"] == 1
+            assert len(output["channel_economics"]) == 2
+            search_economics = next(
+                item for item in output["channel_economics"]
+                if item["channel_id"] == "search_content"
+            )
+            assert search_economics["prospect_record_count"] == 1
+            assert search_economics["performance_snapshot"] is None
+            assert search_economics["verified_received_cash_by_currency"] == {}
             assert output["latest_stage_counts"]["identified"] == 1
             assert output["paid_pilot_count"] == 0
             assert output["verified_received_cash_by_currency"] == {}

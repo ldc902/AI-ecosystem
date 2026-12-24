@@ -296,6 +296,32 @@ export type ProductProspectLatestRecord = {
   event_count: number;
 };
 
+export type ProductProspectChannelEconomics = {
+  channel_id: string;
+  prospect_record_count: number;
+  latest_stage_counts: Record<ProductProspectStage, number>;
+  accepted_paid_pilot_count: number;
+  performance_snapshot: null | {
+    snapshot_id: string;
+    observed_at: string;
+    cumulative_metrics: Record<string, number | null>;
+    owner_reported_spend: {
+      amount: string | null;
+      currency: string | null;
+      cost_per_qualified_lead: string | null;
+    };
+    evidence: {
+      source: string;
+      owner_confirmed: boolean;
+      independently_verified: boolean;
+      reported_sales_are_verified: boolean;
+    };
+  };
+  contract_value_by_currency: Record<string, string>;
+  invoice_value_by_currency: Record<string, string>;
+  verified_received_cash_by_currency: Record<string, string>;
+};
+
 export type ProductProspectPipelineSummary = {
   plan_id: string;
   summary_status: "complete" | "partial";
@@ -303,6 +329,7 @@ export type ProductProspectPipelineSummary = {
   event_count: number;
   latest_stage_counts: Record<ProductProspectStage, number>;
   funnel_progression_counts: Record<string, number>;
+  channel_economics: ProductProspectChannelEconomics[];
   channel_funnels: Array<{
     channel_id: string;
     prospect_records: number;

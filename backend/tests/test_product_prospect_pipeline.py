@@ -382,6 +382,179 @@ def test_prospect_pipeline_invoice_totals_exclude_drafts_and_approvals_and_use_i
     assert summary["interpretation_guardrails"]["invoice_value_is_not_received_cash"] is True
     assert "drafts and approvals are excluded" in summary["interpretation_guardrails"]["invoice_value_basis"]
 
+
+
+def test_prospect_pipeline_channel_economics_joins_latest_spend_with_attributed_contract_invoice_and_cash():
+    events = [
+        _event(
+            id="search-accepted",
+            prospect_reference="prospect-search",
+            event_reference="search-accepted",
+            channel_id="search_content",
+            stage="paid_pilot_accepted",
+            commercial_pilot_id="pilot-search",
+            observed_at=datetime(2026, 12, 24, 10, 0, tzinfo=timezone.utc),
+        ),
+        _event(
+            id="community-accepted",
+            prospect_reference="prospect-community",
+            event_reference="community-accepted",
+            channel_id="communities",
+            stage="paid_pilot_accepted",
+            commercial_pilot_id="pilot-community",
+            observed_at=datetime(2026, 12, 24, 11, 0, tzinfo=timezone.utc),
+        ),
+    ]
+    pilots = [
+        SimpleNamespace(
+            id="pilot-search",
+            product_id="product-prospect-1",
+            prospect_reference="prospect-search",
+            source_plan_id=PLAN_ID,
+            source_channel_id="search_content",
+            income_opportunity_id="income-search",
+            amount=Decimal("1000.00"),
+            currency="USD",
+            accepted_at=datetime(2026, 12, 24, 10, 0, tzinfo=timezone.utc),
+        ),
+        SimpleNamespace(
+            id="pilot-community",
+            product_id="product-prospect-1",
+            prospect_reference="prospect-community",
+            source_plan_id=PLAN_ID,
+            source_channel_id="communities",
+            income_opportunity_id="income-community",
+            amount=Decimal("2000.00"),
+            currency="USD",
+            accepted_at=datetime(2026, 12, 24, 11, 0, tzinfo=timezone.utc),
+        ),
+    ]
+    leads = [
+        SimpleNamespace(
+            id="income-search",
+            status="completed",
+            actual_income_verified=False,
+            assessment={"invoice": {
+                "status": "issued",
+                "total_amount": "1000.00",
+                "currency": "USD",
+            }},
+        ),
+        SimpleNamespace(
+            id="income-community",
+            status="completed",
+            actual_income_verified=False,
+            assessment={"invoice": {
+                "status": "draft",
+                "total_amount": "2000.00",
+                "currency": "USD",
+            }},
+        ),
+    ]
+    ledger = [
+        SimpleNamespace(
+            income_opportunity_id="income-search",
+            amount=Decimal("250.00"),
+            currency="USD",
+            status="received",
+            signature_verified=True,
+            actual_income_verified=True,
+        ),
+        SimpleNamespace(
+            income_opportunity_id="income-community",
+            amount=Decimal("2000.00"),
+            currency="USD",
+            status="pending",
+            signature_verified=True,
+            actual_income_verified=False,
+        ),
+    ]
+    snapshots = [
+        SimpleNamespace(
+            id="search-old",
+            plan_id=PLAN_ID,
+            channel_id="search_content",
+            observed_at=datetime(2026, 12, 20, tzinfo=timezone.utc),
+            recorded_at=datetime(2026, 12, 20, tzinfo=timezone.utc),
+            impressions=500,
+            visits=50,
+            qualified_leads=5,
+            trials=1,
+            reported_sales=0,
+            spend_amount=Decimal("50.00"),
+            spend_currency="USD",
+            owner_confirmed=True,
+            event_source="owner_attestation",
+        ),
+        SimpleNamespace(
+            id="search-latest",
+            plan_id=PLAN_ID,
+            channel_id="search_content",
+            observed_at=datetime(2026, 12, 24, tzinfo=timezone.utc),
+            recorded_at=datetime(2026, 12, 24, tzinfo=timezone.utc),
+            impressions=2000,
+            visits=300,
+            qualified_leads=20,
+            trials=8,
+            reported_sales=2,
+            spend_amount=Decimal("200.00"),
+            spend_currency="USD",
+            owner_confirmed=True,
+            event_source="owner_attestation",
+        ),
+        SimpleNamespace(
+            id="community-latest",
+            plan_id=PLAN_ID,
+            channel_id="communities",
+            observed_at=datetime(2026, 12, 24, tzinfo=timezone.utc),
+            recorded_at=datetime(2026, 12, 24, tzinfo=timezone.utc),
+            impressions=400,
+            visits=80,
+            qualified_leads=8,
+            trials=2,
+            reported_sales=0,
+            spend_amount=Decimal("40.00"),
+            spend_currency="EUR",
+            owner_confirmed=True,
+            event_source="owner_attestation",
+        ),
+    ]
+    summary = summarize_product_prospect_pipeline(
+        events,
+        pilots,
+        leads,
+        ledger,
+        plan_id=PLAN_ID,
+        channel_snapshots=snapshots,
+        plan_channels={"search_content", "communities", "referrals"},
+    )
+    economics = {item["channel_id"]: item for item in summary["channel_economics"]}
+    search = economics["search_content"]
+    assert search["performance_snapshot"]["snapshot_id"] == "search-latest"
+    assert search["performance_snapshot"]["cumulative_metrics"]["qualified_leads"] == 20
+    assert search["performance_snapshot"]["owner_reported_spend"] == {
+        "amount": "200.00",
+        "currency": "USD",
+        "cost_per_qualified_lead": "10.000000",
+    }
+    assert search["accepted_paid_pilot_count"] == 1
+    assert search["contract_value_by_currency"] == {"USD": "1000.00"}
+    assert search["invoice_value_by_currency"] == {"USD": "1000.00"}
+    assert search["verified_received_cash_by_currency"] == {"USD": "250.00"}
+
+    community = economics["communities"]
+    assert community["performance_snapshot"]["owner_reported_spend"]["currency"] == "EUR"
+    assert community["contract_value_by_currency"] == {"USD": "2000.00"}
+    assert community["invoice_value_by_currency"] == {}
+    assert community["verified_received_cash_by_currency"] == {}
+
+    referrals = economics["referrals"]
+    assert referrals["performance_snapshot"] is None
+    assert referrals["prospect_record_count"] == 0
+    assert summary["interpretation_guardrails"]["channel_comparison_is_profit_or_roi"] is False
+    assert "periods may not align" in summary["interpretation_guardrails"]["channel_spend_basis"]
+
+
 def test_prospect_pipeline_marks_bounded_results_as_partial():
     summary = summarize_product_prospect_pipeline(
         [_event()], [], [], [], plan_id=PLAN_ID, has_more_events=True

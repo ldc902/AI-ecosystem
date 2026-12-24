@@ -11,10 +11,13 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
-from app.channel_performance import ChannelPerformanceError, selected_plan_channel_ids
+from app.channel_performance import (
+    ChannelPerformanceError, selected_plan_channel_ids, summarize_channel_performance,
+)
 from app.models import (
     IncomeLedgerEntry,
     IncomeOpportunityLead,
+    WorkspaceProductChannelPerformanceSnapshot,
     WorkspaceProductCommercialPilot,
     WorkspaceProductProspectStageEvent,
 )
@@ -295,6 +298,8 @@ def summarize_product_prospect_pipeline(
     *,
     plan_id: str,
     has_more_events: bool = False,
+    channel_snapshots: list[Any] | None = None,
+    plan_channels: set[str] | None = None,
 ) -> dict[str, Any]:
     """Summarize latest stages by opaque reference and cash only from verified ledger receipts."""
     scoped = [
@@ -302,6 +307,15 @@ def summarize_product_prospect_pipeline(
         if _value(item, "plan_id") == plan_id
         and _value(item, "stage") in ALL_PROSPECT_STAGES
     ]
+
+    performance_summary = summarize_channel_performance(
+        channel_snapshots or [],
+        plan_id=plan_id,
+    )
+    performance_by_channel = {
+        str(item["channel_id"]): item
+        for item in performance_summary["channels"]
+    }
     history: dict[str, list[Any]] = defaultdict(list)
     for item in scoped:
         history[str(_value(item, "prospect_reference"))].append(item)
@@ -366,6 +380,10 @@ def summarize_product_prospect_pipeline(
     contracted_by_currency: dict[str, Decimal] = defaultdict(Decimal)
     invoiced_by_currency: dict[str, Decimal] = defaultdict(Decimal)
     received_by_currency: dict[str, Decimal] = defaultdict(Decimal)
+    contracted_by_channel_currency: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
+    invoiced_by_channel_currency: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
+    received_by_channel_currency: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
+    accepted_pilot_counts_by_channel: Counter[str] = Counter()
     accepted_pilots = []
     linked_pilot_ids = set()
     accepted_events = {
@@ -384,9 +402,17 @@ def summarize_product_prospect_pipeline(
             continue
         if _value(pilot, "source_plan_id") != plan_id:
             continue
+        channel_id = str(_value(pilot, "source_channel_id") or "")
+        # Attribution is anchored to the terminal prospect event, not merely
+        # the mutable-looking metadata on the linked commercial-pilot row.
+        if not channel_id or _value(accepted_event, "channel_id") != channel_id:
+            continue
         linked_pilot_ids.add(pilot_id)
+        accepted_pilot_counts_by_channel[channel_id] += 1
         currency = str(_value(pilot, "currency") or "").upper()
-        contracted_by_currency[currency] += _amount(_value(pilot, "amount"))
+        contract_amount = _amount(_value(pilot, "amount"))
+        contracted_by_currency[currency] += contract_amount
+        contracted_by_channel_currency[channel_id][currency] += contract_amount
         lead_id = str(_value(pilot, "income_opportunity_id") or "")
         lead = lead_by_id.get(lead_id)
         invoice = {}
@@ -404,10 +430,15 @@ def summarize_product_prospect_pipeline(
             and invoice_total is not None
             and invoice_currency
         ):
-            invoiced_by_currency[invoice_currency] += _amount(invoice_total)
+            invoice_amount = _amount(invoice_total)
+            invoiced_by_currency[invoice_currency] += invoice_amount
+            invoiced_by_channel_currency[channel_id][invoice_currency] += invoice_amount
         verified_receipts = ledger_by_lead.get(lead_id, [])
         for receipt in verified_receipts:
-            received_by_currency[str(_value(receipt, "currency") or "").upper()] += _amount(_value(receipt, "amount"))
+            receipt_currency = str(_value(receipt, "currency") or "").upper()
+            receipt_amount = _amount(_value(receipt, "amount"))
+            received_by_currency[receipt_currency] += receipt_amount
+            received_by_channel_currency[channel_id][receipt_currency] += receipt_amount
         accepted_pilots.append({
             "prospect_reference": reference,
             "channel_id": _value(pilot, "source_channel_id"),
@@ -444,6 +475,53 @@ def summarize_product_prospect_pipeline(
         reverse=True,
     )
 
+    channel_ids = (
+        set(channel_groups)
+        | set(performance_by_channel)
+        | set(plan_channels or set())
+        | set(accepted_pilot_counts_by_channel)
+    )
+    channel_economics = []
+    for channel_id in sorted(channel_ids):
+        prospects = channel_groups.get(channel_id, [])
+        latest_stage_counts = Counter(str(_value(item, "stage")) for item in prospects)
+        for stage in ALL_PROSPECT_STAGES:
+            latest_stage_counts.setdefault(stage, 0)
+        latest_performance = performance_by_channel.get(channel_id)
+        performance_snapshot = None
+        if latest_performance is not None:
+            spend = latest_performance["owner_reported_spend"]
+            performance_snapshot = {
+                "snapshot_id": latest_performance["latest_snapshot_id"],
+                "observed_at": latest_performance["latest_observed_at"],
+                "cumulative_metrics": latest_performance["cumulative_metrics"],
+                "owner_reported_spend": {
+                    "amount": spend["amount"],
+                    "currency": spend["currency"],
+                    "cost_per_qualified_lead": spend["cost_per_qualified_lead"],
+                },
+                "evidence": latest_performance["evidence"],
+            }
+        channel_economics.append({
+            "channel_id": channel_id,
+            "prospect_record_count": len(prospects),
+            "latest_stage_counts": dict(latest_stage_counts),
+            "accepted_paid_pilot_count": accepted_pilot_counts_by_channel[channel_id],
+            "performance_snapshot": performance_snapshot,
+            "contract_value_by_currency": {
+                key: format(value, "f")
+                for key, value in sorted(contracted_by_channel_currency[channel_id].items())
+            },
+            "invoice_value_by_currency": {
+                key: format(value, "f")
+                for key, value in sorted(invoiced_by_channel_currency[channel_id].items())
+            },
+            "verified_received_cash_by_currency": {
+                key: format(value, "f")
+                for key, value in sorted(received_by_channel_currency[channel_id].items())
+            },
+        })
+
     return {
         "plan_id": plan_id,
         "summary_status": "partial" if has_more_events else "complete",
@@ -453,6 +531,7 @@ def summarize_product_prospect_pipeline(
         "latest_stage_counts": dict(counts),
         "funnel_progression_counts": stage_progression,
         "channel_funnels": channel_funnels,
+        "channel_economics": channel_economics,
         "paid_pilot_count": len(accepted_pilots),
         "accepted_paid_pilots": accepted_pilots,
         "contract_value_by_currency": {key: format(value, "f") for key, value in sorted(contracted_by_currency.items())},
@@ -466,6 +545,9 @@ def summarize_product_prospect_pipeline(
             "contract_value_is_not_received_cash": True,
             "invoice_value_is_not_received_cash": True,
             "invoice_value_basis": "Only invoices in issued, partially_paid, or paid status are included; drafts and approvals are excluded.",
+            "channel_attribution_basis": "Accepted-pilot contract, invoice, and cash outcomes are attributed to the owner-recorded source channel that matches the terminal accepted-pilot prospect event.",
+            "channel_spend_basis": "Spend and qualified-lead metrics are the latest cumulative owner-attested channel snapshot; measurement periods may not align with contract or receipt dates.",
+            "channel_comparison_is_profit_or_roi": False,
             "cash_source": "Only current signature-verified received entries in the trusted income ledger are included; pending, failed, and reversed entries are excluded.",
             "independent_prospect_verification": False,
             "external_actions_performed": False,
@@ -484,7 +566,7 @@ async def load_product_prospect_pipeline(
     if not getattr(product, "created_by_agent_id", None):
         raise ProspectPipelineError("Prospect tracking requires a product assigned to an agent's private workspace.", 409)
     try:
-        selected_plan_channel_ids(product, plan_id)
+        plan_channels = selected_plan_channel_ids(product, plan_id)
     except ChannelPerformanceError as exc:
         raise ProspectPipelineError(str(exc), exc.status_code) from exc
     statement = (
@@ -503,6 +585,26 @@ async def load_product_prospect_pipeline(
     rows = list((await session.scalars(statement)).all())
     has_more = len(rows) > limit
     events = rows[:limit]
+    # Query one newest cumulative measurement per selected channel. Do not sum
+    # snapshots or let a high-volume channel crowd another channel out of the page.
+    channel_snapshots = []
+    for channel_id in sorted(plan_channels):
+        latest_snapshot = await session.scalar(
+            select(WorkspaceProductChannelPerformanceSnapshot)
+            .where(
+                WorkspaceProductChannelPerformanceSnapshot.product_id == product.id,
+                WorkspaceProductChannelPerformanceSnapshot.plan_id == plan_id,
+                WorkspaceProductChannelPerformanceSnapshot.channel_id == channel_id,
+            )
+            .order_by(
+                WorkspaceProductChannelPerformanceSnapshot.observed_at.desc(),
+                WorkspaceProductChannelPerformanceSnapshot.recorded_at.desc(),
+                WorkspaceProductChannelPerformanceSnapshot.id.desc(),
+            )
+            .limit(1)
+        )
+        if latest_snapshot is not None:
+            channel_snapshots.append(latest_snapshot)
     pilot_statement = select(WorkspaceProductCommercialPilot).where(
         WorkspaceProductCommercialPilot.product_id == product.id,
         WorkspaceProductCommercialPilot.source_plan_id == plan_id,
@@ -532,4 +634,6 @@ async def load_product_prospect_pipeline(
         ledger_entries,
         plan_id=plan_id,
         has_more_events=has_more,
+        channel_snapshots=channel_snapshots,
+        plan_channels=plan_channels,
     )

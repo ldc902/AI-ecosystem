@@ -5605,6 +5605,55 @@ input:focus, textarea:focus, select:focus {
   font: 11px/1.45 "DM Mono", monospace;
   overflow-wrap: anywhere;
 }
+
+.product-prospect-economics {
+  display: grid;
+  gap: 9px;
+}
+.product-prospect-economics > div:first-child > strong {
+  color: #d9e5f7;
+  font-size: 11px;
+}
+.product-prospect-economics > div:first-child > p,
+.product-prospect-economics > p {
+  margin: 4px 0 0;
+  color: #8fa2bf;
+  font-size: 9px;
+  line-height: 1.5;
+}
+.product-prospect-economics-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(125px, 1fr));
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid rgba(138,160,199,.13);
+  border-radius: 7px;
+  background: rgba(12,22,39,.35);
+}
+.product-prospect-economics-row > div {
+  min-width: 0;
+  display: grid;
+  align-content: start;
+  gap: 4px;
+}
+.product-prospect-economics-row span {
+  color: #8fa2bf;
+  font-size: 9px;
+}
+.product-prospect-economics-row strong {
+  color: #d9e5f7;
+  font: 10px/1.45 "DM Mono", monospace;
+  overflow-wrap: anywhere;
+}
+.product-prospect-economics-title strong {
+  text-transform: capitalize;
+}
+.product-prospect-economics-row small {
+  grid-column: 1 / -1;
+  color: #8296b3;
+  font-size: 9px;
+  line-height: 1.45;
+}
 .product-prospect-channel-list,
 .product-prospect-records {
   display: grid;
