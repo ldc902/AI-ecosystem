@@ -37,9 +37,10 @@ Connected isolated product checks to durable, agent-readable artifact provenance
 ## Verification and release status
 
 - Before this implementation, exact branch head `db1a94f87d26568871d7448a9ccf2ae52c2d98cf` passed both the push workflow [#51617765973](https://github.com/ldc902/AI-ecosystem/actions/runs/51617765973) and pull-request workflow [#51617776315](https://github.com/ldc902/AI-ecosystem/actions/runs/51617776315). The prior exact-head workflow on parent `926cb90ca1b471df49bf27c289429ada5a6e6a17` passed all five jobs, with 1,436 backend tests passing.
-- This implementation adds an integration test that checks fingerprint stability, stale-versus-current results, read-only tool availability, and isolation from another agent's private product history.
-- The current implementation commit's push and pull-request CI results must be checked before calling this revision validated. CI evidence from the previous head does not certify this change.
-- Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains a draft against `main`; this progress update does not merge it or deploy the system.
+- This implementation adds an integration test that checks stale-versus-current revision results, agent-readable history, ownership isolation, and read-only behavior. The first CI attempt exposed a test-fixture assumption about an optional tool-history `name` field; the fixture was corrected to use the guaranteed tool-message role in commit [`33b317e`](https://github.com/ldc902/AI-ecosystem/commit/33b317e1bb4a0aa2bd0c547ef5645f83b49df806). No production runtime fallback or permission boundary was weakened.
+- Exact corrected-head push workflow [#51619319014](https://github.com/ldc902/AI-ecosystem/actions/runs/51619319014) completed successfully: backend **1,437 passed, 6 warnings in 50.94 seconds**, SQLite/PostgreSQL migrations and recovery checks passed, and sandbox-container and public-browser isolation jobs passed. Frontend jobs were skipped by the push changed-path filter.
+- Exact corrected-head pull-request workflow [#51619327657](https://github.com/ldc902/AI-ecosystem/actions/runs/51619327657) completed successfully with **all five jobs passed**: affected-component detection; backend and database migration/recovery checks; frontend type-check, production build, runtime/API rewrite and standalone Docker smoke; DNS-pinned browser/no-direct-egress smoke; and isolated sandbox-container policy smoke. Backend: **1,437 passed, 6 warnings in 64.88 seconds**.
+- Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; it has not been merged. No production deployment or live commercial transaction was performed.
 
 ## Production gates and evidence boundaries
 
