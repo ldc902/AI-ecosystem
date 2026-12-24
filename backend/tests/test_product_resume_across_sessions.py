@@ -5,7 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.models import Agent, AgentToolAction, Base, WorkspaceProduct
-from app.orchestrator import AgentOrchestrator, _workspace_product_revision_sha256
+from app.orchestrator import AgentOrchestrator
 from app.schemas import RunCreate
 
 
@@ -92,8 +92,8 @@ class CrossSessionProductResumeLLM:
                         "name": "Resumable Widget",
                         "description": "A small JavaScript product used to verify cross-session recovery.",
                         "files": {
-                            "app.js": "export const version = 'one';\\nconsole.log(version);\\n",
-                            "README.md": "# Resumable Widget\\n",
+                            "app.js": "export const version = 'one';\nconsole.log(version);\n",
+                            "README.md": "# Resumable Widget\n",
                         },
                     }),
                 })
@@ -166,9 +166,9 @@ class CrossSessionProductResumeLLM:
                     "description": "The revised widget after resuming work in a new session.",
                     "files": {
                         "app.js": (
-                            "export const version = 'two';\\n"
-                            "export const label = 'resumed';\\n"
-                            "console.log(label);\\n"
+                            "export const version = 'two';\n"
+                            "export const label = 'resumed';\n"
+                            "console.log(label);\n"
                         ),
                     },
                 }),
@@ -257,7 +257,7 @@ def test_agent_resumes_own_product_across_sessions_and_reruns_stale_verification
             id="outsider-private-widget",
             name="Other Agent Private Widget",
             description="Must not appear in the owner's private product list.",
-            files={"app.js": "console.log('private');\\n"},
+            files={"app.js": "console.log('private');\n"},
             created_by_agent_id=outsider.id,
             created_by_agent_name=outsider.name,
         )
@@ -335,7 +335,7 @@ def test_agent_resumes_own_product_across_sessions_and_reruns_stale_verification
             assert product.run_id == resumed_run.id
             assert "version = 'two'" in product.files["app.js"]
             assert "version = 'one'" not in product.files["app.js"]
-            assert product.files["README.md"] == "# Resumable Widget\\n"
+            assert product.files["README.md"] == "# Resumable Widget\n"
 
             assert len(sandbox_calls) == 2
             assert "version = 'one'" in sandbox_calls[0]["files"]["app.js"]
