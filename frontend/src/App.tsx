@@ -8993,7 +8993,7 @@ function ProductValidationPanel ({ product }: { product: WorkspaceProductDetail 
                     <span>Acquisition channel</span>
                     <select required value={prospectDraft.channel_id}
                       onChange={event => setProspectDraft(current => ({ ...current, channel_id: event.target.value }))}>
-                      {selectedPlan.channels.map(channel => <option value={channel} key={channel}>{channel.replace(/_/g, ' ')}</option>)}
+                      {(selectedPlan?.channels ?? []).map(channel => <option value={channel} key={channel}>{channel.replace(/_/g, ' ')}</option>)}
                     </select>
                   </label>
                   <label>
@@ -9026,7 +9026,7 @@ function ProductValidationPanel ({ product }: { product: WorkspaceProductDetail 
                 </label>
                 <div className='product-validation-actions'>
                   <button className='button button-primary button-small' type='submit'
-                    disabled={saving || !prospectDraft.owner_confirmed || !selectedPlan.channels.length}>
+                    disabled={saving || !prospectDraft.owner_confirmed || !(selectedPlan?.channels.length ?? 0)}>
                     {saving ? 'Recording stage…' : 'Record prospect stage'}
                   </button>
                   <span>Recording proposal sent is historical evidence only; this form sends nothing and does not create a commitment.</span>
