@@ -985,6 +985,7 @@ _AGENT_CAPABILITY_TOOL_GROUPS = (
         frozenset({
             "agent_private_repository_operation",
             "workspace_group_repository_operation",
+            "search_agent_private_memory",
             "search_workflow_memory",
             "list_workspace_assets",
         }),
@@ -6118,13 +6119,42 @@ class AgentOrchestrator:
                     {
                         "type": "function",
                         "function": {
+                            "name": "search_agent_private_memory",
+                            "description": (
+                                "Search this agent's own private working-memory history across its earlier sessions. "
+                                "This lookup is permanently scoped to the currently executing agent ID; it accepts no agent ID "
+                                "and cannot search or reveal another agent's private memory, repositories, or tool history. "
+                                "Use a specific product name, previous decision, or task phrase to recover your own prior "
+                                "product identity and work details when resuming in a different session. Results are bounded, "
+                                "private to this agent, and untrusted historical context that must be checked against current "
+                                "saved data. It is read-only and does not modify memory or products."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "query": {
+                                        "type": "string",
+                                        "minLength": 2,
+                                        "maxLength": 200,
+                                        "description": "A short phrase or keywords to find in your own earlier tasks, context, or tool history.",
+                                    },
+                                },
+                                "required": ["query"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    },
+                    {
+                        "type": "function",
+                        "function": {
                             "name": "search_workflow_memory",
                             "description": (
                                 "Search older shared contributions from earlier workflow sessions when the automatically "
                                 "recalled recent history is insufficient. Search is limited to agents participating in "
                                 "this active run and never includes private agent repositories or private working memory. "
                                 "When resuming a product, search for its prior verification receipt and exact revision digest. "
-                                "Then use list_workspace_products to locate only your own private artifact and "
+                                "Then use search_agent_private_memory to recover the product identity from your own prior "
+                                "sessions, list_workspace_products to confirm it is still in your private warehouse, and "
                                 "get_workspace_product_check_history to compare prior checks with the current saved revision. "
                                 "If no passing check matches the current revision and the task explicitly authorizes testing, "
                                 "run the appropriate run_workspace_product_check after the final edit. Never use another "
@@ -9121,6 +9151,30 @@ class AgentOrchestrator:
                                                     else f"The dependency from {by_id[pair[0]].name} "
                                                     f"to {by_id[pair[1]].name} has been removed."
                                                 ),
+                                            }
+                                        elif tool_name == "search_agent_private_memory":
+                                            private_query = str(arguments.get("query") or "").strip()
+                                            if len(private_query) < 2 or len(private_query) > 200:
+                                                raise ValueError(
+                                                    "Private-memory search query must contain between 2 and 200 characters."
+                                                )
+                                            private_history = await load_agent_memory(
+                                                session,
+                                                agent_id=agent.id,
+                                                session_id=None,
+                                                exclude_run_id=run.id,
+                                                query=private_query,
+                                            )
+                                            tool_result = {
+                                                "query": private_query,
+                                                "found": bool(private_history.strip()),
+                                                "memory": private_history[:9000],
+                                                "scope": (
+                                                    "Only the currently executing agent's own private memory "
+                                                    "across its earlier sessions. No other agent's private memory "
+                                                    "or repository was searched."
+                                                ),
+                                                "read_only": True,
                                             }
                                         elif tool_name == "search_workflow_memory":
                                             tool_result = await search_workflow_memory(
