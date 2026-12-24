@@ -1958,6 +1958,74 @@ def _api_send_local_request(port: int, case: dict) -> tuple[int, dict[str, str],
         connection.close()
 
 
+
+def _api_openapi_case_errors(document: dict, cases: list[dict]) -> list[str]:
+    """Require each runtime case to match a documented path, method and response code."""
+    paths = document.get("paths")
+    if not isinstance(paths, dict):
+        return ["The selected OpenAPI document has no valid paths object."]
+
+    def path_matches(template: str, actual: str) -> bool:
+        template_parts = template.split("/")
+        actual_parts = actual.split("/")
+        if len(template_parts) != len(actual_parts):
+            return False
+        for template_part, actual_part in zip(template_parts, actual_parts):
+            is_parameter = (
+                template_part.startswith("{")
+                and template_part.endswith("}")
+                and len(template_part) > 2
+            )
+            if is_parameter:
+                if not actual_part:
+                    return False
+            elif template_part != actual_part:
+                return False
+        return True
+
+    errors: list[str] = []
+    for case in cases:
+        actual_path = urlsplit(case["path"]).path
+        candidates = [
+            (template, item)
+            for template, item in paths.items()
+            if isinstance(template, str)
+            and isinstance(item, dict)
+            and path_matches(template, actual_path)
+        ]
+        if not candidates:
+            errors.append(
+                f"{case['name']}: path {actual_path!r} is not declared in the OpenAPI document."
+            )
+            continue
+        candidates.sort(
+            key=lambda item: sum(
+                not (part.startswith("{") and part.endswith("}"))
+                for part in item[0].split("/")
+            ),
+            reverse=True,
+        )
+        operation = candidates[0][1].get(case["method"].lower())
+        if not isinstance(operation, dict):
+            errors.append(
+                f"{case['name']}: HTTP {case['method']} is not declared for OpenAPI path {candidates[0][0]!r}."
+            )
+            continue
+        responses = operation.get("responses")
+        if not isinstance(responses, dict):
+            errors.append(f"{case['name']}: the OpenAPI operation has no responses map.")
+            continue
+        expected = str(case["expected_status"])
+        status_range = f"{case['expected_status'] // 100}XX"
+        declared = {str(key).upper() for key in responses}
+        if expected.upper() not in declared and "DEFAULT" not in declared and status_range not in declared:
+            errors.append(
+                f"{case['name']}: expected HTTP {expected} is not declared in the OpenAPI operation responses."
+            )
+    return errors
+
+
+
 async def _api_smoke_test_job(root: Path, raw_path: object = None) -> dict:
     """Start one saved API locally and run a bounded HTTP contract suite."""
     workspace = root.resolve()
@@ -1982,7 +2050,7 @@ async def _api_smoke_test_job(root: Path, raw_path: object = None) -> dict:
     if not isinstance(manifest, dict):
         return _api_manifest_error("API test manifest root must be a JSON object.")
     unknown_manifest_fields = set(manifest) - {
-        "runtime", "entrypoint", "startup_timeout_seconds", "cases"
+        "runtime", "entrypoint", "startup_timeout_seconds", "cases", "openapi_document"
     }
     if unknown_manifest_fields:
         return _api_manifest_error(
@@ -2029,6 +2097,39 @@ async def _api_smoke_test_job(root: Path, raw_path: object = None) -> dict:
             return _api_manifest_error(error)
         assert validated is not None
         cases.append(validated)
+
+    openapi_document_path = manifest.get("openapi_document")
+    if openapi_document_path is not None:
+        try:
+            openapi_relative = _safe_relative_path(openapi_document_path)
+        except ValueError as exc:
+            return _api_manifest_error(f"OpenAPI document path is invalid: {exc}")
+        if openapi_relative.suffix.casefold() not in _OPENAPI_SUFFIXES:
+            return _api_manifest_error("openapi_document must point to a JSON or YAML OpenAPI document.")
+        openapi_result = _openapi_check_job(workspace, openapi_relative.as_posix())
+        if openapi_result.get("status") != "passed":
+            return {
+                "status": "failed",
+                "exit_code": 1,
+                "stdout": "The referenced OpenAPI document did not pass structural validation.",
+                "stderr": str(openapi_result.get("stderr") or "OpenAPI validation failed.")[:40_000],
+            }
+        try:
+            openapi_data = _openapi_load_document(
+                workspace.joinpath(*openapi_relative.parts).resolve()
+            )
+        except ValueError as exc:
+            return _api_manifest_error(f"Could not load referenced OpenAPI document: {exc}")
+        if not isinstance(openapi_data, dict):
+            return _api_manifest_error("The referenced OpenAPI document root must be an object.")
+        contract_errors = _api_openapi_case_errors(openapi_data, cases)
+        if contract_errors:
+            return {
+                "status": "failed",
+                "exit_code": 1,
+                "stdout": f"OpenAPI contract cross-check found {len(contract_errors)} mismatch(es).",
+                "stderr": "\n".join(f"ERROR: {item}" for item in contract_errors[:80])[:40_000],
+            }
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reservation:
         reservation.bind(("127.0.0.1", 0))

@@ -1129,10 +1129,23 @@ HTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
 """,
         encoding="utf-8",
     )
+    (tmp_path / "openapi.json").write_text(
+        json.dumps({
+            "openapi": "3.1.0",
+            "info": {"title": "Catalog API", "version": "1.0"},
+            "paths": {
+                "/health": {"get": {"responses": {"200": {"description": "Healthy"}}}},
+                "/items": {"post": {"responses": {"201": {"description": "Created"}}}},
+                "/missing": {"get": {"responses": {"404": {"description": "Missing"}}}},
+            },
+        }),
+        encoding="utf-8",
+    )
     (tmp_path / "api-tests.json").write_text(
         json.dumps({
             "runtime": "python",
             "entrypoint": "app.py",
+            "openapi_document": "openapi.json",
             "startup_timeout_seconds": 5,
             "cases": [
                 {
@@ -1246,3 +1259,62 @@ def test_api_smoke_test_is_registered_in_backend_and_runner():
 
     assert "api_smoke_test" in SUPPORTED_ACTIONS
     assert "api_smoke_test" in runner.ACTIONS
+
+
+
+def test_api_smoke_test_cross_checks_openapi_paths_methods_and_status_codes(tmp_path):
+    (tmp_path / "app.py").write_text("pass\n", encoding="utf-8")
+    (tmp_path / "openapi.json").write_text(
+        json.dumps({
+            "openapi": "3.1.0",
+            "info": {"title": "Catalog API", "version": "1.0"},
+            "paths": {
+                "/health": {
+                    "get": {
+                        "responses": {
+                            "200": {"description": "Healthy"},
+                            "default": {"description": "Fallback"},
+                        }
+                    }
+                }
+            },
+        }),
+        encoding="utf-8",
+    )
+    (tmp_path / "api-tests.json").write_text(
+        json.dumps({
+            "runtime": "python",
+            "entrypoint": "app.py",
+            "openapi_document": "openapi.json",
+            "cases": [
+                {
+                    "name": "undocumented method",
+                    "method": "DELETE",
+                    "path": "/health",
+                    "expected_status": 204,
+                },
+                {
+                    "name": "undocumented path",
+                    "method": "GET",
+                    "path": "/items",
+                    "expected_status": 200,
+                },
+                {
+                    "name": "undocumented success status",
+                    "method": "GET",
+                    "path": "/health",
+                    "expected_status": 201,
+                },
+            ],
+        }),
+        encoding="utf-8",
+    )
+
+    result = asyncio.run(runner._api_smoke_test_job(tmp_path, "api-tests.json"))
+
+    assert result["status"] == "failed"
+    assert "undocumented method: HTTP DELETE is not declared" in result["stderr"]
+    assert "undocumented path: path '/items' is not declared" in result["stderr"]
+    assert "undocumented success status: expected HTTP 201 is not declared" in result["stderr"]
+
+

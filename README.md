@@ -163,6 +163,7 @@ To verify a saved Python or Node API, add a JSON manifest to the same private pr
 {
   "runtime": "python",
   "entrypoint": "app.py",
+  "openapi_document": "openapi.json",
   "startup_timeout_seconds": 10,
   "cases": [
     {
@@ -186,7 +187,7 @@ To verify a saved Python or Node API, add a JSON manifest to the same private pr
 }
 ```
 
-The agent can run this manifest with the run_workspace_product_check tool using action api_smoke_test and the manifest's relative path (for example, api-tests.json). The runner starts the application with HOST=127.0.0.1 and a temporary PORT, executes cases against loopback only, and terminates the process group afterward. The application must use dependencies already available in the isolated image; the checker never installs packages or calls external services.
+The optional openapi_document field links the manifest to a saved OpenAPI 3.0/3.1/3.2 document; every test case must match a documented path, method, and expected response code before the server starts. The agent can run this manifest with the run_workspace_product_check tool using action api_smoke_test and the manifest's relative path (for example, api-tests.json). The runner starts the application with HOST=127.0.0.1 and a temporary PORT, executes cases against loopback only, and terminates the process group afterward. The application must use dependencies already available in the isolated image; the checker never installs packages or calls external services.
 ## Optional local model runtime
 
 The local Ollama service is an optional Compose profile:
