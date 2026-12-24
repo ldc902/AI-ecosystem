@@ -14461,10 +14461,11 @@ def test_agent_can_read_its_own_product_check_history_and_match_exact_revisions(
                     }),
                 })
 
+            # Tool-result messages are keyed by role and call ID; the runtime
+            # does not guarantee that a separate name field is present here.
             tool_result = next(
                 item for item in kwargs["tool_history"]
                 if item.get("role") == "tool"
-                and item.get("name") == "get_workspace_product_check_history"
             )
             output = json.loads(tool_result["content"])
             assert output["product"]["name"] == "Private Product"
