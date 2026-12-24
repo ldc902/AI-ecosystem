@@ -154,7 +154,7 @@ def build_product_archive(
 
 
 def product_check_matches_task(query: str) -> bool:
-    """Require an explicit software task before spending sandbox resources."""
+    """Require an explicit product/artifact verification task before sandbox use."""
     task = " ".join(str(query or "").lower().split())
     if not task:
         return False
@@ -171,7 +171,9 @@ def product_check_matches_task(query: str) -> bool:
     product_terms = {
         "product", "project", "code", "app", "application", "website",
         "webpage", "site", "game", "dashboard", "api", "script", "software",
-        "program", "prototype", "tool",
+        "program", "prototype", "tool", "document", "file", "dataset",
+        "data", "spreadsheet", "report", "markdown", "csv", "json", "yaml",
+        "xml", "toml", "configuration", "config",
     }
     words = set(re.findall(r"[a-z0-9]+", task))
     return bool(words.intersection(action_terms) and words.intersection(product_terms))

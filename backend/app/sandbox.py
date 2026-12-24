@@ -36,6 +36,7 @@ SUPPORTED_ACTIONS = {
     "html_check",
     "node_dependency_check",
     "openapi_check",
+    "document_check",
 }
 
 

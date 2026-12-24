@@ -31,6 +31,8 @@ def test_product_check_intent_requires_action_and_software_context():
     assert product_check_matches_task("Make a simple website for a local bakery.")
     assert product_check_matches_task("Build and test the mobile app.")
     assert product_check_matches_task("Compile the Python project.")
+    assert product_check_matches_task("Verify the generated report document.")
+    assert product_check_matches_task("Validate the exported CSV dataset.")
     assert product_check_matches_task("Run the JavaScript game.")
     assert not product_check_matches_task("Research web design trends.")
     assert not product_check_matches_task("Summarize this article.")
@@ -987,3 +989,111 @@ def test_openapi_check_is_a_supported_backend_sandbox_action():
 
     assert "openapi_check" in SUPPORTED_ACTIONS
     assert "openapi_check" in runner.ACTIONS
+
+
+
+def test_document_check_validates_markdown_csv_json_yaml_xml_toml_and_ini(tmp_path):
+    (tmp_path / "README.md").write_text(
+        "# Deliverable\n\nA useful document.\n\n~~~python\nprint('ok')\n~~~\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "items.csv").write_text(
+        'id,name,note\n1,Widget,"contains, comma"\n2,Gadget,plain\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "settings.json").write_text('{"enabled": true, "count": 2}', encoding="utf-8")
+    (tmp_path / "settings.yaml").write_text(
+        "enabled: true\ncount: 2\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "document.xml").write_text(
+        '<?xml version="1.0"?><root><item id="1"/></root>',
+        encoding="utf-8",
+    )
+    (tmp_path / "settings.toml").write_text(
+        '[app]\nenabled = true\ncount = 2\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "settings.ini").write_text(
+        "[app]\nenabled = true\ncount = 2\n",
+        encoding="utf-8",
+    )
+
+    result = runner._document_check_job(tmp_path)
+
+    assert result["status"] == "passed"
+    assert "7 document(s)" in result["stdout"]
+    assert "2 CSV/TSV data row(s)" in result["stdout"]
+
+
+def test_document_check_reports_markdown_fence_and_heading_problems(tmp_path):
+    (tmp_path / "guide.md").write_text(
+        "# Guide\n\n### Skipped section\n\n~~~python\nprint('unfinished')\n",
+        encoding="utf-8",
+    )
+
+    result = runner._document_check_job(tmp_path)
+
+    assert result["status"] == "failed"
+    assert "unclosed Markdown code fence" in result["stderr"]
+    assert "heading level jumps from H1 to H3" in result["stderr"]
+
+
+def test_document_check_reports_csv_header_and_row_shape_problems(tmp_path):
+    (tmp_path / "data.csv").write_text(
+        "id,name,NAME\n1,Widget\n2,Gadget,extra,value\n",
+        encoding="utf-8",
+    )
+
+    result = runner._document_check_job(tmp_path)
+
+    assert result["status"] == "failed"
+    assert "duplicate header column 'NAME'" in result["stderr"]
+    assert "expected 3 field(s), found 2" in result["stderr"]
+    assert "expected 3 field(s), found 4" in result["stderr"]
+
+
+def test_document_check_rejects_duplicate_json_yaml_keys_and_unsafe_xml(tmp_path):
+    (tmp_path / "duplicate.json").write_text(
+        '{"name": "first", "name": "second"}',
+        encoding="utf-8",
+    )
+    (tmp_path / "duplicate.yaml").write_text(
+        "name: first\nname: second\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "unsafe.xml").write_text(
+        '<!DOCTYPE root [<!ENTITY x "expanded">]><root>&x;</root>',
+        encoding="utf-8",
+    )
+
+    result = runner._document_check_job(tmp_path)
+
+    assert result["status"] == "failed"
+    assert "duplicate JSON object key 'name'" in result["stderr"]
+    assert "duplicate YAML mapping key 'name'" in result["stderr"]
+    assert "DTD and entity declarations are not allowed" in result["stderr"]
+
+
+def test_document_check_supports_selected_files_and_rejects_invalid_paths(tmp_path):
+    (tmp_path / "reports").mkdir()
+    (tmp_path / "reports" / "summary.md").write_text("# Summary\n\nDone.\n", encoding="utf-8")
+    (tmp_path / "other.txt").write_text("Another document.\n", encoding="utf-8")
+
+    selected = runner._document_check_job(tmp_path, "reports/summary.md")
+    assert selected["status"] == "passed"
+    assert "Checked 1 document(s)" in selected["stdout"]
+
+    with pytest.raises(ValueError, match="supported text-document extension"):
+        runner._document_check_job(tmp_path, "README.pdf")
+    with pytest.raises(ValueError, match="does not exist"):
+        runner._document_check_job(tmp_path, "missing.md")
+    with pytest.raises(ValueError, match="at least one"):
+        runner._document_check_job(tmp_path / "empty")
+
+
+def test_document_check_is_a_supported_backend_and_runner_sandbox_action():
+    from app.sandbox import SUPPORTED_ACTIONS
+
+    assert "document_check" in SUPPORTED_ACTIONS
+    assert "document_check" in runner.ACTIONS

@@ -109,3 +109,21 @@ The current official specification source is [OpenAPI Specification](https://spe
 - The PR workflow passed all five jobs: **1,421 backend tests passed, 6 warnings in 52.79 seconds**, plus frontend type-check/production/runtime checks, database migration/recovery, isolated sandbox-container smoke, and DNS-pinned public-browser/no-direct-egress checks.
 - The push workflow passed the isolated sandbox-container image/policy check. Backend, frontend and public-browser jobs were skipped by the workflow's changed-path filter because the final correction changed only the sandbox runner error wording; the full PR workflow above validates the entire code change set.
 - Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; this work has not been merged or deployed.
+
+
+
+## 2026-12-24 implementation: general text-document and data validation
+
+Added document_check to the existing network-disabled product sandbox and exposed it through the agent's run_workspace_product_check action.
+
+- With a relative file path, an agent can validate one supported document; with no path, the checker scans supported text-document artifacts in the saved private product. Supported formats are Markdown, plain text, CSV, TSV, JSON, YAML, XML, TOML, INI and CFG.
+- Markdown checks detect unclosed fenced code blocks, invalid backtick fence info strings, missing H1 headings and skipped heading levels. Heading-structure findings that do not make the file unparsable are warnings.
+- CSV/TSV checks parse quoted fields, require a usable header, report empty/duplicate column names and inconsistent row widths, count data rows, and warn about blank rows.
+- JSON and YAML are parsed with duplicate-key rejection and the existing safe YAML loader. XML is checked for well-formedness while DTD/entity declarations are rejected. TOML and INI/CFG files are parsed with the Python standard library; INI duplicate sections/options are rejected by strict parsing.
+- The validator is offline and read-only. It does not execute embedded code, follow remote references, validate a document against a business schema, recalculate spreadsheet formulas, inspect binary Office packages or validate PDF page structure.
+- The existing sandbox action-intent gate now recognizes explicit document, report, spreadsheet, dataset, and structured-data verification requests, while still requiring an explicit build/test/check/validate/verify/run/compile/debug/execute action. Explicit negative instructions continue to block sandbox work.
+- Added tests for valid files across all supported formats, Markdown fence/heading findings, CSV header and width errors, duplicate JSON/YAML keys, XML DTD rejection, selected-file checks, invalid paths and action registration.
+
+## Verification for general text-document and data validation
+
+The exact CI run for this implementation is pending. No production-readiness or revenue claim is made by this static document-check capability.

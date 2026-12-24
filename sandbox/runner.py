@@ -1,8 +1,13 @@
 import asyncio
+import configparser
+import csv
+import io
 import json
 import os
 import re
 import signal
+import tomllib
+import xml.etree.ElementTree as ET
 from html.parser import HTMLParser
 from urllib.parse import unquote, urlsplit
 import tempfile
@@ -35,6 +40,7 @@ ACTIONS = {
     "html_check",
     "node_dependency_check",
     "openapi_check",
+    "document_check",
 }
 GIT_ACTIONS = {
     "git_init", "git_status", "git_branches", "git_branch_create",
@@ -1563,7 +1569,240 @@ def _openapi_check_job(root: Path, raw_path: object = None) -> dict:
     }
 
 
-def _html_check_job(root: Path, raw_path: object = None) -> dict:
+
+_DOCUMENT_SUFFIXES = {
+    ".md", ".markdown", ".txt", ".csv", ".tsv",
+    ".json", ".yaml", ".yml", ".xml", ".toml", ".ini", ".cfg",
+}
+_DOCUMENT_FORMAT_LABELS = {
+    ".md": "Markdown", ".markdown": "Markdown", ".txt": "Text",
+    ".csv": "CSV/TSV", ".tsv": "CSV/TSV",
+    ".json": "JSON", ".yaml": "YAML", ".yml": "YAML",
+    ".xml": "XML", ".toml": "TOML", ".ini": "INI", ".cfg": "INI",
+}
+
+
+def _check_markdown_document(source: str, relative_name: str) -> tuple[list[str], list[str]]:
+    errors: list[str] = []
+    warnings: list[str] = []
+    fence: tuple[str, int, int] | None = None
+    heading_levels: list[tuple[int, int]] = []
+
+    for line_number, line in enumerate(source.splitlines(), start=1):
+        if fence is not None:
+            closing = re.match(r"^ {0,3}([~\\x60]+)\\s*$", line)
+            if (
+                closing
+                and closing.group(1)[0] == fence[0]
+                and len(closing.group(1)) >= fence[1]
+            ):
+                fence = None
+            continue
+
+        opening = re.match(r"^ {0,3}([~\\x60]{3,})(.*)$", line)
+        if opening:
+            marker = opening.group(1)
+            if marker[0] == chr(96) and chr(96) in opening.group(2):
+                errors.append(
+                    f"{relative_name}:{line_number}: a backtick fence info string cannot contain a backtick."
+                )
+            fence = (marker[0], len(marker), line_number)
+            continue
+
+        heading = re.match(r"^ {0,3}(#{1,6})(?:[ \\t]+(.*)|[ \\t]*)$", line)
+        if heading:
+            heading_levels.append((len(heading.group(1)), line_number))
+
+    if fence is not None:
+        errors.append(f"{relative_name}:{fence[2]}: unclosed Markdown code fence.")
+    if not heading_levels or heading_levels[0][0] != 1:
+        warnings.append(f"{relative_name}: document has no top-level H1 heading.")
+    previous_level: int | None = None
+    for level, line_number in heading_levels:
+        if previous_level is not None and level > previous_level + 1:
+            warnings.append(
+                f"{relative_name}:{line_number}: heading level jumps from H{previous_level} to H{level}."
+            )
+        previous_level = level
+    return errors, warnings
+
+
+def _check_csv_document(
+    source: str,
+    relative_name: str,
+    delimiter: str,
+) -> tuple[list[str], list[str], int]:
+    errors: list[str] = []
+    warnings: list[str] = []
+    data_rows = 0
+    reader = csv.reader(
+        io.StringIO(source.lstrip("\\ufeff"), newline=""),
+        delimiter=delimiter,
+        strict=True,
+    )
+    try:
+        header = next(reader, None)
+        if header is None:
+            return [f"{relative_name}: CSV/TSV document is empty and has no header row."], warnings, 0
+        normalized_header = [column.strip().casefold() for column in header]
+        if not header or not any(normalized_header):
+            errors.append(f"{relative_name}: CSV/TSV header row must contain column names.")
+        seen: set[str] = set()
+        for index, name in enumerate(normalized_header, start=1):
+            if not name:
+                errors.append(f"{relative_name}: header column {index} is empty.")
+            elif name in seen:
+                errors.append(f"{relative_name}: duplicate header column {header[index - 1]!r}.")
+            seen.add(name)
+
+        expected_columns = len(header)
+        blank_rows = 0
+        for row in reader:
+            if not row or not any(cell.strip() for cell in row):
+                blank_rows += 1
+                continue
+            data_rows += 1
+            if len(row) != expected_columns:
+                errors.append(
+                    f"{relative_name}:{reader.line_num}: expected {expected_columns} field(s), found {len(row)}."
+                )
+        if blank_rows:
+            warnings.append(f"{relative_name}: contains {blank_rows} blank data row(s).")
+    except csv.Error as exc:
+        errors.append(f"{relative_name}:{reader.line_num}: invalid CSV/TSV syntax: {str(exc)[:180]}.")
+    return errors, warnings, data_rows
+
+
+def _document_check_job(root: Path, raw_path: object = None) -> dict:
+    """Parse and structurally inspect saved text documents and data files offline."""
+    workspace = root.resolve()
+    if raw_path is not None and str(raw_path).strip():
+        relative = _safe_relative_path(raw_path)
+        if relative.suffix.casefold() not in _DOCUMENT_SUFFIXES:
+            raise ValueError(
+                "document_check path must use a supported text-document extension "
+                "(.md, .markdown, .txt, .csv, .tsv, .json, .yaml, .yml, .xml, .toml, .ini, or .cfg)."
+            )
+        selected = workspace.joinpath(*relative.parts)
+        if not selected.is_file() or selected.is_symlink():
+            raise ValueError("The selected document does not exist in this product.")
+        documents = [selected]
+    else:
+        ignored_directories = {
+            ".git", "node_modules", "__pycache__", ".venv", "venv",
+            ".next", "dist", "build", "coverage",
+        }
+        documents = sorted(
+            (
+                candidate for candidate in workspace.rglob("*")
+                if candidate.is_file()
+                and not candidate.is_symlink()
+                and candidate.suffix.casefold() in _DOCUMENT_SUFFIXES
+                and not any(
+                    part.casefold() in ignored_directories
+                    for part in candidate.relative_to(workspace).parts[:-1]
+                )
+                and candidate.resolve().is_relative_to(workspace)
+            ),
+            key=lambda candidate: candidate.as_posix(),
+        )
+
+    if not documents:
+        raise ValueError("document_check requires at least one supported text document in the product.")
+    if len(documents) > MAX_FILES:
+        raise ValueError(f"document_check is limited to {MAX_FILES} documents per run.")
+
+    errors: list[str] = []
+    warnings: list[str] = []
+    format_counts: dict[str, int] = {}
+    csv_data_rows = 0
+
+    for document_path in documents:
+        try:
+            resolved = document_path.resolve()
+        except (OSError, RuntimeError, ValueError):
+            errors.append(f"{document_path.name}: document path could not be resolved safely.")
+            continue
+        if not resolved.is_relative_to(workspace) or document_path.is_symlink():
+            errors.append(f"{document_path.name}: document path escapes the product workspace.")
+            continue
+        relative_name = resolved.relative_to(workspace).as_posix()
+        suffix = resolved.suffix.casefold()
+        format_label = _DOCUMENT_FORMAT_LABELS[suffix]
+        format_counts[format_label] = format_counts.get(format_label, 0) + 1
+        try:
+            source = resolved.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            errors.append(f"{relative_name}: could not read valid UTF-8 text.")
+            continue
+        if "\\x00" in source:
+            errors.append(f"{relative_name}: contains NUL characters and is not a supported text document.")
+            continue
+        if not source.strip():
+            errors.append(f"{relative_name}: document is empty.")
+            continue
+
+        if suffix in {".md", ".markdown"}:
+            file_errors, file_warnings = _check_markdown_document(source, relative_name)
+            errors.extend(file_errors)
+            warnings.extend(file_warnings)
+        elif suffix in {".csv", ".tsv"}:
+            file_errors, file_warnings, row_count = _check_csv_document(
+                source,
+                relative_name,
+                "\\t" if suffix == ".tsv" else ",",
+            )
+            errors.extend(file_errors)
+            warnings.extend(file_warnings)
+            csv_data_rows += row_count
+        elif suffix in {".json", ".yaml", ".yml"}:
+            try:
+                _openapi_load_document(resolved)
+            except ValueError as exc:
+                errors.append(f"{relative_name}: {exc}.")
+        elif suffix == ".xml":
+            if re.search(r"<!\\s*(?:DOCTYPE|ENTITY)\\b", source, re.IGNORECASE):
+                errors.append(f"{relative_name}: DTD and entity declarations are not allowed.")
+            else:
+                try:
+                    ET.fromstring(source)
+                except ET.ParseError as exc:
+                    errors.append(f"{relative_name}: invalid XML: {str(exc)[:180]}.")
+        elif suffix == ".toml":
+            try:
+                tomllib.loads(source)
+            except tomllib.TOMLDecodeError as exc:
+                errors.append(f"{relative_name}: invalid TOML: {str(exc)[:180]}.")
+        elif suffix in {".ini", ".cfg"}:
+            parser = configparser.ConfigParser(interpolation=None, strict=True)
+            try:
+                parser.read_string(source, source=relative_name)
+            except configparser.Error as exc:
+                errors.append(f"{relative_name}: invalid INI configuration: {str(exc)[:180]}.")
+
+    errors = list(dict.fromkeys(errors))
+    warnings = list(dict.fromkeys(warnings))
+    format_summary = ", ".join(
+        f"{name}: {count}" for name, count in sorted(format_counts.items())
+    ) or "no readable formats"
+    summary = (
+        f"Checked {len(documents)} document(s) ({format_summary}); "
+        f"{csv_data_rows} CSV/TSV data row(s), {len(errors)} error(s), "
+        f"{len(warnings)} warning(s)."
+    )
+    diagnostics = [
+        *(f"ERROR: {item}" for item in errors[:100]),
+        *(f"WARNING: {item}" for item in warnings[:100]),
+    ]
+    return {
+        "status": "failed" if errors else "passed",
+        "exit_code": 1 if errors else 0,
+        "stdout": summary,
+        "stderr": "\\n".join(diagnostics)[:40_000],
+    }
+
+
+def _html_check_job(root: Path, raw_path: object = None) -> dict
     """Check HTML structure, local files and anchor fragments without network access."""
     workspace = root.resolve()
     if raw_path is not None and str(raw_path).strip():
@@ -1826,6 +2065,10 @@ async def _execute_job_as_current_user(job: dict) -> dict:
             return result
         if job.get("action") == "openapi_check":
             result = _openapi_check_job(workdir, job.get("path"))
+            result["duration_ms"] = int((time.monotonic() - started) * 1000)
+            return result
+        if job.get("action") == "document_check":
+            result = _document_check_job(workdir, job.get("path"))
             result["duration_ms"] = int((time.monotonic() - started) * 1000)
             return result
         powershell_script_path = None
