@@ -172,6 +172,10 @@ from app.channel_performance import (
     channel_performance_record_matches_task, channel_performance_owner_confirmation_matches_task,
     selected_plan_channel_ids, summarize_channel_performance,
 )
+from app.prospect_pipeline import (
+    append_prospect_stage_event, load_product_prospect_pipeline,
+    prospect_stage_record_matches_task, prospect_stage_owner_confirmation_matches_task,
+)
 from app.products import (
     MAX_PRODUCT_FILES, MAX_PRODUCT_FILE_BYTES, MAX_PRODUCT_TOTAL_BYTES,
     decode_binary_product_file, is_binary_product_file, product_file_size,
@@ -967,6 +971,8 @@ _AGENT_CAPABILITY_TOOL_GROUPS = (
             "build_product_go_to_market_pack",
             "get_workspace_product_channel_performance",
             "record_workspace_product_channel_performance",
+            "get_workspace_product_prospect_pipeline",
+            "record_workspace_product_prospect_stage",
             "analyze_business_unit_economics",
             "analyze_affiliate_marketing_economics",
             "analyze_affiliate_campaign_performance",
@@ -5658,6 +5664,29 @@ class AgentOrchestrator:
                     {
                         "type": "function",
                         "function": {
+                            "name": "get_workspace_product_prospect_pipeline",
+                            "description": (
+                                "Read the anonymised prospect-stage funnel for a go-to-market plan attached to a product in this agent's own private product warehouse. "
+                                "Returns latest stage per opaque prospect reference, channel conversion counts, owner-reported accepted paid pilots, linked invoice state, and current verified receipts from the trusted income ledger. "
+                                "Prospect references identify records, not independently verified unique people. Proposal-sent means the owner reports a prior event; this tool never sends proposals or contacts buyers. "
+                                "Contract amounts and invoices are not received cash. Only signature-verified ledger entries with current received status are included as cash. "
+                                "This tool is read-only and never changes products or launches campaigns. Products owned by other agents cannot be inspected."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "product_id": {"type": "string", "minLength": 1, "maxLength": 36},
+                                    "plan_id": {"type": "string", "minLength": 16, "maxLength": 16, "pattern": "^[0-9a-f]{16}$"},
+                                    "limit": {"type": "integer", "minimum": 1, "maximum": 2000, "default": 1000},
+                                },
+                                "required": ["product_id", "plan_id"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    },
+                    {
+                        "type": "function",
+                        "function": {
                             "name": "get_workspace_product_channel_performance",
                             "description": (
                                 "Read acquisition experiment snapshots for a go-to-market plan attached to a product in this agent's own private product warehouse. "
@@ -5733,6 +5762,48 @@ class AgentOrchestrator:
                                 "required": [
                                     "product_id", "business_model", "target_customer", "problem",
                                     "offer", "differentiator", "pricing_model", "price_and_terms", "channels",
+                                ],
+                                "additionalProperties": False,
+                            },
+                        },
+                    },
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "record_workspace_product_prospect_stage",
+                            "description": (
+                                "Record one historical prospect-stage observation only when the user explicitly asks you to record it and confirms the exact anonymised prospect reference and stage in the task. "
+                                "Use a prospect reference such as prospect-001, never a person's name, email or phone. The prospect must belong to a channel in the product's saved go-to-market plan. "
+                                "Stages must progress from identified to qualified, demo_completed, proposal_prepared and proposal_sent; lost is terminal. Do not infer missing evidence. "
+                                "proposal_sent records an owner-reported prior event only: this tool never sends a proposal, contacts a buyer, publishes content or creates an external commitment. "
+                                "paid_pilot_accepted cannot be written by this tool; it is appended only when an already accepted owner-confirmed paid-pilot record is linked to the prospect. "
+                                "The event is append-only and idempotent by event_reference. This tool cannot change another agent's private product."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "product_id": {"type": "string", "minLength": 1, "maxLength": 36},
+                                    "plan_id": {"type": "string", "minLength": 16, "maxLength": 16, "pattern": "^[0-9a-f]{16}$"},
+                                    "prospect_reference": {"type": "string", "minLength": 11, "maxLength": 80},
+                                    "event_reference": {"type": "string", "minLength": 2, "maxLength": 120},
+                                    "channel_id": {
+                                        "type": "string",
+                                        "enum": ["search_content", "communities", "marketplaces", "partnerships", "referrals", "direct_sales", "paid_acquisition", "integrations", "launch_platforms"],
+                                    },
+                                    "stage": {
+                                        "type": "string",
+                                        "enum": ["identified", "qualified", "demo_completed", "proposal_prepared", "proposal_sent", "lost"],
+                                    },
+                                    "buyer_segment": {"type": "string", "minLength": 2, "maxLength": 200},
+                                    "observed_at": {"type": "string", "format": "date-time"},
+                                    "evidence_note": {"type": "string", "minLength": 20, "maxLength": 2000},
+                                    "evidence_url": {"type": ["string", "null"], "maxLength": 2000},
+                                    "owner_confirmed": {"type": "boolean"},
+                                },
+                                "required": [
+                                    "product_id", "plan_id", "prospect_reference", "event_reference",
+                                    "channel_id", "stage", "buyer_segment", "observed_at",
+                                    "evidence_note", "owner_confirmed",
                                 ],
                                 "additionalProperties": False,
                             },
@@ -11502,6 +11573,129 @@ class AgentOrchestrator:
                                                     f"Saved a {len(tool_result['channels'])}-channel go-to-market pack "
                                                     f"for private product '{product.name}' ({generated['plan_id']}). "
                                                     "It is prepared but not launched; no market demand or revenue is verified."
+                                                )
+                                        elif tool_name == "get_workspace_product_prospect_pipeline":
+                                            product_id = str(arguments.get("product_id") or "").strip()
+                                            plan_id = str(arguments.get("plan_id") or "").strip()
+                                            if not product_id or not plan_id:
+                                                raise ValueError("product_id and plan_id are required.")
+                                            product = await session.get(WorkspaceProduct, product_id)
+                                            if product is None:
+                                                raise ValueError("Workspace product was not found.")
+                                            _require_agent_product_ownership(product, agent)
+                                            requested_limit = int(arguments.get("limit") or 1000)
+                                            safe_limit = max(1, min(requested_limit, 2000))
+                                            from app.prospect_pipeline import load_product_prospect_pipeline
+                                            pipeline = await load_product_prospect_pipeline(
+                                                session, product, plan_id=plan_id, limit=safe_limit
+                                            )
+                                            tool_result = {
+                                                "success": True,
+                                                "product_id": product.id,
+                                                "product_name": product.name,
+                                                **pipeline,
+                                            }
+                                            await record_product_action(
+                                                tool_name,
+                                                "get_workspace_product_prospect_pipeline",
+                                                {"product_id": product.id, "plan_id": plan_id, "limit": safe_limit},
+                                                "executed",
+                                                json.dumps(tool_result, ensure_ascii=False, default=str),
+                                                integration_id="internal-products",
+                                                integration_name="Internal product workspace",
+                                                path=f"/api/v1/products/{product.id}/prospect-pipeline",
+                                            )
+                                            research_notes.append(
+                                                f"Reviewed {pipeline['prospect_record_count']} anonymised prospect record(s) "
+                                                f"for private product '{product.name}' (plan {plan_id}). "
+                                                "Accepted contract values are separate from cash; only reconciled received ledger entries count as verified receipts."
+                                            )
+                                        elif tool_name == "record_workspace_product_prospect_stage":
+                                            product_id = str(arguments.get("product_id") or "").strip()
+                                            if not product_id:
+                                                raise ValueError("product_id is required.")
+                                            product = await session.get(WorkspaceProduct, product_id, with_for_update=True)
+                                            if product is None:
+                                                raise ValueError("Workspace product was not found.")
+                                            _require_agent_product_ownership(product, agent)
+                                            task_for_prospect = str(run.prompt or "") + "\n" + actual_prompt
+                                            if not prospect_stage_record_matches_task(task_for_prospect):
+                                                tool_result = {
+                                                    "blocked": True,
+                                                    "status": "blocked",
+                                                    "message": "The workflow does not explicitly ask to record a prospect-stage observation. No event was saved.",
+                                                }
+                                                await record_product_action(
+                                                    tool_name,
+                                                    "record_workspace_product_prospect_stage",
+                                                    {"product_id": product.id, "plan_id": arguments.get("plan_id")},
+                                                    "blocked",
+                                                    json.dumps(tool_result, ensure_ascii=False),
+                                                    "No explicit prospect-stage recording intent was found.",
+                                                    path=f"/api/v1/products/{product.id}/prospect-stages",
+                                                )
+                                            elif not prospect_stage_owner_confirmation_matches_task(task_for_prospect, arguments):
+                                                tool_result = {
+                                                    "blocked": True,
+                                                    "status": "blocked",
+                                                    "message": (
+                                                        "The task does not explicitly confirm the supplied prospect reference and stage. "
+                                                        "No prospect-stage event was saved."
+                                                    ),
+                                                }
+                                                await record_product_action(
+                                                    tool_name,
+                                                    "record_workspace_product_prospect_stage",
+                                                    {"product_id": product.id, "plan_id": arguments.get("plan_id")},
+                                                    "blocked",
+                                                    json.dumps(tool_result, ensure_ascii=False),
+                                                    "Explicit owner attestation and task-sourced prospect reference/stage were not established.",
+                                                    path=f"/api/v1/products/{product.id}/prospect-stages",
+                                                )
+                                            else:
+                                                from app.schemas import WorkspaceProductProspectStageEventIn
+                                                payload = WorkspaceProductProspectStageEventIn.model_validate(arguments)
+                                                event, created = await append_prospect_stage_event(
+                                                    session, product, payload
+                                                )
+                                                tool_result = {
+                                                    "success": True,
+                                                    "status": "recorded" if created else "already_recorded_identically",
+                                                    "event_id": event.id,
+                                                    "prospect_reference": event.prospect_reference,
+                                                    "plan_id": event.plan_id,
+                                                    "channel_id": event.channel_id,
+                                                    "stage": event.stage,
+                                                    "created_new_event": created,
+                                                    "owner_attested": True,
+                                                    "commercial_acceptance_created": False,
+                                                    "external_actions_performed": False,
+                                                    "message": (
+                                                        "Saved the owner-confirmed historical prospect stage. "
+                                                        "No buyer was contacted and no proposal was sent by this tool. "
+                                                        "Paid-pilot acceptance can only be linked through the separate accepted-pilot workflow."
+                                                    ),
+                                                }
+                                                await record_product_action(
+                                                    tool_name,
+                                                    "record_workspace_product_prospect_stage",
+                                                    {
+                                                        "product_id": product.id,
+                                                        "plan_id": payload.plan_id,
+                                                        "prospect_reference": payload.prospect_reference,
+                                                        "event_reference": payload.event_reference,
+                                                        "channel_id": payload.channel_id,
+                                                        "stage": payload.stage,
+                                                        "buyer_segment": payload.buyer_segment,
+                                                    },
+                                                    "executed",
+                                                    json.dumps(tool_result, ensure_ascii=False, default=str),
+                                                    path=f"/api/v1/products/{product.id}/prospect-stages",
+                                                )
+                                                research_notes.append(
+                                                    f"Recorded the owner-attested {payload.stage} stage for anonymised prospect "
+                                                    f"{payload.prospect_reference} on private product '{product.name}'. "
+                                                    "This is historical evidence only; no buyer contact, proposal submission, commitment or revenue is claimed."
                                                 )
                                         elif tool_name == "record_workspace_product_channel_performance":
                                             product_id = str(arguments.get("product_id") or "").strip()

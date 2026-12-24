@@ -230,3 +230,68 @@ def test_commercial_pilot_migration_creates_linked_table_and_indexes(monkeypatch
             assert "workspace_product_commercial_pilots" not in inspect(connection).get_table_names()
     finally:
         engine.dispose()
+
+
+def test_accepted_pilot_links_terminal_prospect_stage_only_after_proposal_sent():
+    from app.models import WorkspaceProductProspectStageEvent
+
+    proposal = SimpleNamespace(
+        id="proposal-sent-001",
+        product_id="product-private-1",
+        plan_id="a1b2c3d4e5f60718",
+        prospect_reference="prospect-001",
+        channel_id="search_content",
+        stage="proposal_sent",
+        buyer_segment="Independent operations consultancies",
+        observed_at=datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc),
+    )
+
+    class ProspectLinkedPilotSession(FakeSession):
+        def __init__(self, product, latest):
+            super().__init__(product)
+            self.latest = latest
+            self.prospect_events = []
+            self.flushes = 0
+
+        async def scalar(self, statement):
+            return self.latest
+
+        async def flush(self):
+            self.flushes += 1
+
+        def add(self, value):
+            if isinstance(value, WorkspaceProductProspectStageEvent):
+                self.prospect_events.append(value)
+            else:
+                super().add(value)
+
+    values = {
+        "prospect_reference": "prospect-001",
+        "source_plan_id": "a1b2c3d4e5f60718",
+        "source_channel_id": "search_content",
+    }
+    session = ProspectLinkedPilotSession(_product(), proposal)
+    pilot = asyncio.run(main.record_workspace_product_commercial_pilot(
+        session.product.id, _payload(**values), session
+    ))
+    assert pilot.prospect_reference == "prospect-001"
+    assert pilot.source_plan_id == "a1b2c3d4e5f60718"
+    assert pilot.source_channel_id == "search_content"
+    assert len(session.prospect_events) == 1
+    event = session.prospect_events[0]
+    assert event.stage == "paid_pilot_accepted"
+    assert event.commercial_pilot_id == pilot.id
+    assert event.prospect_reference == pilot.prospect_reference
+    assert event.owner_confirmed is True
+    assert session.flushes == 1
+    assert session.commits == 1
+
+    not_sent = SimpleNamespace(**{**proposal.__dict__, "stage": "qualified"})
+    blocked_session = ProspectLinkedPilotSession(_product(), not_sent)
+    with pytest.raises(HTTPException) as blocked:
+        asyncio.run(main.record_workspace_product_commercial_pilot(
+            blocked_session.product.id, _payload(**values), blocked_session
+        ))
+    assert blocked.value.status_code == 409
+    assert blocked_session.commits == 0
+    assert blocked_session.rolled_back is True

@@ -43,6 +43,7 @@ from app.models import (
     WorkspaceProductValidationEvidence,
     WorkspaceProductCommercialPilot,
     WorkspaceProductChannelPerformanceSnapshot,
+    WorkspaceProductProspectStageEvent,
     IncomeOpportunityLead,
     IncomeLedgerEntry,
 )
@@ -50,6 +51,10 @@ from app.income_opportunity_store import expire_due_income_opportunities
 from app.channel_performance import (
     ChannelPerformanceError, append_channel_performance_snapshot,
     selected_plan_channel_ids, summarize_channel_performance,
+)
+from app.prospect_pipeline import (
+    ProspectPipelineError, append_prospect_stage_event,
+    create_accepted_pilot_stage_event, load_product_prospect_pipeline,
 )
 from app.orchestrator import (
     AgentOrchestrator,
@@ -120,6 +125,8 @@ from app.schemas import (
     WorkspaceProductCommercialPilotOut,
     WorkspaceProductChannelPerformanceSnapshotIn,
     WorkspaceProductChannelPerformanceSnapshotOut,
+    WorkspaceProductProspectStageEventIn,
+    WorkspaceProductProspectStageEventOut,
     WorkspaceAssetSummaryOut,
     WorkspaceRepositoryCreate,
     WorkspaceRepositoryFileOut,
@@ -5651,6 +5658,46 @@ async def record_workspace_product_channel_performance(
     return snapshot
 
 
+@app.post(
+    "/api/v1/products/{product_id}/prospect-stages",
+    response_model=WorkspaceProductProspectStageEventOut,
+    status_code=201,
+)
+async def record_workspace_product_prospect_stage(
+    product_id: str,
+    payload: WorkspaceProductProspectStageEventIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """Append an owner-confirmed anonymised prospect stage for a private product."""
+    product = await session.get(WorkspaceProduct, product_id, with_for_update=True)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found.")
+    try:
+        event, _created = await append_prospect_stage_event(session, product, payload)
+    except ProspectPipelineError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return event
+
+
+@app.get("/api/v1/products/{product_id}/prospect-pipeline")
+async def get_workspace_product_prospect_pipeline(
+    product_id: str,
+    plan_id: str,
+    limit: int = 1000,
+    session: AsyncSession = Depends(get_session),
+):
+    """Return anonymised funnel progression and linked commercial/verified-cash outcomes."""
+    if not 1 <= limit <= 2000:
+        raise HTTPException(status_code=400, detail="Prospect pipeline limit must be between 1 and 2000.")
+    product = await session.get(WorkspaceProduct, product_id)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found.")
+    try:
+        return await load_product_prospect_pipeline(session, product, plan_id=plan_id, limit=limit)
+    except ProspectPipelineError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
 @app.get(
     "/api/v1/products/{product_id}/commercial-pilots",
     response_model=list[WorkspaceProductCommercialPilotOut],
@@ -5734,6 +5781,9 @@ async def record_workspace_product_commercial_pilot(
             and existing.evidence_note == payload.evidence_note
             and existing.evidence_url == payload.evidence_url
             and existing.owner_confirmed is True
+            and existing.prospect_reference == payload.prospect_reference
+            and existing.source_plan_id == payload.source_plan_id
+            and existing.source_channel_id == payload.source_channel_id
         )
         if same_terms:
             return existing
@@ -5905,9 +5955,18 @@ async def record_workspace_product_commercial_pilot(
         evidence_url=payload.evidence_url,
         owner_confirmed=True,
         event_source="owner_attestation",
+        prospect_reference=payload.prospect_reference,
+        source_plan_id=payload.source_plan_id,
+        source_channel_id=payload.source_channel_id,
     )
     session.add(lead)
     session.add(pilot)
+    if payload.prospect_reference:
+        try:
+            await create_accepted_pilot_stage_event(session, product, pilot)
+        except ProspectPipelineError as exc:
+            await session.rollback()
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
     try:
         await session.commit()
     except IntegrityError as exc:

@@ -14116,3 +14116,275 @@ def test_agent_records_explicit_owner_confirmed_channel_results_in_its_private_p
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_agent_records_anonymised_prospect_stage_and_cannot_claim_contact_or_pilot_acceptance():
+    class ProspectPipelineLLM:
+        def __init__(self):
+            self.turn = 0
+
+        @staticmethod
+        def result(call):
+            return {
+                "tool_calls": [call],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            self.turn += 1
+            if self.turn == 1:
+                definition = next(
+                    item for item in kwargs["tools"]
+                    if item["function"]["name"] == "record_workspace_product_prospect_stage"
+                )
+                description = definition["function"]["description"]
+                assert "never sends a proposal" in description
+                assert "paid_pilot_accepted cannot be written" in description
+                return self.result({
+                    "id": "record-private-prospect-stage",
+                    "name": "record_workspace_product_prospect_stage",
+                    "arguments": json.dumps({
+                        "product_id": "prospect-private-product-1",
+                        "plan_id": "a1b2c3d4e5f60718",
+                        "prospect_reference": "prospect-001",
+                        "event_reference": "prospect-001-identified-2026-12-24",
+                        "channel_id": "search_content",
+                        "stage": "identified",
+                        "buyer_segment": "Independent operations consultancies",
+                        "observed_at": "2026-12-24T10:00:00+00:00",
+                        "evidence_note": (
+                            "Owner-confirmed anonymised prospect record from the first search-channel experiment."
+                        ),
+                        "evidence_url": "https://evidence.example.org/prospect-001",
+                        "owner_confirmed": True,
+                    }),
+                })
+
+            if self.turn == 2:
+                definition = next(
+                    item for item in kwargs["tools"]
+                    if item["function"]["name"] == "get_workspace_product_prospect_pipeline"
+                )
+                assert "current verified receipts" in definition["function"]["description"]
+                return self.result({
+                    "id": "read-private-prospect-pipeline",
+                    "name": "get_workspace_product_prospect_pipeline",
+                    "arguments": json.dumps({
+                        "product_id": "prospect-private-product-1",
+                        "plan_id": "a1b2c3d4e5f60718",
+                        "limit": 1000,
+                    }),
+                })
+
+            tool_results = [item for item in kwargs["tool_history"] if item.get("role") == "tool"]
+            output = json.loads(tool_results[-1]["content"])
+            assert output["success"] is True
+            assert output["prospect_record_count"] == 1
+            assert output["latest_stage_counts"]["identified"] == 1
+            assert output["paid_pilot_count"] == 0
+            assert output["verified_received_cash_by_currency"] == {}
+            assert output["interpretation_guardrails"]["external_actions_performed"] is False
+            return {
+                "tool_calls": [],
+                "content": (
+                    "The anonymised prospect stage was recorded and read back. No buyer was contacted, "
+                    "no proposal was sent and no paid pilot or cash receipt was created."
+                ),
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": "The private prospect pipeline was recorded and verified.",
+                },
+            }
+
+    async def scenario():
+        from app.models import WorkspaceProductProspectStageEvent
+
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _create_agents()
+        agent, other_agent = agents[0], agents[1]
+        agent.query = (
+            "I confirm this owner-reported record. Record the prospect stage: "
+            "prospect reference prospect-001, stage identified."
+        )
+        plan_id = "a1b2c3d4e5f60718"
+        product = WorkspaceProduct(
+            id="prospect-private-product-1",
+            name="Reporting Toolkit",
+            description="A private reporting workflow product.",
+            files={
+                f"go-to-market/plans/{plan_id}/channel-experiments.json": json.dumps({
+                    "plan_id": plan_id,
+                    "product_id": "prospect-private-product-1",
+                    "channels": [
+                        {"channel_id": "search_content"},
+                        {"channel_id": "communities"},
+                    ],
+                }),
+            },
+            created_by_agent_id=agent.id,
+            created_by_agent_name=agent.name,
+        )
+        llm = ProspectPipelineLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, other_agent, product])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+            )
+            assert run.status == "completed", run.result
+            assert llm.turn == 3
+            assert "No buyer was contacted" in run.result
+
+            events = list((await session.scalars(
+                select(WorkspaceProductProspectStageEvent).where(
+                    WorkspaceProductProspectStageEvent.product_id == product.id
+                )
+            )).all())
+            assert len(events) == 1
+            assert events[0].prospect_reference == "prospect-001"
+            assert events[0].stage == "identified"
+            assert events[0].owner_confirmed is True
+            assert events[0].commercial_pilot_id is None
+
+            actions = list((await session.scalars(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.tool_name.in_([
+                        "record_workspace_product_prospect_stage",
+                        "get_workspace_product_prospect_pipeline",
+                    ]),
+                )
+            )).all())
+            assert len(actions) == 2
+            assert {item.tool_name for item in actions} == {
+                "record_workspace_product_prospect_stage",
+                "get_workspace_product_prospect_pipeline",
+            }
+            assert all(item.status == "executed" for item in actions)
+
+            from app.orchestrator import _require_agent_product_ownership
+            with pytest.raises(ValueError, match="different or unassigned"):
+                _require_agent_product_ownership(product, other_agent)
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_prospect_write_is_blocked_without_explicit_owner_confirmation():
+    class UnconfirmedProspectLLM:
+        def __init__(self):
+            self.turn = 0
+
+        async def complete_with_tools(self, **kwargs):
+            self.turn += 1
+            if self.turn == 1:
+                definition = next(
+                    item for item in kwargs["tools"]
+                    if item["function"]["name"] == "record_workspace_product_prospect_stage"
+                )
+                assert "explicitly asks you to record it" in definition["function"]["description"]
+                return {
+                    "tool_calls": [{
+                        "id": "unconfirmed-prospect-stage",
+                        "name": "record_workspace_product_prospect_stage",
+                        "arguments": json.dumps({
+                            "product_id": "prospect-blocked-product",
+                            "plan_id": "a1b2c3d4e5f60718",
+                            "prospect_reference": "prospect-002",
+                            "event_reference": "prospect-002-identified",
+                            "channel_id": "search_content",
+                            "stage": "identified",
+                            "buyer_segment": "Independent operations consultancies",
+                            "observed_at": "2026-12-24T10:00:00+00:00",
+                            "evidence_note": "The prospect record was mentioned without owner confirmation.",
+                            "owner_confirmed": True,
+                        }),
+                    }],
+                    "assistant_message": {"role": "assistant", "content": None, "tool_calls": [{
+                        "id": "unconfirmed-prospect-stage",
+                        "type": "function",
+                        "function": {
+                            "name": "record_workspace_product_prospect_stage",
+                            "arguments": json.dumps({
+                                "product_id": "prospect-blocked-product",
+                                "plan_id": "a1b2c3d4e5f60718",
+                                "prospect_reference": "prospect-002",
+                                "event_reference": "prospect-002-identified",
+                                "channel_id": "search_content",
+                                "stage": "identified",
+                                "buyer_segment": "Independent operations consultancies",
+                                "observed_at": "2026-12-24T10:00:00+00:00",
+                                "evidence_note": "The prospect record was mentioned without owner confirmation.",
+                                "owner_confirmed": True,
+                            }),
+                        },
+                    }]},
+                }
+            result = next(item for item in kwargs["tool_history"] if item.get("role") == "tool")
+            output = json.loads(result["content"])
+            assert output["blocked"] is True
+            return {
+                "tool_calls": [],
+                "content": "No prospect stage was saved because the user did not confirm it.",
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": "The stage was not recorded.",
+                },
+            }
+
+    async def scenario():
+        from app.models import WorkspaceProductProspectStageEvent
+
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        agent = _create_agents()[0]
+        agent.query = "Record the prospect stage for prospect-002 as identified."
+        plan_id = "a1b2c3d4e5f60718"
+        product = WorkspaceProduct(
+            id="prospect-blocked-product",
+            name="Reporting Toolkit",
+            description="A private reporting workflow product.",
+            files={
+                f"go-to-market/plans/{plan_id}/channel-experiments.json": json.dumps({
+                    "plan_id": plan_id,
+                    "product_id": "prospect-blocked-product",
+                    "channels": [{"channel_id": "search_content"}],
+                }),
+            },
+            created_by_agent_id=agent.id,
+            created_by_agent_name=agent.name,
+        )
+        async with sessions() as session:
+            session.add_all([agent, product])
+            await session.commit()
+            run = await AgentOrchestrator(UnconfirmedProspectLLM()).execute(
+                session, RunCreate(agent_ids=[agent.id], operating_mode="unsupervised")
+            )
+            assert run.status == "completed", run.result
+            events = list((await session.scalars(
+                select(WorkspaceProductProspectStageEvent).where(
+                    WorkspaceProductProspectStageEvent.product_id == product.id
+                )
+            )).all())
+            assert events == []
+        await engine.dispose()
+
+    asyncio.run(scenario())
