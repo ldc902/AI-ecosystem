@@ -394,10 +394,17 @@ def summarize_product_prospect_pipeline(
             possible_invoice = _value(lead, "assessment").get("invoice")
             if isinstance(possible_invoice, dict):
                 invoice = possible_invoice
-        invoice_status = str(invoice.get("status") or "not_issued")
+        invoice_status = str(invoice.get("status") or "not_issued").casefold()
         invoice_total = invoice.get("total_amount")
-        if invoice_total is not None and currency:
-            invoiced_by_currency[currency] += _amount(invoice_total)
+        invoice_currency = str(invoice.get("currency") or "").strip().upper()
+        # Only a manually issued invoice belongs in the invoiced-value total.
+        # A saved draft or approved-for-issuance document is not yet an invoice.
+        if (
+            invoice_status in {"issued", "partially_paid", "paid"}
+            and invoice_total is not None
+            and invoice_currency
+        ):
+            invoiced_by_currency[invoice_currency] += _amount(invoice_total)
         verified_receipts = ledger_by_lead.get(lead_id, [])
         for receipt in verified_receipts:
             received_by_currency[str(_value(receipt, "currency") or "").upper()] += _amount(_value(receipt, "amount"))
@@ -410,6 +417,12 @@ def summarize_product_prospect_pipeline(
             "contract_value": format(_amount(_value(pilot, "amount")), "f"),
             "contract_currency": currency,
             "invoice_status": invoice_status,
+            "invoice_currency": invoice_currency or None,
+            "invoice_total_amount": (
+                format(_amount(invoice_total), "f")
+                if invoice_status in {"issued", "partially_paid", "paid"} and invoice_total is not None
+                else None
+            ),
             "income_workflow_status": _value(lead, "status") if lead is not None else "missing_linked_income_record",
             "actual_income_verified": bool(_value(lead, "actual_income_verified", False)) if lead is not None else False,
             "verified_receipt_count": len(verified_receipts),
@@ -452,6 +465,7 @@ def summarize_product_prospect_pipeline(
             "proposal_sent_means_owner_reports_prior_submission_not_agent_outreach": True,
             "contract_value_is_not_received_cash": True,
             "invoice_value_is_not_received_cash": True,
+            "invoice_value_basis": "Only invoices in issued, partially_paid, or paid status are included; drafts and approvals are excluded.",
             "cash_source": "Only current signature-verified received entries in the trusted income ledger are included; pending, failed, and reversed entries are excluded.",
             "independent_prospect_verification": False,
             "external_actions_performed": False,

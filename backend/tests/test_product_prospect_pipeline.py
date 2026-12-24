@@ -274,7 +274,7 @@ def test_prospect_pipeline_summary_links_contracts_invoices_and_only_verified_ca
     )]
     leads = [SimpleNamespace(
         id="income-1", status="in_progress", actual_income_verified=False,
-        assessment={"invoice": {"status": "issued", "total_amount": "1200.00"}},
+        assessment={"invoice": {"status": "issued", "total_amount": "1200.00", "currency": "USD"}},
     )]
     ledger = [
         SimpleNamespace(
@@ -311,6 +311,76 @@ def test_prospect_pipeline_summary_links_contracts_invoices_and_only_verified_ca
     assert summary["accepted_paid_pilots"][0]["actual_income_verified"] is False
     assert summary["interpretation_guardrails"]["contract_value_is_not_received_cash"] is True
 
+
+
+
+def test_prospect_pipeline_invoice_totals_exclude_drafts_and_approvals_and_use_invoice_currency():
+    statuses = [
+        ("prospect-draft", "draft", "90.00", "EUR"),
+        ("prospect-approved", "approved_for_issuance", "180.00", "GBP"),
+        ("prospect-issued", "issued", "270.00", "GBP"),
+        ("prospect-partial", "partially_paid", "360.00", "EUR"),
+        ("prospect-paid", "paid", "450.00", "USD"),
+    ]
+    events = []
+    pilots = []
+    leads = []
+    for index, (reference, status, total, invoice_currency) in enumerate(statuses, start=1):
+        pilot_id = f"pilot-{index}"
+        income_id = f"income-{index}"
+        events.append(_event(
+            id=f"event-{index}",
+            prospect_reference=reference,
+            event_reference=f"event-{index}",
+            stage="paid_pilot_accepted",
+            commercial_pilot_id=pilot_id,
+            observed_at=datetime(2026, 12, index, tzinfo=timezone.utc),
+        ))
+        # Contract denomination deliberately differs from invoice denomination
+        # for some records to prove that each aggregate uses its own currency.
+        pilots.append(SimpleNamespace(
+            id=pilot_id,
+            product_id="product-prospect-1",
+            prospect_reference=reference,
+            source_plan_id=PLAN_ID,
+            source_channel_id="search_content",
+            income_opportunity_id=income_id,
+            amount=Decimal("1000.00"),
+            currency="USD",
+            accepted_at=datetime(2026, 12, index, tzinfo=timezone.utc),
+        ))
+        leads.append(SimpleNamespace(
+            id=income_id,
+            status="completed",
+            actual_income_verified=False,
+            assessment={"invoice": {
+                "status": status,
+                "total_amount": total,
+                "currency": invoice_currency,
+            }},
+        ))
+
+    summary = summarize_product_prospect_pipeline(
+        events, pilots, leads, [], plan_id=PLAN_ID
+    )
+    assert summary["contract_value_by_currency"] == {"USD": "5000.00"}
+    assert summary["invoice_value_by_currency"] == {
+        "EUR": "360.00",
+        "GBP": "270.00",
+        "USD": "450.00",
+    }
+    assert summary["verified_received_cash_by_currency"] == {}
+    by_reference = {
+        item["prospect_reference"]: item
+        for item in summary["accepted_paid_pilots"]
+    }
+    assert by_reference["prospect-draft"]["invoice_total_amount"] is None
+    assert by_reference["prospect-approved"]["invoice_total_amount"] is None
+    assert by_reference["prospect-issued"]["invoice_currency"] == "GBP"
+    assert by_reference["prospect-partial"]["invoice_currency"] == "EUR"
+    assert by_reference["prospect-paid"]["invoice_currency"] == "USD"
+    assert summary["interpretation_guardrails"]["invoice_value_is_not_received_cash"] is True
+    assert "drafts and approvals are excluded" in summary["interpretation_guardrails"]["invoice_value_basis"]
 
 def test_prospect_pipeline_marks_bounded_results_as_partial():
     summary = summarize_product_prospect_pipeline(
