@@ -2011,6 +2011,7 @@ def _api_openapi_case_errors(document: dict, cases: list[dict]) -> list[str]:
                 f"{case['name']}: HTTP {case['method']} is not declared for OpenAPI path {candidates[0][0]!r}."
             )
             continue
+        case["_openapi_operation"] = operation
         responses = operation.get("responses")
         if not isinstance(responses, dict):
             errors.append(f"{case['name']}: the OpenAPI operation has no responses map.")
@@ -2023,6 +2024,315 @@ def _api_openapi_case_errors(document: dict, cases: list[dict]) -> list[str]:
                 f"{case['name']}: expected HTTP {expected} is not declared in the OpenAPI operation responses."
             )
     return errors
+
+
+
+
+def _api_openapi_resolve_reference(document: dict, value: object, context: str) -> tuple[object | None, str | None]:
+    """Resolve bounded in-document OpenAPI Reference Objects without I/O."""
+    visited: set[str] = set()
+    current = value
+    for _ in range(12):
+        if not isinstance(current, dict) or "$ref" not in current:
+            return current, None
+        reference = current.get("$ref")
+        if not isinstance(reference, str) or not reference.startswith("#"):
+            return None, f"{context}: external or invalid OpenAPI references are not supported."
+        try:
+            parsed = urlsplit(reference)
+        except ValueError:
+            return None, f"{context}: invalid OpenAPI reference."
+        if parsed.scheme or parsed.netloc or parsed.path or parsed.query:
+            return None, f"{context}: external or invalid OpenAPI references are not supported."
+        if reference in visited:
+            return None, f"{context}: cyclic OpenAPI reference."
+        visited.add(reference)
+        fragment = unquote(parsed.fragment)
+        target: object = document
+        if fragment.startswith("/"):
+            for raw_segment in fragment[1:].split("/"):
+                if re.search(r"~(?![01])", raw_segment):
+                    return None, f"{context}: invalid JSON Pointer escape in OpenAPI reference."
+                segment = raw_segment.replace("~1", "/").replace("~0", "~")
+                if isinstance(target, dict) and segment in target:
+                    target = target[segment]
+                elif isinstance(target, list) and segment.isdigit() and int(segment) < len(target):
+                    target = target[int(segment)]
+                else:
+                    return None, f"{context}: OpenAPI reference target does not exist."
+        elif fragment:
+            stack = [document]
+            seen: set[int] = set()
+            found = False
+            while stack:
+                candidate = stack.pop()
+                if isinstance(candidate, dict):
+                    identity = id(candidate)
+                    if identity in seen:
+                        continue
+                    seen.add(identity)
+                    if candidate.get("$anchor") == fragment or candidate.get("$dynamicAnchor") == fragment:
+                        target = candidate
+                        found = True
+                        break
+                    stack.extend(candidate.values())
+                elif isinstance(candidate, list):
+                    identity = id(candidate)
+                    if identity in seen:
+                        continue
+                    seen.add(identity)
+                    stack.extend(candidate)
+            if not found:
+                return None, f"{context}: OpenAPI schema anchor does not exist."
+        current = target
+    return None, f"{context}: OpenAPI reference depth exceeded the limit."
+
+
+def _api_schema_reference_errors(value: object) -> list[str]:
+    """Reject remote schema references and identifiers before JSON Schema evaluation."""
+    errors: list[str] = []
+    seen: set[int] = set()
+    stack = [value]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, (dict, list)):
+            identity = id(current)
+            if identity in seen:
+                continue
+            seen.add(identity)
+        if isinstance(current, dict):
+            for key in ("$ref", "$dynamicRef", "$recursiveRef"):
+                reference = current.get(key)
+                if reference is None:
+                    continue
+                if not isinstance(reference, str) or not reference.startswith("#"):
+                    errors.append(f"external {key} values are disabled for API schema validation.")
+                    continue
+                try:
+                    parsed = urlsplit(reference)
+                except ValueError:
+                    errors.append(f"invalid {key} value in API schema.")
+                    continue
+                if parsed.scheme or parsed.netloc or parsed.path or parsed.query:
+                    errors.append(f"external {key} values are disabled for API schema validation.")
+            identifier = current.get("$id")
+            if identifier is not None:
+                if not isinstance(identifier, str):
+                    errors.append("JSON Schema $id values must be local fragment identifiers.")
+                else:
+                    try:
+                        parsed_id = urlsplit(identifier)
+                    except ValueError:
+                        errors.append("invalid JSON Schema $id value.")
+                    else:
+                        if parsed_id.scheme or parsed_id.netloc or parsed_id.path or parsed_id.query:
+                            errors.append("external JSON Schema $id values are disabled for API schema validation.")
+            stack.extend(current.values())
+        elif isinstance(current, list):
+            stack.extend(current)
+    return list(dict.fromkeys(errors))
+
+
+def _api_oas30_nullable_schema(value: object) -> object:
+    """Translate the OpenAPI 3.0 nullable extension into Draft 4 type semantics."""
+    if isinstance(value, list):
+        return [_api_oas30_nullable_schema(item) for item in value]
+    if not isinstance(value, dict):
+        return value
+    result = {
+        key: _api_oas30_nullable_schema(item)
+        for key, item in value.items()
+        if key != "nullable"
+    }
+    if value.get("nullable") is True and isinstance(result.get("type"), str):
+        result["type"] = [result["type"], "null"]
+        enum_values = result.get("enum")
+        if isinstance(enum_values, list) and None not in enum_values:
+            result["enum"] = [*enum_values, None]
+    return result
+
+
+def _api_validate_schema_value(document: dict, schema: object, value: object, context: str) -> list[str]:
+    """Validate one JSON value using the OpenAPI document's supported schema dialect."""
+    safety_errors = _api_schema_reference_errors(schema)
+    if safety_errors:
+        return [f"{context}: {item}" for item in safety_errors[:5]]
+    is_oas30 = str(document.get("openapi") or "").startswith("3.0.")
+    try:
+        from jsonschema import Draft4Validator, Draft202012Validator, FormatChecker
+        from jsonschema.exceptions import SchemaError
+        from jsonschema.validators import RefResolver
+    except ImportError:
+        return [f"{context}: JSON Schema validation is unavailable in this sandbox image."]
+    if not isinstance(schema, (dict, bool)):
+        return [f"{context}: the OpenAPI schema must be an object or boolean."]
+    if is_oas30:
+        if isinstance(schema, bool):
+            return [f"{context}: boolean schemas are not supported by OpenAPI 3.0."]
+        effective_schema = _api_oas30_nullable_schema(schema)
+        validator_type = Draft4Validator
+    else:
+        effective_schema = schema
+        validator_type = Draft202012Validator
+    try:
+        validator_type.check_schema(effective_schema)
+        base_uri = "https://api-schema-validation.invalid/openapi.json"
+        resolver = RefResolver(
+            base_uri=base_uri,
+            referrer=document,
+            store={base_uri: document},
+            handlers={
+                "http": lambda uri: (_ for _ in ()).throw(ValueError("remote schema references are disabled")),
+                "https": lambda uri: (_ for _ in ()).throw(ValueError("remote schema references are disabled")),
+                "file": lambda uri: (_ for _ in ()).throw(ValueError("file schema references are disabled")),
+                "ftp": lambda uri: (_ for _ in ()).throw(ValueError("remote schema references are disabled")),
+            },
+        )
+        validator = validator_type(effective_schema, resolver=resolver, format_checker=FormatChecker())
+        failures: list[str] = []
+        for error in validator.iter_errors(value):
+            location = "$"
+            for segment in error.absolute_path:
+                location += f"[{segment}]" if isinstance(segment, int) else f".{segment}"
+            failures.append(f"{context} at {location}: {str(error.message)[:220]}")
+            if len(failures) == 5:
+                break
+        return failures
+    except SchemaError as exc:
+        return [f"{context}: invalid OpenAPI JSON Schema: {str(exc.message)[:220]}"]
+    except Exception as exc:
+        return [f"{context}: JSON Schema validation failed safely ({type(exc).__name__})."]
+
+
+def _api_is_json_media_type(media_type: str) -> bool:
+    normalized = media_type.split(";", 1)[0].strip().casefold()
+    if "/" not in normalized:
+        return False
+    _major, minor = normalized.split("/", 1)
+    return minor == "json" or minor.endswith("+json")
+
+
+def _api_find_media_type(content: object, content_type: str, context: str) -> tuple[dict | None, str | None]:
+    if not isinstance(content, dict) or not content:
+        return None, None
+    actual = content_type.split(";", 1)[0].strip().casefold()
+    if not actual:
+        return None, f"{context}: Content-Type is missing but the OpenAPI operation declares a body schema."
+    exact = content.get(actual)
+    if isinstance(exact, dict):
+        return exact, None
+    candidates: list[tuple[int, dict]] = []
+    for pattern, media in content.items():
+        if not isinstance(pattern, str) or not isinstance(media, dict):
+            continue
+        expression = "^" + re.escape(pattern.casefold()).replace(r"\*", ".*") + "$"
+        if re.fullmatch(expression, actual):
+            candidates.append((len(pattern.replace("*", "")), media))
+    if candidates:
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        return candidates[0][1], None
+    return None, f"{context}: Content-Type {actual!r} is not declared by the OpenAPI operation."
+
+
+def _api_request_schema_errors(document: dict, operation: dict, case: dict) -> tuple[list[str], int]:
+    raw_request_body = operation.get("requestBody")
+    has_body = case.get("request_body") is not None
+    if raw_request_body is None:
+        if has_body:
+            return [f"{case['name']}: request body was sent but the OpenAPI operation does not declare requestBody."], 0
+        return [], 0
+    request_body, reference_error = _api_openapi_resolve_reference(
+        document, raw_request_body, f"{case['name']} requestBody"
+    )
+    if reference_error:
+        return [reference_error], 0
+    if not isinstance(request_body, dict):
+        return [f"{case['name']}: OpenAPI requestBody reference did not resolve to an object."], 0
+    if request_body.get("required") is True and not has_body:
+        return [f"{case['name']}: OpenAPI requestBody is required but the test case sends no body."], 0
+    if not has_body:
+        return [], 0
+    content = request_body.get("content")
+    if not isinstance(content, dict) or not content:
+        return [f"{case['name']}: OpenAPI requestBody has no usable content map."], 0
+    content_type = next(
+        (value for key, value in case["headers"].items() if key.casefold() == "content-type"),
+        "",
+    )
+    media, media_error = _api_find_media_type(content, content_type, f"{case['name']} request")
+    if media_error:
+        return [media_error], 0
+    if not isinstance(media, dict) or "schema" not in media:
+        return [], 0
+    body = case["request_body"]
+    if _api_is_json_media_type(content_type):
+        try:
+            request_value = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return [f"{case['name']}: request body is not valid JSON for its declared Content-Type."], 1
+    else:
+        request_value = body.decode("utf-8", errors="replace")
+    return _api_validate_schema_value(
+        document, media["schema"], request_value, f"{case['name']} request body"
+    ), 1
+
+
+def _api_response_schema_errors(
+    document: dict, operation: dict, case: dict, status: int,
+    headers: dict[str, str], response_body: bytes,
+) -> tuple[list[str], int]:
+    responses = operation.get("responses")
+    if not isinstance(responses, dict):
+        return [f"{case['name']}: OpenAPI operation has no response map."], 0
+    status_text = str(status)
+    status_range = f"{status // 100}XX"
+    response_value = responses.get(status_text)
+    if response_value is None:
+        response_value = next(
+            (value for key, value in responses.items() if str(key).upper() == status_range),
+            responses.get("default"),
+        )
+    if response_value is None:
+        return [f"{case['name']}: actual HTTP {status} is not declared in the OpenAPI response map."], 0
+    response, reference_error = _api_openapi_resolve_reference(
+        document, response_value, f"{case['name']} response {status}"
+    )
+    if reference_error:
+        return [reference_error], 0
+    if not isinstance(response, dict):
+        return [f"{case['name']}: OpenAPI response reference did not resolve to an object."], 0
+    content = response.get("content")
+    if not isinstance(content, dict) or not content:
+        return [], 0
+    content_type = headers.get("content-type", "")
+    media, media_error = _api_find_media_type(content, content_type, f"{case['name']} response")
+    if media_error:
+        return [media_error], 0
+    if not isinstance(media, dict) or "schema" not in media:
+        return [], 0
+    if _api_is_json_media_type(content_type):
+        try:
+            response_value = json.loads(response_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return [f"{case['name']}: response body is not valid JSON for its declared Content-Type."], 1
+    else:
+        response_value = response_body.decode("utf-8", errors="replace")
+    return _api_validate_schema_value(
+        document, media["schema"], response_value, f"{case['name']} response body"
+    ), 1
+
+
+def _api_openapi_case_schema_errors(
+    document: dict, case: dict, status: int, headers: dict[str, str], response_body: bytes,
+) -> tuple[list[str], int, int]:
+    operation = case.get("_openapi_operation")
+    if not isinstance(operation, dict):
+        return [], 0, 0
+    request_errors, request_checks = _api_request_schema_errors(document, operation, case)
+    response_errors, response_checks = _api_response_schema_errors(
+        document, operation, case, status, headers, response_body
+    )
+    return request_errors + response_errors, request_checks, response_checks
 
 
 
@@ -2122,6 +2432,14 @@ async def _api_smoke_test_job(root: Path, raw_path: object = None) -> dict:
             return _api_manifest_error(f"Could not load referenced OpenAPI document: {exc}")
         if not isinstance(openapi_data, dict):
             return _api_manifest_error("The referenced OpenAPI document root must be an object.")
+        schema_safety_errors = _api_schema_reference_errors(openapi_data)
+        if schema_safety_errors:
+            return {
+                "status": "failed",
+                "exit_code": 1,
+                "stdout": f"OpenAPI schema safety check found {len(schema_safety_errors)} unsupported reference(s).",
+                "stderr": "\n".join(f"ERROR: {item}" for item in schema_safety_errors[:80])[:40_000],
+            }
         contract_errors = _api_openapi_case_errors(openapi_data, cases)
         if contract_errors:
             return {
@@ -2157,6 +2475,8 @@ async def _api_smoke_test_job(root: Path, raw_path: object = None) -> dict:
     server = None
     errors: list[str] = []
     passed_cases = 0
+    request_schema_checks = 0
+    response_schema_checks = 0
     try:
         server = await asyncio.create_subprocess_exec(
             *command,
@@ -2236,6 +2556,13 @@ async def _api_smoke_test_job(root: Path, raw_path: object = None) -> dict:
                     case_errors.append(
                         f"response body did not contain {case['expected_text_contains']!r}"
                     )
+                if isinstance(openapi_document_path, str):
+                    schema_errors, request_checks, response_checks = _api_openapi_case_schema_errors(
+                        openapi_data, case, status, headers, response_body
+                    )
+                    request_schema_checks += request_checks
+                    response_schema_checks += response_checks
+                    case_errors.extend(schema_errors)
                 if case_errors:
                     errors.append(f"{case['name']}: " + "; ".join(case_errors) + ".")
                 else:
@@ -2265,6 +2592,11 @@ async def _api_smoke_test_job(root: Path, raw_path: object = None) -> dict:
         f"Ran {len(cases)} local API case(s): {passed_cases} passed, "
         f"{len(errors)} error(s); external network access was not used."
     )
+    if isinstance(openapi_document_path, str):
+        summary += (
+            f" OpenAPI schema validations: {request_schema_checks} request and "
+            f"{response_schema_checks} response body check(s)."
+        )
     return {
         "status": "failed" if errors else "passed",
         "exit_code": 1 if errors else 0,

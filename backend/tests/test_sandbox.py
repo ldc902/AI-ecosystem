@@ -1134,9 +1134,55 @@ HTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
             "openapi": "3.1.0",
             "info": {"title": "Catalog API", "version": "1.0"},
             "paths": {
-                "/health": {"get": {"responses": {"200": {"description": "Healthy"}}}},
-                "/items": {"post": {"responses": {"201": {"description": "Created"}}}},
+                "/health": {"get": {"responses": {"200": {
+                    "description": "Healthy",
+                    "content": {"application/json": {
+                        "schema": {"$ref": "#/components/schemas/Health"}
+                    }},
+                }}}},
+                "/items": {"post": {
+                    "requestBody": {"$ref": "#/components/requestBodies/CreateItem"},
+                    "responses": {"201": {"$ref": "#/components/responses/Created"}},
+                }},
                 "/missing": {"get": {"responses": {"404": {"description": "Missing"}}}},
+            },
+            "components": {
+                "schemas": {
+                    "Health": {
+                        "type": "object",
+                        "required": ["ok", "service"],
+                        "properties": {"ok": {"type": "boolean"}, "service": {"type": "string"}},
+                    },
+                    "Item": {
+                        "type": "object",
+                        "required": ["name"],
+                        "properties": {"name": {"type": "string"}},
+                    },
+                    "CreatedItem": {
+                        "type": "object",
+                        "required": ["received", "saved"],
+                        "properties": {
+                            "received": {"$ref": "#/components/schemas/Item"},
+                            "saved": {"type": "boolean"},
+                        },
+                    },
+                },
+                "requestBodies": {
+                    "CreateItem": {
+                        "required": True,
+                        "content": {"application/json": {
+                            "schema": {"$ref": "#/components/schemas/Item"}
+                        }},
+                    }
+                },
+                "responses": {
+                    "Created": {
+                        "description": "Created",
+                        "content": {"application/json": {
+                            "schema": {"$ref": "#/components/schemas/CreatedItem"}
+                        }},
+                    }
+                },
             },
         }),
         encoding="utf-8",
@@ -1316,4 +1362,154 @@ def test_api_smoke_test_cross_checks_openapi_paths_methods_and_status_codes(tmp_
     assert "undocumented path: path '/items' is not declared" in result["stderr"]
     assert "undocumented success status: expected HTTP 201 is not declared" in result["stderr"]
 
+
+
+
+def test_api_smoke_test_validates_request_and_response_json_schemas(tmp_path):
+    (tmp_path / "app.py").write_text(
+        """import json
+import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        json.loads(self.rfile.read(length))
+        body = json.dumps({"id": "not-an-integer"}).encode()
+        self.send_response(201)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+HTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "openapi.json").write_text(
+        json.dumps({
+            "openapi": "3.1.0",
+            "info": {"title": "Catalog API", "version": "1.0"},
+            "paths": {
+                "/items": {
+                    "post": {
+                        "requestBody": {"$ref": "#/components/requestBodies/CreateItem"},
+                        "responses": {"201": {"$ref": "#/components/responses/Created"}},
+                    }
+                }
+            },
+            "components": {
+                "schemas": {
+                    "CreateItem": {
+                        "type": "object",
+                        "required": ["name"],
+                        "properties": {"name": {"type": "string"}},
+                    },
+                    "CreatedItem": {
+                        "type": "object",
+                        "required": ["id"],
+                        "properties": {"id": {"type": "integer"}},
+                    },
+                },
+                "requestBodies": {
+                    "CreateItem": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref": "#/components/schemas/CreateItem"}
+                            }
+                        },
+                    }
+                },
+                "responses": {
+                    "Created": {
+                        "description": "Created",
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref": "#/components/schemas/CreatedItem"}
+                            }
+                        },
+                    }
+                },
+            },
+        }),
+        encoding="utf-8",
+    )
+    (tmp_path / "api-tests.json").write_text(
+        json.dumps({
+            "runtime": "python",
+            "entrypoint": "app.py",
+            "openapi_document": "openapi.json",
+            "startup_timeout_seconds": 5,
+            "cases": [{
+                "name": "bad create item",
+                "method": "POST",
+                "path": "/items",
+                "json": {"name": 17},
+                "expected_status": 201,
+            }],
+        }),
+        encoding="utf-8",
+    )
+
+    result = asyncio.run(runner._api_smoke_test_job(tmp_path, "api-tests.json"))
+
+    assert result["status"] == "failed"
+    assert "bad create item request body at $.name" in result["stderr"]
+    assert "bad create item response body at $.id" in result["stderr"]
+    assert "OpenAPI schema validations: 1 request and 1 response" in result["stdout"]
+
+
+def test_api_smoke_test_rejects_remote_schema_references_before_starting_api(tmp_path):
+    (tmp_path / "app.py").write_text("raise RuntimeError('must not start')\n", encoding="utf-8")
+    (tmp_path / "openapi.json").write_text(
+        json.dumps({
+            "openapi": "3.1.0",
+            "info": {"title": "Remote Ref API", "version": "1.0"},
+            "paths": {
+                "/items": {
+                    "get": {
+                        "responses": {
+                            "200": {
+                                "description": "OK",
+                                "content": {
+                                    "application/json": {
+                                        "schema": {"$ref": "https://schemas.invalid/item.json"}
+                                    }
+                                },
+                            }
+                        }
+                    }
+                }
+            },
+        }),
+        encoding="utf-8",
+    )
+    (tmp_path / "api-tests.json").write_text(
+        json.dumps({
+            "runtime": "python",
+            "entrypoint": "app.py",
+            "openapi_document": "openapi.json",
+            "cases": [{"name": "remote schema", "path": "/items", "expected_status": 200}],
+        }),
+        encoding="utf-8",
+    )
+
+    result = asyncio.run(runner._api_smoke_test_job(tmp_path, "api-tests.json"))
+
+    assert result["status"] == "failed"
+    assert "external $ref values are disabled" in result["stderr"]
+    assert "must not start" not in result["stderr"]
+
+
+def test_api_smoke_test_applies_openapi_30_nullable_schema_semantics():
+    document = {
+        "openapi": "3.0.3",
+        "info": {"title": "Nullable API", "version": "1.0"},
+        "paths": {},
+    }
+    schema = {"type": "string", "nullable": True}
+
+    assert runner._api_validate_schema_value(document, schema, None, "nullable field") == []
+    assert runner._api_validate_schema_value(document, schema, 42, "nullable field")
 

@@ -145,3 +145,17 @@ Added api_smoke_test to the network-disabled product sandbox and exposed it thro
 ## Verification for local API runtime contract smoke tests
 
 Corrected OpenAPI-linked runtime implementation head `32c4ff89c50a253ebd32f28399b72f9584d11ab6` passed full PR CI [#51611162278](https://github.com/ldc902/AI-ecosystem/actions/runs/51611162278): all five jobs succeeded. Backend: **1,432 passed, 6 warnings in 69.07 seconds**. SQLite/PostgreSQL migrations and recovery, frontend type-check/production/runtime checks, isolated sandbox container smoke, and public-browser egress isolation all passed. The local API runtime test, malformed/external-path rejection tests, and OpenAPI path/method/status cross-check test all passed. Matching push CI [#51611153023](https://github.com/ldc902/AI-ecosystem/actions/runs/51611153023) also passed its backend and sandbox jobs; frontend and public-browser jobs were skipped by the changed-path filter because this follow-up commit changed only backend tests. An earlier full PR run on head `13e9b27f9fe9e8ab45faa6cfbf5e0175198ae824` passed all five jobs with **1,431 passed, 6 warnings**; one parallel push run on that earlier head showed an intermittent failure in an unrelated specialist-parallelism timing test, while its full PR run succeeded. This capability performs local test requests only and does not establish production readiness or revenue.
+
+
+## 2026-12-24 implementation: OpenAPI request/response schema validation
+
+Extended \`api_smoke_test\` from route/status cross-checking into runtime request and response body validation.
+
+- Each case linked to an OpenAPI operation now resolves local \`requestBody\` and response component references and selects the declared media type using the case's request \`Content-Type\` and the server's actual response \`Content-Type\`.
+- When a selected media type declares a schema, the request body and actual response body are validated against it. JSON media types are parsed as JSON; other declared media types are validated as text. Standard JSON Schema constraints, nested objects/arrays, required fields, enums, numeric bounds, composition keywords, formats, and local component \`$ref\` links are evaluated.
+- OpenAPI 3.0 schemas use Draft 4 validation with the 3.0 \`nullable\` extension translated into nullable types. OpenAPI 3.1/3.2 schemas use JSON Schema Draft 2020-12 validation.
+- Local JSON Pointer and anchor references are resolved inside the saved OpenAPI document. External \`$ref\`, \`$dynamicRef\`, \`$recursiveRef\`, and external \`$id\` values fail closed; no remote or filesystem schema retrieval is performed.
+- Invalid schema definitions and invalid JSON bodies are reported as case-level failures. Up to five concise validation errors are emitted per body, remaining API cases continue, and the summary counts request and response body schema validations separately.
+- Regression coverage exercises valid local schema/requestBody/response references, request and response type mismatches, remote-reference rejection before the API process starts, and OpenAPI 3.0 nullable behavior.
+- The runner remains read-only, loopback-only, package-install-free at job time, and bounded by the existing API manifest/request/response/process limits. This does not replace authentication, database integration, load/security, or production-provider testing.
+
