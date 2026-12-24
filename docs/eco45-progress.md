@@ -126,4 +126,4 @@ Added document_check to the existing network-disabled product sandbox and expose
 
 ## Verification for general text-document and data validation
 
-The exact CI run for this implementation is pending. No production-readiness or revenue claim is made by this static document-check capability.
+Implementation head `1d1056877675378d879c052e2435a6fc511d564a` passed full PR CI [#51604946033](https://github.com/ldc902/AI-ecosystem/actions/runs/51604946033): all five jobs succeeded. Backend: **1,427 passed, 6 warnings in 76.97 seconds**. SQLite/PostgreSQL migrations and recovery, frontend type-check/production/runtime checks, isolated sandbox container smoke, and public-browser egress isolation all passed. Matching push CI [#51604940382](https://github.com/ldc902/AI-ecosystem/actions/runs/51604940382) also passed all applicable jobs, including backend (1,427 passed, 6 warnings) and isolated sandbox/browser checks; frontend was skipped by the changed-path filter. No production-readiness or revenue claim is made by this static document-check capability.
