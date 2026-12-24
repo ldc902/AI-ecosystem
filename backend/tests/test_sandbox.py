@@ -622,3 +622,64 @@ def test_html_check_is_a_supported_backend_sandbox_action():
     from app.sandbox import SUPPORTED_ACTIONS
 
     assert "html_check" in SUPPORTED_ACTIONS
+
+
+
+def test_html_check_validates_local_download_links_and_reports_missing_files(tmp_path):
+    (tmp_path / "index.html").write_text(
+        """<!doctype html><html><head><title>Downloads</title></head><body>
+<a href="guide.pdf">Download guide</a>
+<a href="missing-report.pdf">Missing report</a>
+</body></html>""",
+        encoding="utf-8",
+    )
+    (tmp_path / "guide.pdf").write_bytes(b"%PDF-1.4")
+
+    result = runner._html_check_job(tmp_path)
+
+    assert result["status"] == "failed"
+    assert "missing local href target 'missing-report.pdf'" in result["stderr"]
+    assert "missing local href target 'guide.pdf'" not in result["stderr"]
+
+
+def test_html_check_validates_same_page_and_cross_page_anchor_fragments(tmp_path):
+    (tmp_path / "index.html").write_text(
+        """<!doctype html><html><head><title>Home</title></head><body>
+<section id="intro"></section>
+<a href="#intro">Same page</a>
+<a href="#not-present">Broken same-page link</a>
+<a href="about.html#details">Cross-page link</a>
+<a href="about.html#missing">Broken cross-page link</a>
+</body></html>""",
+        encoding="utf-8",
+    )
+    (tmp_path / "about.html").write_text(
+        """<!doctype html><html><head><title>About</title></head><body>
+<a name="details"></a>
+</body></html>""",
+        encoding="utf-8",
+    )
+
+    result = runner._html_check_job(tmp_path)
+
+    assert result["status"] == "failed"
+    assert "missing local fragment target #not-present" in result["stderr"]
+    assert "about.html' is missing fragment target #missing" in result["stderr"]
+    assert "about.html' is missing fragment target #details" not in result["stderr"]
+
+
+def test_html_check_validates_query_plus_fragment_against_current_page(tmp_path):
+    (tmp_path / "index.html").write_text(
+        """<!doctype html><html><head><title>Home</title></head><body>
+<section id="results"></section>
+<a href="?sort=recent#results">Results</a>
+<a href="?sort=recent#absent">Missing</a>
+</body></html>""",
+        encoding="utf-8",
+    )
+
+    result = runner._html_check_job(tmp_path)
+
+    assert result["status"] == "failed"
+    assert "missing local fragment target #absent" in result["stderr"]
+    assert "missing local fragment target #results" not in result["stderr"]

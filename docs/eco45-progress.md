@@ -35,10 +35,9 @@ Added an `html_check` action to the existing product sandbox and exposed it thro
 
 ## Verification and release status
 
-- The previously validated source head `5f9957c910dcead52edf950a1747f313c01368a3` passed [CI run #51585632238](https://github.com/ldc902/AI-ecosystem/actions/runs/51585632238): all five workflow jobs succeeded; backend 1,402 tests passed with 6 warnings, and migration/recovery, frontend production/type/runtime/container, isolated sandbox and browser-egress checks passed.
 - The pre-change documentation head `37036460439cbb9fe8988fbc5a8abb52d1c52c01` passed [CI run #51586316405](https://github.com/ldc902/AI-ecosystem/actions/runs/51586316405): all five jobs succeeded; backend 1,402 tests passed with 6 warnings, plus database migration/recovery, frontend production/type/runtime, sandbox and browser-egress checks.
 - Added `eco45` to the CI workflow's push-trigger branch list; before this correction, `eco45` was included in pull-request triggers but omitted from direct-push validation. The workflow file's affected-component filter enables backend, sandbox, frontend, migration/recovery and isolation checks for this branch head.
-- The HTML-validation change is a new implementation and must be considered pending until CI completes against its exact commit. Automated structural tests are not a live browser test or a production deployment result.
+- Exact implementation head `1883d80e319e235315f699eb253866d906d6af1f` passed [push CI #51588100812](https://github.com/ldc902/AI-ecosystem/actions/runs/51588100812) and [PR CI #51588106578](https://github.com/ldc902/AI-ecosystem/actions/runs/51588106578). Both workflows succeeded. Backend: **1,407 passed, 6 warnings in 57.43 seconds**; SQLite/PostgreSQL migrations and recovery passed; isolated sandbox container smoke and DNS-pinned public-browser/no-direct-egress checks passed. Frontend was skipped by changed-path filters because no frontend files changed.
 - Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) is open as a draft against `main`; it has not been merged or deployed.
 
 ## Production gates and evidence boundaries
@@ -53,3 +52,16 @@ Readiness and preflight commands validate only their documented scope. A configu
 2. Close production integration gaps with real provider credentials, scoped OAuth/MCP/OpenAPI connections and repeatable end-to-end checks.
 3. Validate supervised review/revision, durable recovery, repository isolation and bounded delegation under realistic multi-agent load.
 4. Prove a complete owner-authorized commercial delivery-to-reconciled-payment path before claiming revenue or enabling unattended external actions.
+
+
+## 2026-12-24 implementation: local download and fragment validation
+
+Extended the isolated HTML checker after reviewing its first successful CI run.
+
+- File links from anchor elements are now checked for any explicit file extension, not only .html and .htm. This includes downloadable PDFs and other local file assets while leaving extensionless client-side application routes alone.
+- Same-page fragments (for example, section anchors, including query-plus-fragment links) are checked against element IDs and named anchors in the current document.
+- Cross-page HTML fragments are checked against IDs and named anchors in the target page. Parsed fragment targets are cached per resolved file to avoid reparsing the same target repeatedly.
+- External URLs and non-HTTP schemes such as mailto: remain outside the local filesystem check. No external request is made.
+- Added regression tests for present/missing download links, same-page fragments, cross-page fragments and query-plus-fragment links.
+
+The new fragment/download-link improvement is pending CI validation against its exact commit. The previously successful #51588100812/#51588106578 results apply to the prior HTML-check version, not this follow-up.

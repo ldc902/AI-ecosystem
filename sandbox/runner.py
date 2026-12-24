@@ -781,6 +781,7 @@ class _HTMLDocumentInspector(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.element_ids: set[str] = set()
+        self.fragment_targets: set[str] = set()
         self.duplicate_ids: set[str] = set()
         self.local_references: list[tuple[str, str, str]] = []
         self.has_title = False
@@ -808,6 +809,11 @@ class _HTMLDocumentInspector(HTMLParser):
             if element_id in self.element_ids:
                 self.duplicate_ids.add(element_id)
             self.element_ids.add(element_id)
+            self.fragment_targets.add(element_id)
+
+        named_anchor = attributes.get("name")
+        if normalized_tag == "a" and isinstance(named_anchor, str) and named_anchor:
+            self.fragment_targets.add(named_anchor)
 
         for attribute in ("src", "href", "poster"):
             value = attributes.get(attribute)
@@ -821,7 +827,7 @@ class _HTMLDocumentInspector(HTMLParser):
 
 
 def _html_check_job(root: Path, raw_path: object = None) -> dict:
-    """Check HTML structure and local references without network access."""
+    """Check HTML structure, local files and anchor fragments without network access."""
     workspace = root.resolve()
     if raw_path is not None and str(raw_path).strip():
         relative = _safe_relative_path(raw_path)
@@ -848,6 +854,24 @@ def _html_check_job(root: Path, raw_path: object = None) -> dict:
     errors: list[str] = []
     warnings: list[str] = []
     local_reference_count = 0
+    fragment_cache: dict[Path, set[str] | None] = {}
+
+    def fragment_targets_for(target: Path) -> set[str] | None:
+        resolved = target.resolve()
+        if resolved in fragment_cache:
+            return fragment_cache[resolved]
+        try:
+            target_source = resolved.read_text(encoding="utf-8")
+            target_inspector = _HTMLDocumentInspector()
+            target_inspector.feed(target_source)
+            target_inspector.close()
+            targets: set[str] | None = target_inspector.fragment_targets
+        except (OSError, UnicodeDecodeError, ValueError):
+            targets = None
+        except Exception:
+            targets = None
+        fragment_cache[resolved] = targets
+        return targets
 
     for document in documents:
         relative_document = document.relative_to(workspace).as_posix()
@@ -864,6 +888,7 @@ def _html_check_job(root: Path, raw_path: object = None) -> dict:
         except Exception:
             errors.append(f"{relative_document}: HTML parsing failed.")
             continue
+        fragment_cache[document.resolve()] = inspector.fragment_targets
 
         for element_id in sorted(inspector.duplicate_ids):
             errors.append(
@@ -886,13 +911,8 @@ def _html_check_job(root: Path, raw_path: object = None) -> dict:
                     f"{relative_document}: invalid {attribute} reference {raw_reference[:160]!r}."
                 )
                 continue
-            if parsed.scheme or parsed.netloc or not parsed.path:
+            if parsed.scheme or parsed.netloc:
                 continue
-            if attribute == "href" and tag == "a":
-                suffix = Path(unquote(parsed.path)).suffix.casefold()
-                # Extensionless anchor routes may be handled by an application router.
-                if suffix not in {".html", ".htm"}:
-                    continue
 
             decoded_path = unquote(parsed.path)
             if "\\" in decoded_path:
@@ -900,6 +920,26 @@ def _html_check_job(root: Path, raw_path: object = None) -> dict:
                     f"{relative_document}: unsafe local {attribute} reference {raw_reference[:160]!r}."
                 )
                 continue
+
+            # A fragment-only (or query-plus-fragment) anchor points to this page.
+            if not decoded_path:
+                if tag == "a" and attribute == "href" and parsed.fragment:
+                    local_reference_count += 1
+                    fragment = unquote(parsed.fragment)
+                    if fragment not in inspector.fragment_targets:
+                        errors.append(
+                            f"{relative_document}: missing local fragment target #{fragment[:120]}."
+                        )
+                continue
+
+            # Extensionless anchor routes are commonly handled by client-side routers.
+            # File-like links of every type (PDF, images, downloads, HTML, etc.) are
+            # checked instead of limiting validation to .html and .htm.
+            if tag == "a" and attribute == "href":
+                suffix = Path(decoded_path).suffix.casefold()
+                if not suffix and not decoded_path.endswith("/"):
+                    continue
+
             target_path = (
                 workspace / decoded_path.lstrip("/")
                 if decoded_path.startswith("/")
@@ -918,6 +958,24 @@ def _html_check_job(root: Path, raw_path: object = None) -> dict:
                 errors.append(
                     f"{relative_document}: missing local {attribute} target {decoded_path[:160]!r}."
                 )
+                continue
+
+            if (
+                tag == "a"
+                and attribute == "href"
+                and parsed.fragment
+                and target.suffix.casefold() in {".html", ".htm"}
+            ):
+                fragment_targets = fragment_targets_for(target)
+                fragment = unquote(parsed.fragment)
+                if fragment_targets is None:
+                    errors.append(
+                        f"{relative_document}: could not validate fragment target in {decoded_path[:120]!r}."
+                    )
+                elif fragment not in fragment_targets:
+                    errors.append(
+                        f"{relative_document}: {decoded_path[:120]!r} is missing fragment target #{fragment[:120]}."
+                    )
 
     errors = list(dict.fromkeys(errors))
     warnings = list(dict.fromkeys(warnings))
@@ -935,7 +993,6 @@ def _html_check_job(root: Path, raw_path: object = None) -> dict:
         "stdout": summary,
         "stderr": "\n".join(diagnostic_lines)[:40_000],
     }
-
 
 async def _execute_job_as_current_user(job: dict) -> dict:
     """Run in a child already demoted to its per-job UID and GID."""
