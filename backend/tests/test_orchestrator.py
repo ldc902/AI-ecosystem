@@ -7700,6 +7700,7 @@ def test_agent_can_search_older_shared_history_without_crossing_participant_boun
                 workflow_id="workspace",
                 agent_id=participant.id,
                 run_id="old-openstack-run",
+                session_id="previous-session",
                 task="Design the OpenStack cloud failover topology.",
                 context_summary="The earlier brief required regional resilience.",
                 response="Use paired regions and automate failover drills.",
@@ -7712,6 +7713,7 @@ def test_agent_can_search_older_shared_history_without_crossing_participant_boun
                     workflow_id="workspace",
                     agent_id=participant.id,
                     run_id=f"recent-history-{index}",
+                    session_id="previous-session",
                     task=f"Unrelated routine note {index}.",
                     context_summary="Routine planning context.",
                     response=f"Routine outcome {index}.",
@@ -7723,6 +7725,7 @@ def test_agent_can_search_older_shared_history_without_crossing_participant_boun
                 workflow_id="workspace",
                 agent_id=outsider.id,
                 run_id="outsider-history",
+                session_id="previous-session",
                 task="OpenStack cloud failover for another workflow.",
                 context_summary="This record belongs to a non-participant.",
                 response="Outsider-only result.",
@@ -7783,7 +7786,11 @@ def test_agent_can_search_older_shared_history_without_crossing_participant_boun
             llm = MemorySearchLLM()
             run = await AgentOrchestrator(llm).execute(
                 session,
-                RunCreate(agent_ids=[root.id, participant.id], connections=[]),
+                RunCreate(
+                    agent_ids=[root.id, participant.id],
+                    connections=[],
+                    session_id="current-session",
+                ),
             )
 
             assert run.status == "completed"
@@ -7791,9 +7798,9 @@ def test_agent_can_search_older_shared_history_without_crossing_participant_boun
             automatic_context = "\n".join(
                 value for _, value in llm.root_context
             )
-            # Automatic recall now uses the agent's current task, so the older
-            # matching contribution should be available without a second search call.
-            assert "paired regions and automate failover drills" in automatic_context
+            # The prior contribution belongs to another session, so it must be
+            # recovered through the explicit search tool rather than automatic recall.
+            assert "paired regions and automate failover drills" not in automatic_context
             assert "Outsider-only result" not in automatic_context
             assert llm.search_result["match_count"] == 1
             assert llm.search_result["matches"][0]["agent_name"] == participant.name
