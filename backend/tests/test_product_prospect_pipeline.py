@@ -249,7 +249,7 @@ def test_paid_pilot_acceptance_is_a_linked_terminal_prospect_event():
     assert session.flushes == 1
 
     terminal_session = FakeSession([event])
-    with pytest.raises(ProspectPipelineError, match="terminal stage"):
+    with pytest.raises(ProspectPipelineError, match="proposal_sent stage"):
         asyncio.run(create_accepted_pilot_stage_event(terminal_session, _product(), pilot))
 
 
@@ -373,3 +373,20 @@ def test_prospect_pipeline_migration_adds_link_fields_indexes_and_append_only_hi
             assert not {"prospect_reference", "source_plan_id", "source_channel_id"} & remaining
     finally:
         engine.dispose()
+
+
+def test_prospect_terminal_stages_cannot_be_reopened_or_advanced():
+    from app.prospect_pipeline import _validate_progression
+
+    accepted = _event(stage="paid_pilot_accepted", commercial_pilot_id="pilot-1")
+    lost = _event(stage="lost")
+    for latest in (accepted, lost):
+        with pytest.raises(ProspectPipelineError, match="terminal stage"):
+            _validate_progression(
+                latest,
+                plan_id=PLAN_ID,
+                channel_id="search_content",
+                buyer_segment="Independent operations consultancies",
+                stage="qualified",
+                observed_at=datetime(2026, 12, 24, 17, 0, tzinfo=timezone.utc),
+            )
