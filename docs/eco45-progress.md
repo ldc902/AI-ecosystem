@@ -63,8 +63,8 @@ Extended the provenance work into the actual agent execution path so deduplicati
 ### Verification
 
 - Added three tests covering strict receipt parsing and privacy exclusion, rejection of malformed/untrusted and unrelated tool results, and cross-session retrieval restricted to participating agents.
-- Exact implementation head [`9fb6c9a`](https://github.com/ldc902/AI-ecosystem/commit/9fb6c9a5f3dae3be8f42675cbc4fe1f08df919e9) passed push workflow [#51626865807](https://github.com/ldc902/AI-ecosystem/actions/runs/51626865807): backend **1,442 passed, 6 warnings in 53.40 seconds**.
-- Exact implementation head also passed PR workflow [#51626875090](https://github.com/ldc902/AI-ecosystem/actions/runs/51626875090): **all five jobs passed**. Backend: **1,442 passed, 6 warnings in 51.58 seconds**. SQLite/PostgreSQL migrations and recovery, frontend type-check/production/Docker/API smoke, isolated sandbox policy and public-browser no-direct-egress checks passed.
+- Exact implementation head [`3dc350f`](https://github.com/ldc902/AI-ecosystem/commit/3dc350f41e70f5fcd8ecdb2bccc478df31c276d1) passed push workflow [#51627577675](https://github.com/ldc902/AI-ecosystem/actions/runs/51627577675): backend **1,442 passed, 6 warnings in 58.14 seconds**. The strengthened orchestrator test retrieves an earlier-session contribution through the real search-tool dispatch and excludes non-participants.
+- Exact implementation head also passed PR workflow [#51627584318](https://github.com/ldc902/AI-ecosystem/actions/runs/51627584318): **all five jobs passed**. Backend: **1,442 passed, 6 warnings in 81.66 seconds**. SQLite/PostgreSQL migrations and recovery, frontend type-check/production/Docker/API smoke, isolated sandbox policy and public-browser no-direct-egress checks passed.
 - Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; this work is not merged or deployed. Automated checks do not establish a live buyer, customer, paid pilot or received revenue.
 
 ## Production gates and evidence boundaries
