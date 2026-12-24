@@ -4,7 +4,7 @@ import json
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.models import Agent, AgentToolAction, Base, WorkspaceProduct
+from app.models import Agent, AgentMemoryEntry, AgentToolAction, Base, WorkspaceProduct
 from app.orchestrator import AgentOrchestrator
 from app.schemas import RunCreate
 
@@ -137,6 +137,13 @@ class CrossSessionProductResumeLLM:
                     }),
                 },
                 {
+                    "id": "find-own-product-private-history",
+                    "name": "search_agent_private_memory",
+                    "arguments": json.dumps({
+                        "query": "Resumable Widget",
+                    }),
+                },
+                {
                     "id": "list-my-private-products",
                     "name": "list_workspace_products",
                     "arguments": json.dumps({"limit": 20}),
@@ -145,10 +152,12 @@ class CrossSessionProductResumeLLM:
 
         if self.turn == 2:
             search = self.output_for(outputs, "find-prior-verification-receipt")
+            private = self.output_for(outputs, "find-own-product-private-history")
             listing = self.output_for(outputs, "list-my-private-products")
             assert search["match_count"] >= 1
             self.observed_receipt = json.dumps(search)
             assert self.initial_revision in self.observed_receipt
+            assert private["found"] is True
             own_products = listing["products"]
             matching_products = [
                 item for item in own_products if item["name"] == "Resumable Widget"
@@ -157,6 +166,9 @@ class CrossSessionProductResumeLLM:
             assert all(item["created_by_agent"] == kwargs["agent"].name for item in own_products)
             product_id = matching_products[0]["id"]
             self.product_id = product_id
+            assert product_id in private["memory"]
+            assert "OUTSIDER_PRIVATE_MEMORY_SENTINEL" not in private["memory"]
+            assert "outsider-private-widget" not in private["memory"]
             return self.result({
                 "id": "revise-widget-in-resumed-session",
                 "name": "create_or_update_workspace_product",
@@ -286,6 +298,15 @@ def test_agent_resumes_own_product_across_sessions_and_reruns_stale_verification
 
         async with sessions() as session:
             session.add_all([owner, outsider, outsider_product])
+            session.add(AgentMemoryEntry(
+                id="outsider-prior-private-memory",
+                agent_id=outsider.id,
+                session_id="outsider-old-session",
+                task="Resume Resumable Widget from an unrelated agent.",
+                context_summary="OUTSIDER_PRIVATE_MEMORY_SENTINEL product_id=outsider-private-widget",
+                response="OUTSIDER_PRIVATE_MEMORY_SENTINEL",
+                status="completed",
+            ))
             await session.commit()
 
             initial_run = await AgentOrchestrator(llm).execute(
