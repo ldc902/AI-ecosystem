@@ -1,6 +1,7 @@
 """Agent memory, agent spawning, and budget-ledger primitives."""
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from datetime import datetime, timezone
@@ -1224,6 +1225,118 @@ async def remember_workflow_turn(
         await session.flush()
     return entry
 
+_SHAREABLE_PRODUCT_CHECK_ACTIONS = frozenset({
+    "python_compile",
+    "python_tests",
+    "python_run",
+    "node_check",
+    "node_run",
+    "npm_build",
+    "html_check",
+    "node_dependency_check",
+    "openapi_check",
+    "document_check",
+    "api_smoke_test",
+})
+
+
+def _shareable_product_verification_context(tool_history: list[dict] | None) -> str:
+    """Extract bounded, non-identifying verification receipts for shared workflow memory.
+
+    Raw tool messages, arguments, product identifiers/names, file paths, source
+    contents, stdout/stderr and credentials remain in the owning agent's private
+    memory. Only a validated check action, result, immutable revision digest and
+    small execution metadata cross the workflow-memory boundary.
+    """
+    pending_calls: set[str] = set()
+    receipts: list[str] = []
+    seen: set[tuple[str, str, str, int, int | None]] = set()
+
+    for message in tool_history or []:
+        if not isinstance(message, dict):
+            continue
+        role = str(message.get("role") or "")
+        if role == "assistant":
+            calls = message.get("tool_calls")
+            if not isinstance(calls, list):
+                continue
+            for call in calls[:32]:
+                if not isinstance(call, dict):
+                    continue
+                function = call.get("function")
+                if not isinstance(function, dict):
+                    continue
+                if function.get("name") != "run_workspace_product_check":
+                    continue
+                call_id = str(call.get("id") or "").strip()
+                if call_id and len(call_id) <= 128:
+                    pending_calls.add(call_id)
+            continue
+
+        if role != "tool":
+            continue
+        call_id = str(message.get("tool_call_id") or "").strip()
+        if not call_id or call_id not in pending_calls:
+            continue
+        pending_calls.discard(call_id)
+
+        try:
+            payload = json.loads(str(message.get("content") or ""))
+        except (TypeError, ValueError, json.JSONDecodeError):
+            continue
+        if not isinstance(payload, dict):
+            continue
+
+        action = str(payload.get("action") or "")
+        status = str(payload.get("status") or "").lower()
+        digest = str(payload.get("artifact_revision_sha256") or "").lower()
+        algorithm = payload.get("artifact_fingerprint_algorithm")
+        file_count = payload.get("artifact_file_count")
+        exit_code = payload.get("exit_code")
+
+        if (
+            action not in _SHAREABLE_PRODUCT_CHECK_ACTIONS
+            or status not in {"passed", "failed", "unavailable"}
+            or algorithm != "sha256-canonical-json-v1"
+            or re.fullmatch(r"[0-9a-f]{64}", digest) is None
+            or isinstance(file_count, bool)
+            or not isinstance(file_count, int)
+            or not 0 <= file_count <= 10000
+        ):
+            continue
+        if exit_code is not None and (
+            isinstance(exit_code, bool)
+            or not isinstance(exit_code, int)
+            or not -128 <= exit_code <= 255
+        ):
+            exit_code = None
+
+        receipt_key = (digest, action, status, file_count, exit_code)
+        if receipt_key in seen:
+            continue
+        seen.add(receipt_key)
+
+        fields = [
+            f"action={action}",
+            f"status={status}",
+            f"revision_sha256={digest}",
+            f"fingerprint={algorithm}",
+            f"file_count={file_count}",
+        ]
+        if exit_code is not None:
+            fields.append(f"exit_code={exit_code}")
+        receipts.append("- " + "; ".join(fields))
+
+    if not receipts:
+        return ""
+    header = (
+        "Product verification receipts (workflow-shareable metadata only; "
+        "private product files, product identifiers/names, file paths, raw tool "
+        "transcripts, stdout/stderr and credentials are excluded):"
+    )
+    return (header + "\n" + "\n".join(receipts[-8:]))[:3600]
+
+
 async def remember_agent_turn(
     session: AsyncSession, *, agent_id: str, run_id: str, task: str,
     context: list[tuple[str, str]] | None, response: str, status: str,
@@ -1265,7 +1378,14 @@ async def remember_agent_turn(
         )
     # Capture the shareable workflow context before adding private-only
     # revision feedback or tool transcripts. Neither is exposed to collaborators.
-    shared_context_text = "\n\n".join(context_parts)[:6000]
+    verification_context = _shareable_product_verification_context(tool_history)
+    if verification_context:
+        shared_context_text = (
+            verification_context
+            + ("\n\n" + "\n\n".join(context_parts) if context_parts else "")
+        )[:6000]
+    else:
+        shared_context_text = "\n\n".join(context_parts)[:6000]
     private_context_parts = [
         f"{str(name)[:100]}: {str(value)[:4000]}"
         for name, value in (private_context_sections or [])
