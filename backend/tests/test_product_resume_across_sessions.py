@@ -167,9 +167,16 @@ class CrossSessionProductResumeLLM:
             assert all(item["created_by_agent"] == kwargs["agent"].name for item in own_products)
             product_id = matching_products[0]["id"]
             self.product_id = product_id
-            assert product_id in private["memory"]
+            matching_private_records = [
+                item for item in private.get("product_records", [])
+                if item.get("product_id") == product_id
+            ]
+            assert len(matching_private_records) == 1
+            assert matching_private_records[0]["product_name"] == "Resumable Widget"
+            assert matching_private_records[0]["revision_sha256"] == self.initial_revision
             assert "OUTSIDER_PRIVATE_MEMORY_SENTINEL" not in private["memory"]
             assert "outsider-private-widget" not in private["memory"]
+            assert "outsider-private-widget" not in json.dumps(private.get("product_records", []))
             return self.result({
                 "id": "revise-widget-in-resumed-session",
                 "name": "create_or_update_workspace_product",
@@ -307,6 +314,27 @@ def test_agent_resumes_own_product_across_sessions_and_reruns_stale_verification
                 context_summary="OUTSIDER_PRIVATE_MEMORY_SENTINEL product_id=outsider-private-widget",
                 response="OUTSIDER_PRIVATE_MEMORY_SENTINEL",
                 status="completed",
+            ))
+            session.add(AgentToolAction(
+                id="outsider-private-product-action",
+                agent_id=outsider.id,
+                agent_name=outsider.name,
+                integration_id="internal-products",
+                integration_name="Internal product workspace",
+                tool_name="create_or_update_workspace_product",
+                operation_id="create_or_update_workspace_product",
+                http_method="LOCAL",
+                path="/api/v1/products/outsider-private-widget",
+                arguments={
+                    "product_id": "outsider-private-widget",
+                    "name": "Resumable Widget",
+                },
+                result=json.dumps({
+                    "success": True,
+                    "product_id": "outsider-private-widget",
+                    "name": "Resumable Widget",
+                }),
+                status="executed",
             ))
             await session.commit()
 
