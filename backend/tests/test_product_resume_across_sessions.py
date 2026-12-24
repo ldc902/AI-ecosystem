@@ -292,6 +292,9 @@ def test_agent_resumes_own_product_across_sessions_and_reruns_stale_verification
                 session,
                 RunCreate(
                     agent_ids=[owner.id],
+                    agent_queries={
+                        owner.id: "Create a JavaScript widget and test its saved source with a Node check."
+                    },
                     connections=[],
                     session_id="widget-build-session",
                     operating_mode="unsupervised",
@@ -307,6 +310,12 @@ def test_agent_resumes_own_product_across_sessions_and_reruns_stale_verification
                 session,
                 RunCreate(
                     agent_ids=[owner.id],
+                    agent_queries={
+                        owner.id: (
+                            "Resume my saved JavaScript widget, update its implementation, compare prior "
+                            "verification evidence with the current files, and rerun the Node check if stale."
+                        )
+                    },
                     connections=[],
                     session_id="widget-resume-session",
                     operating_mode="unsupervised",
