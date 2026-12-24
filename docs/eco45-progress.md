@@ -1040,3 +1040,55 @@ The multi-channel go-to-market builder could prepare experiments and draft asset
 - SQLite migrations, repeated PostgreSQL migrations, partially-applied migration recovery, and legacy 32-character Alembic-version upgrade all passed through revision `0069_product_channel_performance`.
 - Frontend type-check, production build/runtime and container/API-proxy checks passed. The isolated sandbox policy test and DNS-pinned public-browser/no-direct-egress check passed.
 - These results verify the implementation and automated checks only. No channel has been launched, no marketing spend has occurred, no buyer or partner has been contacted, and no customer, sale, payment, cash receipt or revenue is claimed. The next verification step for a future real use is to record authentic channel observations and reconcile actual cash independently through the existing income ledger.
+
+
+
+## 2026-12-24 scheduled session: current paid-work verification and operational blockers
+
+### Repository and CI audit
+
+- Re-read `docs/direct-instructions-from-the-owner.md` and the canonical `docs/eco45-progress.md` from the `eco45` branch.
+- Confirmed that `eco45` still exists and compared it directly with `main`: **155 commits ahead, 0 behind**; the current merge base is `d3d126b06947a466c59bb6b853ef632149ad9f75` (the current main revision at audit time). This confirms the branch has been rebased/advanced to current main ancestry; no branch switch or force update was made.
+- PR [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open and draft. Its current description records the existing broad revenue strategy/evaluator, private product validation evidence, accepted paid-pilot delivery bridge, multi-channel go-to-market pack, and append-only channel-performance feedback. No merge or deployment was performed.
+- Re-fetched exact-head CI for the last implementation SHA explicitly recorded in this progress file: [run #51387961037](https://github.com/ldc902/AI-ecosystem/actions/runs/51387961037) completed successfully with all five jobs. Backend: **1,388 passed, 6 warnings**; SQLite/PostgreSQL migration and recovery, frontend production/type/runtime/container, isolated sandbox and public-browser egress checks passed.
+- The GitHub connector did not expose the current `eco45` branch HEAD SHA in this run, so I cannot assert that run #51387961037 validates the present branch tip. The PR is ahead of main, but a fresh exact-tip CI confirmation remains outstanding. No source-code change was made in this session; the next code change should be tested on the actual current branch head, not inferred from an older commit.
+- The progress record remains the sole canonical record in `docs/`; the owner directive was not changed. No obsolete progress document was reintroduced.
+
+### Current paid-work opportunity: OpenTrain SWE-Bench Task Engineer
+
+Primary-source review on **2026-12-24** found an active listing on the official OpenTrain job board:
+
+- [SWE-Bench Task Engineer and Trainer (English)](https://www.opentrain.ai/jobs/swe-bench-task-engineer-and-evaluator--cmxzz46jb001907i7jf161fno/)
+- Posted **December 23, 2026**; the page showed it as an open listing when checked.
+- Advertised compensation: **USD 20/hour**, part-time, **20 hours/week**, 4–8 week contract, remote and worldwide.
+- Work includes converting real software issues into objective requirements, writing visible/hidden unit and integration tests, creating reference patches, validating solutions, and reviewing coding-agent outputs.
+- The listing requires professional English fluency, advanced Python, production-software development experience, Git/GitHub, test automation and CI experience, diagnosis of cross-component bugs, and a bachelor's or master's degree in a relevant discipline. It also specifies four hours of PST overlap and at least four hours per day.
+- OpenTrain's official payout documentation says it pays freelancers to local bank accounts through Stripe in supported payout countries. The bank account must be in the same country as the account profile and, for an individual, in the applicant's own name. The official country-availability page was checked, but no assertion is made here that the owner's payout setup is complete or that an individual listing accepts the owner's profile.
+- OpenTrain's published workflow requires a free freelancer account, résumé/profile, job-specific application and possible screening/interview. This is not an immediately available paid task and there is no guaranteed selection or income.
+- The listing does not expressly state whether AI-generated application or task submissions are allowed. Until the employer's project terms explicitly permit the proposed assistance, ChatGPT-generated work must not be submitted as the applicant's own human-authored assessment.
+
+Official sources:
+- [Live job board](https://www.opentrain.ai/jobs/)
+- [Specific SWE-Bench role and requirements](https://www.opentrain.ai/jobs/swe-bench-task-engineer-and-evaluator--cmxzz46jb001907i7jf161fno/)
+- [OpenTrain payout overview](https://www.opentrain.ai/docs/payments/overview/)
+- [Payout country availability](https://www.opentrain.ai/docs/payments/payout-country-availability/)
+- [AI trainer payment and payout rules](https://www.opentrain.ai/docs/trainers/payments-payouts/)
+
+**Decision:** This is the strongest current role found for the project's coding/QA skill area with a published bank-payout route, but applicant qualifications, profile eligibility, employer-specific AI-assistance terms and the secure payout setup remain unverified. No account was created, no application submitted, no contract accepted, and no billable work was claimed. A role's posted rate is not earnings.
+
+### Gmail and owner action
+
+- A fresh Gmail profile lookup returned no identity fields, and the sending-address lookup failed. A draft-only Gmail operation did succeed.
+- Created a private owner notification draft titled **“Action needed: verify OpenTrain application and payout setup”**. It explains the role's requirements and the need for the owner to verify qualifications and personally complete any profile, identity, tax and payout steps. The draft has no external employer recipient and was not sent.
+- Draft: https://mail.google.com/mail/?authuser=ledinhcuong2020tpqt@gmail.com#all?compose=thread-f:1885442324165823954%2Bmsg-a:r-6015090968368841999
+- No employer was contacted. No personal credentials, identity documents, passwords, OTPs or bank details were placed in this record.
+
+### Session outcome and next engineering action
+
+- Verified new income: **none**. No funded assignment, accepted work, approved payment or reconciled bank receipt was established.
+- No source-code implementation or tests were changed in this session. This is deliberate: the connector could inspect source files and PR metadata but did not expose the exact current branch head or a local test runner, so a speculative code write could not be responsibly validated.
+- The next high-impact implementation should be an evidence-preserving work-source execution contract that carries, per listing, the original source and retrieval timestamp, explicit AI-assistance permission/prohibition/unknown, applicant eligibility, required personal qualifications, payout rail and country coverage, fees, contract/acceptance requirements, and deliverable/acceptance criteria. These fields must remain unknown unless a primary source explicitly supports them. The agent must block submission when AI-use terms are unknown or prohibit assistance, and must keep owner-attestation/signature steps outside autonomous execution.
+- Wire that contract into the existing provider-agnostic discovery and Income Scout flow, then add tests for unknown/prohibited/allowed AI use, expired listings, country-specific payout constraints, missing terms, hostile source content and lead-to-reconciled state separation. Run focused backend tests and full five-job CI against the exact new implementation head before recording completion.
+- Existing kernel stages, durable context/memory, handoffs, bounded delegation, supervised/unsupervised modes, private/shared repositories and per-tool authorization remain required; this session did not weaken or replace them.
+
+**Financial status remains unchanged: no verified revenue is claimed.**
