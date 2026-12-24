@@ -9168,7 +9168,7 @@ class AgentOrchestrator:
                                             tool_result = {
                                                 "query": private_query,
                                                 "found": bool(private_history.strip()),
-                                                "memory": private_history[:9000],
+                                                "memory": _redact_text(private_history)[:9000],
                                                 "scope": (
                                                     "Only the currently executing agent's own private memory "
                                                     "across its earlier sessions. No other agent's private memory "
