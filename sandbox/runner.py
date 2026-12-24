@@ -33,6 +33,7 @@ ACTIONS = {
     "npm_build",
     "powershell_run",
     "html_check",
+    "node_dependency_check",
 }
 GIT_ACTIONS = {
     "git_init", "git_status", "git_branches", "git_branch_create",
@@ -881,6 +882,276 @@ def _css_local_references(source: str) -> list[str]:
     return list(dict.fromkeys(references))
 
 
+_NODE_SOURCE_SUFFIXES = {".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx"}
+_NODE_RESOLUTION_SUFFIXES = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".json")
+
+
+def _javascript_tokens(source: str) -> list[tuple[str, str, int]]:
+    """Tokenize enough JavaScript syntax to locate literal module specifiers."""
+    tokens: list[tuple[str, str, int]] = []
+    index = 0
+    line = 1
+    length = len(source)
+    while index < length:
+        character = source[index]
+        if character.isspace():
+            if character == "\n":
+                line += 1
+            index += 1
+            continue
+        if index == 0 and source.startswith("#!", index):
+            end = source.find("\n", index)
+            index = length if end < 0 else end
+            continue
+        if source.startswith("//", index):
+            end = source.find("\n", index + 2)
+            index = length if end < 0 else end
+            continue
+        if source.startswith("/*", index):
+            end = source.find("*/", index + 2)
+            segment = source[index:] if end < 0 else source[index:end + 2]
+            line += segment.count("\n")
+            index = length if end < 0 else end + 2
+            continue
+        if character in {"'", '"'}:
+            quote = character
+            index += 1
+            value: list[str] = []
+            while index < length:
+                current = source[index]
+                if current == "\\" and index + 1 < length:
+                    escaped = source[index + 1]
+                    if escaped == "\n":
+                        line += 1
+                    elif escaped == "\r":
+                        if index + 2 < length and source[index + 2] == "\n":
+                            line += 1
+                            index += 1
+                    else:
+                        value.append(escaped)
+                    index += 2
+                    continue
+                if current == quote:
+                    index += 1
+                    break
+                if current == "\n":
+                    line += 1
+                value.append(current)
+                index += 1
+            tokens.append(("string", "".join(value), line))
+            continue
+        if ord(character) == 96:
+            index += 1
+            while index < length:
+                current = source[index]
+                if current == "\\" and index + 1 < length:
+                    if source[index + 1] == "\n":
+                        line += 1
+                    index += 2
+                    continue
+                if ord(current) == 96:
+                    index += 1
+                    break
+                if current == "\n":
+                    line += 1
+                index += 1
+            tokens.append(("template", "", line))
+            continue
+        if character.isalpha() or character in {"_", "$"}:
+            start = index
+            index += 1
+            while index < length and (
+                source[index].isalnum() or source[index] in {"_", "$"}
+            ):
+                index += 1
+            tokens.append(("identifier", source[start:index], line))
+            continue
+
+        previous = tokens[-1] if tokens else None
+        regex_start = (
+            previous is None
+            or (previous[0] == "punct" and previous[1] in {
+                "=", "(", "[", "{", ",", ":", ";", "!", "?", "&", "|"
+            })
+            or (previous[0] == "identifier" and previous[1] in {
+                "return", "throw", "case", "delete", "void", "typeof",
+                "instanceof", "in", "of", "yield", "await",
+            })
+        )
+        if character == "/" and regex_start:
+            index += 1
+            in_character_class = False
+            while index < length:
+                current = source[index]
+                if current == "\\" and index + 1 < length:
+                    index += 2
+                    continue
+                if current == "[":
+                    in_character_class = True
+                elif current == "]":
+                    in_character_class = False
+                elif current == "/" and not in_character_class:
+                    index += 1
+                    while index < length and source[index].isalpha():
+                        index += 1
+                    break
+                elif current == "\n":
+                    line += 1
+                    break
+                index += 1
+            tokens.append(("regex", "", line))
+            continue
+
+        tokens.append(("punct", character, line))
+        index += 1
+    return tokens
+
+
+def _javascript_module_specifiers(source: str) -> list[str]:
+    tokens = _javascript_tokens(source)
+    references: list[str] = []
+    for index, (kind, value, _line) in enumerate(tokens):
+        if kind != "identifier":
+            continue
+        next_token = tokens[index + 1] if index + 1 < len(tokens) else None
+        if value == "require":
+            if (
+                next_token is not None
+                and next_token[0] == "punct"
+                and next_token[1] == "("
+                and index + 2 < len(tokens)
+                and tokens[index + 2][0] == "string"
+            ):
+                references.append(tokens[index + 2][1])
+            continue
+        if value == "import":
+            if next_token and next_token[0] == "punct" and next_token[1] == ".":
+                continue
+            if (
+                next_token and next_token[0] == "punct" and next_token[1] == "("
+                and index + 2 < len(tokens)
+                and tokens[index + 2][0] == "string"
+            ):
+                references.append(tokens[index + 2][1])
+                continue
+            if next_token and next_token[0] == "string":
+                references.append(next_token[1])
+                continue
+        if value not in {"import", "export"}:
+            continue
+        upper = min(len(tokens), index + 130)
+        for cursor in range(index + 1, upper - 1):
+            if tokens[cursor][0] == "punct" and tokens[cursor][1] == ";":
+                break
+            if (
+                tokens[cursor][0] == "identifier"
+                and tokens[cursor][1] == "from"
+                and tokens[cursor + 1][0] == "string"
+            ):
+                references.append(tokens[cursor + 1][1])
+                break
+    return list(dict.fromkeys(references))
+
+
+def _resolve_local_node_module(
+    workspace: Path,
+    source_file: Path,
+    specifier: str,
+) -> tuple[Path | None, str | None]:
+    try:
+        parsed = urlsplit(specifier)
+    except ValueError:
+        return None, f"invalid local module specifier {specifier[:160]!r}"
+    if parsed.scheme or parsed.netloc:
+        return None, None
+    raw_path = unquote(parsed.path)
+    if not raw_path or not (
+        raw_path.startswith("./") or raw_path.startswith("../") or raw_path.startswith("/")
+    ):
+        return None, None
+    if "\x00" in raw_path or "\\" in raw_path:
+        return None, f"unsafe local module specifier {specifier[:160]!r}"
+    base = workspace / raw_path.lstrip("/") if raw_path.startswith("/") else source_file.parent / raw_path
+    try:
+        base_resolved = base.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None, f"local module path could not be resolved safely: {specifier[:160]!r}"
+    if not base_resolved.is_relative_to(workspace):
+        return None, f"local module reference escapes the product workspace: {specifier[:160]!r}"
+    candidates: list[Path] = [base_resolved]
+    if not base_resolved.suffix:
+        candidates.extend(base_resolved.with_name(base_resolved.name + suffix) for suffix in _NODE_RESOLUTION_SUFFIXES)
+        candidates.extend(base_resolved / ("index" + suffix) for suffix in _NODE_RESOLUTION_SUFFIXES)
+    for candidate in candidates:
+        try:
+            resolved = candidate.resolve()
+        except (OSError, RuntimeError, ValueError):
+            return None, f"local module path could not be resolved safely: {specifier[:160]!r}"
+        if not resolved.is_relative_to(workspace):
+            return None, f"local module reference escapes the product workspace: {specifier[:160]!r}"
+        if resolved.is_file():
+            return resolved, None
+    return None, f"missing local module target {specifier[:160]!r}"
+
+
+def _node_dependency_check_job(root: Path, raw_path: object = None) -> dict:
+    workspace = root.resolve()
+    if raw_path is not None and str(raw_path).strip():
+        relative = _safe_relative_path(raw_path)
+        if relative.suffix.casefold() not in _NODE_SOURCE_SUFFIXES:
+            raise ValueError("node_dependency_check path must point to a JavaScript or TypeScript source file.")
+        selected = workspace.joinpath(*relative.parts)
+        if not selected.is_file() or selected.is_symlink():
+            raise ValueError("The selected JavaScript/TypeScript source file does not exist in this product.")
+        source_files = [selected]
+    else:
+        ignored_directories = {"node_modules", ".git", ".next", "dist", "build", "coverage"}
+        source_files = sorted(
+            (
+                candidate for candidate in workspace.rglob("*")
+                if candidate.is_file()
+                and not candidate.is_symlink()
+                and candidate.suffix.casefold() in _NODE_SOURCE_SUFFIXES
+                and not any(part.casefold() in ignored_directories for part in candidate.relative_to(workspace).parts[:-1])
+                and candidate.resolve().is_relative_to(workspace)
+            ),
+            key=lambda candidate: candidate.as_posix(),
+        )
+    if not source_files:
+        raise ValueError("node_dependency_check requires at least one JavaScript or TypeScript source file.")
+    errors: list[str] = []
+    local_reference_count = 0
+    for source_file in source_files:
+        relative_source = source_file.relative_to(workspace).as_posix()
+        try:
+            source = source_file.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            errors.append(f"{relative_source}: could not read valid UTF-8 source.")
+            continue
+        for specifier in _javascript_module_specifiers(source):
+            if not (
+                specifier.startswith("./")
+                or specifier.startswith("../")
+                or specifier.startswith("/")
+            ):
+                continue
+            local_reference_count += 1
+            _target, error = _resolve_local_node_module(workspace, source_file, specifier)
+            if error:
+                errors.append(f"{relative_source}: {error}.")
+    errors = list(dict.fromkeys(errors))
+    summary = (
+        f"Checked {len(source_files)} JavaScript/TypeScript source file(s) and "
+        f"{local_reference_count} local module reference(s): {len(errors)} error(s)."
+    )
+    return {
+        "status": "failed" if errors else "passed",
+        "exit_code": 1 if errors else 0,
+        "stdout": summary,
+        "stderr": "\n".join(f"ERROR: {item}" for item in errors[:80])[:40_000],
+    }
+
+
 def _html_check_job(root: Path, raw_path: object = None) -> dict:
     """Check HTML structure, local files and anchor fragments without network access."""
     workspace = root.resolve()
@@ -1136,6 +1407,10 @@ async def _execute_job_as_current_user(job: dict) -> dict:
         _write_product_files(workdir, job.get("files"))
         if job.get("action") == "html_check":
             result = _html_check_job(workdir, job.get("path"))
+            result["duration_ms"] = int((time.monotonic() - started) * 1000)
+            return result
+        if job.get("action") == "node_dependency_check":
+            result = _node_dependency_check_job(workdir, job.get("path"))
             result["duration_ms"] = int((time.monotonic() - started) * 1000)
             return result
         powershell_script_path = None

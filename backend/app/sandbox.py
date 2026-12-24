@@ -34,6 +34,7 @@ SUPPORTED_ACTIONS = {
     "npm_build",
     "powershell_run",
     "html_check",
+    "node_dependency_check",
 }
 
 

@@ -730,3 +730,74 @@ def test_html_check_follows_local_css_imports_and_asset_references(tmp_path):
     assert "data:image" not in result["stderr"]
     assert "missing local CSS target '../images/hero.webp'" not in result["stderr"]
     assert "missing local CSS target '../../images/texture.png'" not in result["stderr"]
+
+
+
+def test_node_dependency_check_resolves_static_dynamic_and_commonjs_local_imports(tmp_path):
+    (tmp_path / "src" / "utils").mkdir(parents=True)
+    (tmp_path / "components").mkdir()
+    (tmp_path / "src" / "main.ts").write_text(
+        """// import './missing-comment.js'
+import React from "react";
+import type { Theme } from "./theme";
+export { format } from "./utils/index.js";
+const lazy = import("../components/Lazy");
+const config = require("./config");
+const example = "require('./missing-string.js')";
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "src" / "theme.ts").write_text("export type Theme = string;", encoding="utf-8")
+    (tmp_path / "src" / "utils" / "index.js").write_text("export const format = value => value;", encoding="utf-8")
+    (tmp_path / "components" / "Lazy.tsx").write_text("export default function Lazy() { return null; }", encoding="utf-8")
+    (tmp_path / "src" / "config.json").write_text('{"mode":"test"}', encoding="utf-8")
+
+    result = runner._node_dependency_check_job(tmp_path)
+
+    assert result["status"] == "passed"
+    assert "4 local module reference(s)" in result["stdout"]
+    assert "missing-comment.js" not in result["stderr"]
+    assert "missing-string.js" not in result["stderr"]
+
+
+def test_node_dependency_check_reports_missing_modules_and_workspace_escapes(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.js").write_text(
+        """import "./missing.js";
+const outside = require("../../outside.js");
+import React from "react";
+import Alias from "@/components/Alias";
+""",
+        encoding="utf-8",
+    )
+
+    result = runner._node_dependency_check_job(tmp_path)
+
+    assert result["status"] == "failed"
+    assert "missing local module target './missing.js'" in result["stderr"]
+    assert "escapes the product workspace" in result["stderr"]
+    assert "react" not in result["stderr"]
+    assert "@/components/Alias" not in result["stderr"]
+
+
+def test_node_dependency_check_supports_selected_files_and_rejects_invalid_paths(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.ts").write_text('import "./module";', encoding="utf-8")
+    (tmp_path / "src" / "module.ts").write_text("export const value = 1;", encoding="utf-8")
+
+    result = runner._node_dependency_check_job(tmp_path, "src/main.ts")
+    assert result["status"] == "passed"
+    assert "1 JavaScript/TypeScript source file(s)" in result["stdout"]
+
+    with pytest.raises(ValueError, match="JavaScript or TypeScript"):
+        runner._node_dependency_check_job(tmp_path, "README.md")
+
+    with pytest.raises(ValueError, match="does not exist"):
+        runner._node_dependency_check_job(tmp_path, "src/missing.ts")
+
+
+def test_node_dependency_check_is_a_supported_backend_sandbox_action():
+    from app.sandbox import SUPPORTED_ACTIONS
+
+    assert "node_dependency_check" in SUPPORTED_ACTIONS
+    assert "node_dependency_check" in runner.ACTIONS
