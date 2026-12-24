@@ -14679,43 +14679,28 @@ def test_agent_completes_product_create_check_revise_recheck_lifecycle(monkeypat
                 assert checks[0]["status"] == "passed"
                 self.initial_revision = checks[0]["artifact_revision_sha256"]
                 return self.result({
-                    "id": "suppress-same-revision-check",
-                    "name": "run_workspace_product_check",
+                    "id": "revise-existing-product",
+                    "name": "create_or_update_workspace_product",
                     "arguments": json.dumps({
                         "product_id": products[0]["product_id"],
-                        "action": "node_check",
-                        "path": "app.js",
+                        "name": "Revision Lifecycle Widget",
+                        "description": "The revised widget after a feature update.",
+                        "files": {
+                            "app.js": (
+                                "export const version = 'two';\\n"
+                                "export const label = 'updated';\\n"
+                                "console.log(label);\\n"
+                            ),
+                        },
                     }),
                 })
 
             if self.turn == 4:
-                duplicate_results = [
-                    item for item in outputs
-                    if item.get("duplicate") is True
-                    and item.get("executed") is False
-                ]
-                assert duplicate_results
-                assert len(products) == 1
+                assert len(products) == 2
                 assert len(checks) == 1
                 assert checks[0]["artifact_revision_sha256"] == self.initial_revision
-                # Update first, then check the changed revision, then read history.
+                # The same action/path is valid again because the saved source revision changed.
                 return self.result([
-                    {
-                        "id": "revise-existing-product",
-                        "name": "create_or_update_workspace_product",
-                        "arguments": json.dumps({
-                            "product_id": products[0]["product_id"],
-                            "name": "Revision Lifecycle Widget",
-                            "description": "The revised widget after a feature update.",
-                            "files": {
-                                "app.js": (
-                                    "export const version = 'two';\\n"
-                                    "export const label = 'updated';\\n"
-                                    "console.log(label);\\n"
-                                ),
-                            },
-                        }),
-                    },
                     {
                         "id": "recheck-final-product-revision",
                         "name": "run_workspace_product_check",
@@ -14734,37 +14719,6 @@ def test_agent_completes_product_create_check_revise_recheck_lifecycle(monkeypat
                         }),
                     },
                 ])
-
-            if self.turn == 5:
-                assert len(checks) == 2
-                assert checks[-1]["artifact_revision_sha256"] != self.initial_revision
-                assert len(histories) == 1
-                current_history = histories[-1]
-                assert current_history["check_count"] == 2
-                matching = [
-                    item for item in current_history["checks"]
-                    if item["matches_current_revision"] is True
-                ]
-                stale = [
-                    item for item in current_history["checks"]
-                    if item["matches_current_revision"] is False
-                ]
-                assert len(matching) == 1
-                assert len(stale) == 1
-                assert matching[0]["result_status"] == "passed"
-                assert stale[0]["result_status"] == "passed"
-                self.observed_history.append(current_history)
-                return {
-                    "tool_calls": [],
-                    "content": (
-                        "The product was created, tested, revised, and tested again. "
-                        "The first passing check is stale; the final passing check matches the current product revision."
-                    ),
-                    "assistant_message": {
-                        "role": "assistant",
-                        "content": "Product verification lifecycle completed.",
-                    },
-                }
 
             raise AssertionError(f"Unexpected LLM turn: {self.turn}")
 
@@ -14815,7 +14769,7 @@ def test_agent_completes_product_create_check_revise_recheck_lifecycle(monkeypat
             )
 
             assert run.status == "completed", run.result
-            assert llm.turn == 5
+            assert llm.turn == 4
             assert all(
                 "get_workspace_product_check_history" in tool_set
                 for tool_set in llm.tool_sets
@@ -14834,17 +14788,6 @@ def test_agent_completes_product_create_check_revise_recheck_lifecycle(monkeypat
             assert len(sandbox_calls) == 2
             assert "version = 'one'" in sandbox_calls[0]["files"]["app.js"]
             assert "version = 'two'" in sandbox_calls[1]["files"]["app.js"]
-            assert len(llm.observed_history) == 1
-            assert len(llm.observed_history[0]["checks"]) == 2
-            assert sum(
-                item["matches_current_revision"] is False
-                for item in llm.observed_history[0]["checks"]
-            ) == 1
-            assert sum(
-                item["matches_current_revision"] is True
-                for item in llm.observed_history[0]["checks"]
-            ) == 1
-
             actions = list((await session.scalars(
                 select(AgentToolAction).where(
                     AgentToolAction.run_id == run.id,
@@ -14854,7 +14797,7 @@ def test_agent_completes_product_create_check_revise_recheck_lifecycle(monkeypat
             operation_names = [item.tool_name for item in actions]
             assert operation_names.count("create_or_update_workspace_product") == 2
             assert operation_names.count("run_workspace_product_check") == 2
-            assert operation_names.count("get_workspace_product_check_history") == 2
+            assert operation_names.count("get_workspace_product_check_history") == 1
             check_actions = [
                 item for item in actions
                 if item.tool_name == "run_workspace_product_check"
@@ -14864,6 +14807,20 @@ def test_agent_completes_product_create_check_revise_recheck_lifecycle(monkeypat
                 item.arguments.get("artifact_revision_sha256")
                 for item in check_actions
             )
+            history_action = next(
+                item for item in actions
+                if item.tool_name == "get_workspace_product_check_history"
+            )
+            final_history = json.loads(history_action.result)
+            assert final_history["check_count"] == 2
+            assert sum(
+                item["matches_current_revision"] is False
+                for item in final_history["checks"]
+            ) == 1
+            assert sum(
+                item["matches_current_revision"] is True
+                for item in final_history["checks"]
+            ) == 1
 
         await engine.dispose()
 
@@ -14912,5 +14869,12 @@ def test_completed_product_check_fingerprint_is_bound_to_its_saved_revision():
         {**arguments, "_artifact_revision_sha256": new_revision},
     )
 
+    same_revision_fingerprint = _tool_call_fingerprint(
+        "run_workspace_product_check",
+        {**arguments, "_artifact_revision_sha256": old_revision},
+    )
+
+    assert old_fingerprint == same_revision_fingerprint
     assert old_fingerprint in completed
+    assert new_fingerprint != old_fingerprint
     assert new_fingerprint not in completed
