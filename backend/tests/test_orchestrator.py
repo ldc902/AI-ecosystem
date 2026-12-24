@@ -14378,13 +14378,22 @@ def test_agent_prospect_write_is_blocked_without_explicit_owner_confirmation():
             run = await AgentOrchestrator(UnconfirmedProspectLLM()).execute(
                 session, RunCreate(agent_ids=[agent.id], operating_mode="unsupervised")
             )
-            assert run.status == "completed", run.result
+            assert run.status == "partial", run.result
+            assert "No prospect stage was saved" in run.result
             events = list((await session.scalars(
                 select(WorkspaceProductProspectStageEvent).where(
                     WorkspaceProductProspectStageEvent.product_id == product.id
                 )
             )).all())
             assert events == []
+            actions = list((await session.scalars(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.tool_name == "record_workspace_product_prospect_stage",
+                )
+            )).all())
+            assert len(actions) == 1
+            assert actions[0].status == "blocked"
         await engine.dispose()
 
     asyncio.run(scenario())
