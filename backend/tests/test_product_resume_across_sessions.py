@@ -75,6 +75,7 @@ class CrossSessionProductResumeLLM:
         outputs = self.outputs(kwargs)
 
         required_tools = {
+            "search_agent_private_memory",
             "search_workflow_memory",
             "list_workspace_products",
             "create_or_update_workspace_product",
