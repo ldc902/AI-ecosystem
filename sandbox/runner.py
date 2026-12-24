@@ -2171,9 +2171,13 @@ def _api_validate_schema_value(document: dict, schema: object, value: object, co
     if is_oas30:
         if isinstance(schema, bool):
             return [f"{context}: boolean schemas are not supported by OpenAPI 3.0."]
+        # Nullable is an OpenAPI 3.0 schema extension and must also be applied
+        # inside component schemas reached through local references.
+        validation_document = _api_oas30_nullable_schema(document)
         effective_schema = _api_oas30_nullable_schema(schema)
         validator_type = Draft4Validator
     else:
+        validation_document = document
         effective_schema = schema
         validator_type = Draft202012Validator
     try:
@@ -2182,7 +2186,7 @@ def _api_validate_schema_value(document: dict, schema: object, value: object, co
         specification = DRAFT4 if is_oas30 else DRAFT202012
         registry = Registry().with_resource(
             base_uri,
-            Resource.from_contents(document, default_specification=specification),
+            Resource.from_contents(validation_document, default_specification=specification),
         )
         # A case's schema is a nested object, not the OpenAPI document root.
         # Make local fragment references absolute so they resolve against the

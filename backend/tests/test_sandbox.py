@@ -1508,10 +1508,22 @@ def test_api_smoke_test_applies_openapi_30_nullable_schema_semantics():
         "info": {"title": "Nullable API", "version": "1.0"},
         "paths": {},
     }
+    document["components"] = {
+        "schemas": {
+            "NullableText": {"type": "string", "nullable": True},
+        }
+    }
     schema = {"type": "string", "nullable": True}
+    referenced_schema = {"$ref": "#/components/schemas/NullableText"}
 
     assert runner._api_validate_schema_value(document, schema, None, "nullable field") == []
     assert runner._api_validate_schema_value(document, schema, 42, "nullable field")
+    assert runner._api_validate_schema_value(
+        document, referenced_schema, None, "referenced nullable field"
+    ) == []
+    assert runner._api_validate_schema_value(
+        document, referenced_schema, 42, "referenced nullable field"
+    )
 
 
 
