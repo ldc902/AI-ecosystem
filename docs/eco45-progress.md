@@ -4,7 +4,7 @@
 **Active branch:** `eco45`  
 **Base branch:** `main`  
 **Base revision:** `d3d126b06947a466c59bb6b853ef632149ad9f75`  
-**Implementation head covered by this status:** `eb1a7b308876f5516494dbedd798f7171825766f`
+**Implementation head covered by this status:** `550b4c567a4f5c16b8c617e2b7b7866c761fe0a5`
 
 This is the single current progress record. The mandatory [owner directive](direct-instructions-from-the-owner.md) is preserved unchanged and remains authoritative. Earlier dated progress entries have been consolidated into this current status; the full implementation history remains available in Git. The `docs/` directory contains only the owner directive and this canonical progress record.
 
@@ -105,6 +105,9 @@ The task-wide capability summary is verified before the first tool call and in t
 - Diagnostic assertions for missing test-harness results: [f83a839](https://github.com/ldc902/AI-ecosystem/commit/f83a8399b6194fe29dafcac7d116137eba776abb)
 - Corrected the orchestrator test's flattened tool-call contract: [0fb08b1](https://github.com/ldc902/AI-ecosystem/commit/0fb08b1cae1d2ed0d867ac15c52698996ee31276)
 - Added the missing validator import and pytest fixture injection: [687ba66](https://github.com/ldc902/AI-ecosystem/commit/687ba6680659a49ba4c96719d9878283f1e1c555), [eb1a7b3](https://github.com/ldc902/AI-ecosystem/commit/eb1a7b308876f5516494dbedd798f7171825766f)
+- Full resumed builder/re-review cycle: [8af078b](https://github.com/ldc902/AI-ecosystem/commit/8af078b0d037337251622d290e2f341a0ca40d77)
+- Queued-run lease claim and fresh QA listing on resume: [5a93363](https://github.com/ldc902/AI-ecosystem/commit/5a933630fd232a3213d95ed9a3feff2c1aae0b56), [92f72a8](https://github.com/ldc902/AI-ecosystem/commit/92f72a8f7d5bd07d1600c0c972b1773ae5124b04)
+- Supervisor resume trace and substantive approval-format correction: [4387363](https://github.com/ldc902/AI-ecosystem/commit/438736386f15ce8ef60cc3a578d66785d428177c), [550b4c5](https://github.com/ldc902/AI-ecosystem/commit/550b4c567a4f5c16b8c617e2b7b7866c761fe0a5)
 
 The integrated supervised-workflow regression exercises an ordinary builder agent and an independent QA agent:
 
@@ -125,7 +128,22 @@ The handoff remains read-only and preserves the original private product. The re
 - Only fully read files by the explicitly selected recipient are summarized. Supervisor evidence contains file paths, hashes, counts and agent identities, not private product IDs or source contents.
 - The regression checks that the reviewer read app.js, app.test.js and the manifest; that each audit receipt contains metadata only; that the supervisor sees the matching revision and snapshot digests; and that outsider and direct-private-product access remain blocked.
 
-**Current acceptance boundary:** the integration test verifies that the owner decision queues a revision for the exact builder and recomputes its downstream reviewer. It does not yet execute the resumed builder run or verify a second build/review/approval cycle. That is the next increment, rather than claiming the revision loop is already end-to-end complete. No database migration, broader agent grant, external publication, communication, purchase, payment or deployment was introduced.
+### Resumed revision, independent re-review and final owner approval
+
+The same regression now exercises the entire supervised revision loop, not only the initial revision queue:
+
+1. The owner rejects the first supervisor review and supplies actionable feedback. The decision endpoint queues the workflow with the exact builder ID as the direct target and the downstream QA agent in the recomputation scope.
+2. The queued worker claims the run using the production queued-run ID and lease-token contract.
+3. The builder updates the **same private product** with the corrected wrong-answer response and runs the behavior test against that updated product revision.
+4. The builder creates a second immutable, read-only handoff for the same named QA recipient.
+5. QA starts a fresh resumed review, lists the available snapshot, and reads the updated source, behavior test and new provenance manifest. It confirms the new snapshot digest differs from the first revision and the corrected behavior is present.
+6. The independent supervisor receives the second server-verified inspection evidence and returns a substantive APPROVE decision. The owner’s final approval completes the same workflow.
+
+The test confirms that the original read-only snapshot remains unchanged, the revised snapshot matches the updated private product, both handoffs target the same selected reviewer, and the second review does not rely on the first approval evidence.
+
+**Execution boundary:** the resumed cycle's product check uses a deterministic sandbox result stub inside the integration test to focus on workflow state, immutable handoff, audit evidence and review routing. The same exact-head CI also passes a separate real Docker-worker round trip that executes generated Node syntax/behavior code in the network-disabled worker; it is not a claim that this entire second-pass review test itself runs its revised product in Docker. No external publication or deployment occurs.
+
+CI success for this regression demonstrates the complete supervised build/revise/re-review/owner-approval workflow in the test harness, while provider-backed actions, external deployment and received income remain outside its scope.
 ## Recent UI increment: per-agent connector revocation
 
 The connector permission editor now has a confirmation-protected **Revoke all access** action for each agent/service pair.
@@ -138,13 +156,13 @@ The connector permission editor now has a confirmation-protected **Revoke all ac
 
 ## Verification and release state
 
-- Exact implementation head [eb1a7b3](https://github.com/ldc902/AI-ecosystem/commit/eb1a7b308876f5516494dbedd798f7171825766f) passed push workflow [#51826358683](https://github.com/ldc902/AI-ecosystem/actions/runs/51826358683) and pull-request workflow [#51826362983](https://github.com/ldc902/AI-ecosystem/actions/runs/51826362983).
-- Backend: **1,493 passed, 6 warnings in 87.77 seconds** on the push workflow; **1,493 passed, 6 warnings in 64.17 seconds** on the pull-request workflow. The newly integrated handoff/review/revision-routing test passed.
-- SQLite migrations, repeated PostgreSQL migrations, partial-migration recovery and legacy Alembic-version upgrade all passed.
-- The isolated sandbox job passed its worker-policy test and the real orchestrator-to-worker product execution scenario (**1 test passed in 5.84 seconds**).
+- Exact implementation head [550b4c5](https://github.com/ldc902/AI-ecosystem/commit/550b4c567a4f5c16b8c617e2b7b7866c761fe0a5) passed push workflow [#51830050239](https://github.com/ldc902/AI-ecosystem/actions/runs/51830050239) and pull-request workflow [#51830055918](https://github.com/ldc902/AI-ecosystem/actions/runs/51830055918). All five PR jobs completed successfully.
+- Backend: **1,493 passed, 6 warnings in 84.61 seconds** on push and **1,493 passed, 6 warnings in 58.66 seconds** on the pull-request workflow. This includes the complete resumed builder/re-review/approval integration regression.
+- SQLite migrations, repeated PostgreSQL migrations, partial-migration recovery and legacy Alembic-version upgrade passed.
+- The isolated sandbox job passed its worker-policy test and the real orchestrator-to-worker product execution scenario (**1 test passed in 4.68 seconds**).
 - The isolated public-browser DNS-pinning/no-direct-egress smoke test passed.
-- Frontend type-check, production build and runtime/container checks were skipped by changed-component detection on this backend/orchestrator-only increment; they are not counted as checks for this exact head.
-- One superseded intermediate run stopped on a missing pytest fixture in the new test. The fixture was added before the exact-head workflows above; both exact-head runs passed. No production behavior was changed in that correction.
+- The pull-request workflow's frontend type-check, production build, runtime/API rewrite smoke test, standalone Docker build and container/API proxy smoke test all passed on the exact code head.
+- Several earlier iterations of the expanded test exposed test-harness sequencing/format issues and a pre-existing timing-sensitive concurrency assertion. Those test issues were diagnosed and corrected; the exact-head push and PR workflows above both passed in full. Production review-gate validation was not weakened.
 - The owner directive remains unchanged. The docs/ directory contains exactly the owner directive and this single canonical progress record; earlier progress records remain consolidated.
 - Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against main. It has not been merged or deployed.
 
