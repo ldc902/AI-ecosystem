@@ -216,6 +216,7 @@ from app.products import (
     validate_product_name,
 )
 from app.run_deliverables import router as run_deliverables_router
+from app.connector_verification import router as connector_verification_router
 
 
 DEFAULT_PROVIDERS = [
@@ -980,6 +981,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.include_router(run_deliverables_router)
+app.include_router(connector_verification_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins,
