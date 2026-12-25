@@ -78,7 +78,7 @@ def test_product_handoff_creates_a_revision_pinned_subset_snapshot_and_keeps_sou
         )
         query = (
             "Build the Market Research Kit and explicitly share a read-only snapshot "
-            "with Agent Beta only. Do not share it with Agent Gamma."
+            "with Agent Beta only."
         )
 
         async with sessions() as session:
