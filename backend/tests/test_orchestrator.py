@@ -15188,7 +15188,7 @@ def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_ro
                     )
                     assert "Independent QA review: REVISE" in candidate
                     assert "app.js line 1" in candidate
-                    assert "artifact_revision_sha256" in candidate
+                    assert self.handoff_result["artifact_revision_sha256"] in candidate
                     return self.review_response
             return await super().complete(
                 agent=agent,
