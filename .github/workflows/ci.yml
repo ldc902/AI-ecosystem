@@ -769,10 +769,17 @@ jobs:
           container = "ai-ecosystem-orchestrator-sandbox-ci"
           jobs_root = Path(os.environ["RUNNER_TEMP"]) / "eco45-orchestrator-sandbox-jobs"
           jobs_root.mkdir(parents=True, exist_ok=True)
-          for directory in (jobs_root, jobs_root / "inbox", jobs_root / "processing", jobs_root / "outbox", jobs_root / "repositories"):
+          directories = (
+              jobs_root,
+              jobs_root / "inbox",
+              jobs_root / "processing",
+              jobs_root / "outbox",
+              jobs_root / "repositories",
+          )
+          for directory in directories:
               directory.mkdir(parents=True, exist_ok=True)
-              subprocess.run(["sudo", "chown", "0:10001", str(directory)], check=True)
               directory.chmod(0o770)
+          subprocess.run(["sudo", "chown", "-R", "0:10001", str(jobs_root)], check=True)
 
           run = [
               "docker", "run", "--detach", "--name", container,
