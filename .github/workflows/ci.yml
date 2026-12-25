@@ -746,6 +746,95 @@ jobs:
               subprocess.run(["docker", "volume", "rm", "-f", volume], capture_output=True)
           PY
 
+
+      - name: Set up Python for orchestrator sandbox integration
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend dependencies for orchestrator sandbox integration
+        run: python -m pip install -r backend/requirements.txt
+      - name: Verify the general-purpose agent against the real isolated sandbox worker
+        env:
+          APP_ENV: development
+          SANDBOX_ENABLED: "true"
+          SANDBOX_TIMEOUT_SECONDS: "35"
+        run: |
+          python - <<'PY'
+          import os
+          import subprocess
+          import sys
+          import time
+          from pathlib import Path
+
+          container = "ai-ecosystem-orchestrator-sandbox-ci"
+          jobs_root = Path(os.environ["RUNNER_TEMP"]) / "eco45-orchestrator-sandbox-jobs"
+          jobs_root.mkdir(parents=True, exist_ok=True)
+          for directory in (jobs_root, jobs_root / "inbox", jobs_root / "processing", jobs_root / "outbox", jobs_root / "repositories"):
+              directory.mkdir(parents=True, exist_ok=True)
+              subprocess.run(["sudo", "chown", "0:10001", str(directory)], check=True)
+              directory.chmod(0o770)
+
+          run = [
+              "docker", "run", "--detach", "--name", container,
+              "--network", "none",
+              "--read-only",
+              "--user", "0:10001",
+              "--cap-drop", "ALL",
+              "--cap-add", "SETGID",
+              "--cap-add", "SETUID",
+              "--security-opt", "no-new-privileges:true",
+              "--memory", "768m",
+              "--cpus", "1.0",
+              "--pids-limit", "96",
+              "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=512m",
+              "--volume", f"{jobs_root}:/jobs",
+              "ai-ecosystem-sandbox",
+          ]
+          try:
+              subprocess.run(run, check=True, capture_output=True, text=True)
+              heartbeat_check = (
+                  "from pathlib import Path; import time; "
+                  "p=Path('/jobs/runner.heartbeat'); "
+                  "assert p.exists() and time.time()-p.stat().st_mtime < 12"
+              )
+              deadline = time.time() + 45
+              while time.time() < deadline:
+                  health = subprocess.run(
+                      ["docker", "exec", container, "python", "-c", heartbeat_check],
+                      capture_output=True,
+                  )
+                  if health.returncode == 0:
+                      break
+                  time.sleep(0.5)
+              else:
+                  subprocess.run(["docker", "logs", container], check=False)
+                  raise RuntimeError("Sandbox worker did not become healthy for the orchestrator integration.")
+
+              environment = os.environ.copy()
+              environment.update({
+                  "SANDBOX_ENABLED": "true",
+                  "SANDBOX_JOBS_PATH": str(jobs_root),
+                  "SANDBOX_TIMEOUT_SECONDS": "35",
+                  "AI_ECOSYSTEM_REAL_SANDBOX_TEST": "1",
+                  "DATABASE_URL": "sqlite+aiosqlite:///./eco45-sandbox-orchestrator-ci.db",
+              })
+              test = subprocess.run(
+                  [
+                      "sudo", "-E", sys.executable, "-m", "pytest", "-q",
+                      "tests/test_orchestrator.py::test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one_run",
+                  ],
+                  cwd="backend",
+                  env=environment,
+                  text=True,
+              )
+              if test.returncode != 0:
+                  subprocess.run(["docker", "logs", container], check=False)
+                  raise SystemExit(test.returncode)
+              print("The general-purpose agent completed the real sandbox worker round-trip.")
+          finally:
+              subprocess.run(["docker", "rm", "--force", container], capture_output=True)
+          PY
+
   browser:
     name: Isolated public browser smoke test
     needs: changes
