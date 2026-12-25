@@ -30,6 +30,7 @@ from app.orchestrator import (
     _current_saved_enabled_workflow_agent_ids,
     _list_shared_repositories_for_agent,
 )
+from app.products import MAX_PRODUCT_FILES
 from app.schemas import WorkspaceRepositoryFilesUpload
 
 
@@ -865,6 +866,107 @@ def test_product_handoff_recipient_revocation_is_owner_authorized_and_preserves_
 
     asyncio.run(scenario())
 
+
+
+
+def test_handoff_accepts_maximum_manifest_bounded_file_count_and_rejects_one_more():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        owner = _agent("handoff-bounds-owner", "Agent Alpha")
+        recipient = _agent("handoff-bounds-recipient", "Agent Beta")
+        outsider = _agent("handoff-bounds-outsider", "Agent Gamma")
+        valid_files = {
+            f"src/module_{index:03d}.txt": f"module-{index}-" + ("x" * 20_000)
+            for index in range(MAX_PRODUCT_FILES - 1)
+        }
+        valid_product = WorkspaceProduct(
+            id="handoff-max-file-count-product",
+            name="Maximum File Count Kit",
+            description="A valid handoff with the maximum source-file count.",
+            files=valid_files,
+            created_by_agent_id=owner.id,
+            created_by_agent_name=owner.name,
+        )
+        invalid_files = {
+            f"src/overflow_{index:03d}.txt": "x"
+            for index in range(MAX_PRODUCT_FILES)
+        }
+        invalid_product = WorkspaceProduct(
+            id="handoff-overflow-file-count-product",
+            name="Overflow File Count Kit",
+            description="This handoff cannot fit its required manifest.",
+            files=invalid_files,
+            created_by_agent_id=owner.id,
+            created_by_agent_name=owner.name,
+        )
+
+        async with sessions() as session:
+            session.add_all([
+                owner, recipient, outsider, valid_product, invalid_product,
+            ])
+            await session.commit()
+
+            valid_query = (
+                "Share the Maximum File Count Kit with Agent Beta as a "
+                "read-only product handoff."
+            )
+            result = await create_product_handoff_snapshot(
+                session,
+                **_handoff_args(owner, valid_product, recipient, outsider, valid_query),
+            )
+            assert result["status"] == "shared"
+            assert result["file_count"] == MAX_PRODUCT_FILES - 1
+
+            repository_files = list((await session.scalars(
+                select(WorkspaceRepositoryFile).where(
+                    WorkspaceRepositoryFile.repository_id == result["repository_id"]
+                )
+            )).all())
+            assert len(repository_files) == MAX_PRODUCT_FILES
+            manifest_row = next(
+                row for row in repository_files
+                if row.path == HANDOFF_MANIFEST_PATH
+            )
+            manifest = json.loads(bytes(manifest_row.data).decode("utf-8"))
+            assert manifest["file_count"] == MAX_PRODUCT_FILES - 1
+            assert len(manifest["files"]) == MAX_PRODUCT_FILES - 1
+            assert sum(int(row.size_bytes or 0) for row in repository_files) <= 3_000_000
+
+            for entry in manifest["files"]:
+                row = next(item for item in repository_files if item.path == entry["path"])
+                assert row.size_bytes == entry["size_bytes"]
+                assert hashlib.sha256(bytes(row.data)).hexdigest() == entry["sha256"]
+
+            invalid_query = (
+                "Share the Overflow File Count Kit with Agent Beta as a "
+                "read-only product handoff."
+            )
+            with pytest.raises(ValueError, match="at most"):
+                await create_product_handoff_snapshot(
+                    session,
+                    agent=owner,
+                    product=invalid_product,
+                    recipient_agent_ids=[recipient.id],
+                    current_workflow_agent_ids={owner.id, recipient.id, outsider.id},
+                    saved_enabled_workflow_agent_ids={owner.id, recipient.id, outsider.id},
+                    owner_authorization_query=invalid_query,
+                )
+
+            handoff_manifests = list((await session.scalars(
+                select(WorkspaceRepositoryFile).where(
+                    WorkspaceRepositoryFile.agent_id == owner.id,
+                    WorkspaceRepositoryFile.path == HANDOFF_MANIFEST_PATH,
+                    WorkspaceRepositoryFile.source_type == HANDOFF_MANIFEST_SOURCE_TYPE,
+                )
+            )).all())
+            assert len(handoff_manifests) == 1
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
 
 def test_removed_workflow_member_cannot_resume_access_to_an_earlier_handoff():
     async def scenario():
