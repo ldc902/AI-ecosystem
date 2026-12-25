@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+import os
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -446,6 +447,13 @@ def test_every_agent_receives_and_can_execute_business_unit_economics():
 
 
 def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one_run(monkeypatch):
+    real_sandbox_mode = os.environ.get("AI_ECOSYSTEM_REAL_SANDBOX_TEST") == "1"
+    if real_sandbox_mode:
+        from app.config import settings
+
+        assert settings.sandbox_enabled is True
+        assert settings.sandbox_jobs_path
+
     class MixedBusinessAndBuildLLM:
         def __init__(self):
             self.turn = 0
@@ -597,6 +605,13 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
                 and item.get("status") == "passed"
             )
             assert verification["exit_code"] == 0
+            assert verification["stderr"] == ""
+            if real_sandbox_mode:
+                assert re.fullmatch(
+                    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+                    verification["job_id"],
+                )
+                assert verification["duration_ms"] >= 0
             return {
                 "tool_calls": [],
                 "content": (
@@ -632,25 +647,26 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
         llm = MixedBusinessAndBuildLLM()
         sandbox_calls = []
 
-        async def fake_product_sandbox(files, action, path):
-            sandbox_calls.append({
-                "files": dict(files),
-                "action": action,
-                "path": path,
-            })
-            return {
-                "status": "passed",
-                "exit_code": 0,
-                "stdout": "Node.js syntax check passed for app.js.",
-                "stderr": "",
-                "duration_ms": 12,
-                "action": action,
-            }
+        if not real_sandbox_mode:
+            async def fake_product_sandbox(files, action, path):
+                sandbox_calls.append({
+                    "files": dict(files),
+                    "action": action,
+                    "path": path,
+                })
+                return {
+                    "status": "passed",
+                    "exit_code": 0,
+                    "stdout": "Node.js syntax check passed for app.js.",
+                    "stderr": "",
+                    "duration_ms": 12,
+                    "action": action,
+                }
 
-        monkeypatch.setattr(
-            "app.orchestrator.run_product_sandbox",
-            fake_product_sandbox,
-        )
+            monkeypatch.setattr(
+                "app.orchestrator.run_product_sandbox",
+                fake_product_sandbox,
+            )
 
         async with sessions() as session:
             session.add(agent)
@@ -688,11 +704,14 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
             assert "Language Quest" in product.files["index.html"]
             assert "operating profit" in run.result
             assert "JavaScript syntax check passed" in run.result
-            assert sandbox_calls == [{
-                "files": product.files,
-                "action": "node_check",
-                "path": "app.js",
-            }]
+            if real_sandbox_mode:
+                assert sandbox_calls == []
+            else:
+                assert sandbox_calls == [{
+                    "files": product.files,
+                    "action": "node_check",
+                    "path": "app.js",
+                }]
 
             assert run.steps
             work_step = next(step for step in run.steps if step.phase == "work")
