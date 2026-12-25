@@ -4,7 +4,7 @@
 **Active branch:** `eco45`  
 **Base branch:** `main`  
 **Base revision:** `d3d126b06947a466c59bb6b853ef632149ad9f75`  
-**Implementation head covered by this status:** `9cf18368013e04e3203cc47d9ede9480b801d324`
+**Implementation head covered by this status:** `f2041090e758ab1335f1a4cd6251a4cc585c4f57`
 
 This is the single current progress record. The mandatory [owner directive](direct-instructions-from-the-owner.md) is preserved unchanged and remains authoritative. Earlier dated progress entries have been consolidated into this current status; the full implementation history remains available in Git. The `docs/` directory contains only the owner directive and this canonical progress record.
 
@@ -57,32 +57,45 @@ The universal agent kernel now receives one aggregate view of capability coverag
 
 This is a shared kernel/orchestrator improvement: the same whole-task coverage mechanism applies to every agent and every workflow rather than adding a feature for one commercial or professional domain.
 
-## Integrated cross-domain execution regression
+## Integrated cross-domain execution and real sandbox regression
 
 **Commits:**
-- End-to-end test enhancement: [`202d54f`](https://github.com/ldc902/AI-ecosystem/commit/202d54f3cafb4ec1b39ee483c946fca3de3a87bb)
-- Corrected test-schema assertion: [`9cf1836`](https://github.com/ldc902/AI-ecosystem/commit/9cf18368013e04e3203cc47d9ede9480b801d324)
+- Initial end-to-end scenario: [202d54f](https://github.com/ldc902/AI-ecosystem/commit/202d54f3cafb4ec1b39ee483c946fca3de3a87bb)
+- Normal/real worker test modes: [18ce49a](https://github.com/ldc902/AI-ecosystem/commit/18ce49a3801bc46ede3e864841470acdac7074c4)
+- CI worker round-trip: [cd87c84](https://github.com/ldc902/AI-ecosystem/commit/cd87c84192ddb620dcbe90a9b54ed14d0ac1d58c)
+- Shared job-directory ownership setup: [4c6ebe2](https://github.com/ldc902/AI-ecosystem/commit/4c6ebe260e90b441a62b2e3a5893eb88d33d8f37)
+- Generated JavaScript behavior checks: [6fff67a](https://github.com/ldc902/AI-ecosystem/commit/6fff67a6d308f9957add458b37d2149f00006771)
+- Product-revision evidence assertions: [f204109](https://github.com/ldc902/AI-ecosystem/commit/f2041090e758ab1335f1a4cd6251a4cc585c4f57)
 
-Strengthened the real `AgentOrchestrator` integration scenario for a single ordinary agent executing across multiple domains in one run:
+The integrated scenario exercises one ordinary research-profile agent across finance, analysis, software construction and verification in a single AgentOrchestrator run:
 
-1. The agent calculates business unit economics from supplied assumptions.
-2. It creates a four-file interactive application product in the agent's workspace.
-3. It invokes the product-check operation for the generated JavaScript.
-4. The run retains the product, tool-action records and completion output.
+1. It calculates unit economics from explicit sample assumptions.
+2. It creates a five-file browser-product workspace artifact: README, HTML, CSS, application JavaScript and a Node behavior test.
+3. It requests a JavaScript syntax check for app.js.
+4. After seeing the syntax-check result, it requests execution of app.test.js.
+5. The behavior test asserts both the correct-answer and wrong-answer feedback paths.
+6. The orchestrator persists the product, tool-action receipts, task-wide capability summary and completion result.
 
-The scenario now also verifies that:
+The same test now has two execution modes:
 
-- The whole-task capability coverage summary is present in the model's executable capability context before the first tool call.
-- The persisted `AgentExecution.execution_plan` contains the task-wide coverage summary.
-- The plan identifies the relevant finance, analysis, engineering, games and product domains.
-- At least one live domain route is mapped and candidate tool recommendations are drawn from the actual first-turn tool inventory.
-- The coverage record maintains its evidence boundary: routing is not authorization, execution evidence or proof of acceptance.
+- **Normal backend suite:** retains a deterministic sandbox stub so the large backend suite remains fast and does not require Docker.
+- **Dedicated sandbox CI job:** reruns the same orchestrator test with SANDBOX_ENABLED=true, no sandbox mock, and the production queue-backed run_product_sandbox path. A real Docker worker consumes the job from the shared inbox and returns its result through the outbox. The worker is isolated with --network none, a read-only container filesystem, dropped capabilities (only the required UID/GID transition capabilities are restored), no-new-privileges, memory/CPU/PID limits and a bounded temporary filesystem.
 
-The test uses a deterministic stub for the sandbox result. It proves that the orchestrator calls the product-check tool and persists its successful result; it does not replace the separate isolated-container policy test or claim that this fixture itself runs a real Node.js process. The real isolated sandbox policy smoke test is tracked separately in CI.
+The real-worker run passed in CI: **1 test passed in 3.78 seconds**. It confirms the agent-to-backend-to-worker queue round trip and that generated JavaScript was actually parsed and executed by Node inside the isolated worker. The behavior test printed “Quiz behavior checks passed.”
 
-The sample product fixture is generic and English-only. No runtime permissions, provider behavior, external services, database schema or agent-role restrictions were changed in this increment.
+The regression also checks the persisted evidence, not just the response text:
 
-## ## Recent UI increment: per-agent connector revocation
+- Both node_check and node_run action records are present and marked executed.
+- Both receipts reference the same 64-character SHA-256 fingerprint and the same five-file product revision.
+- The fingerprint algorithm and file count match in each action's persisted arguments and result.
+- Each result reports a passed status and the separate network-disabled execution environment.
+- In real-worker mode, the saved receipts also contain valid worker job IDs.
+
+The task-wide capability summary is verified before the first tool call and in the persisted execution plan. The scenario checks finance, analysis, engineering, games and product domains, mapped routes, live tool recommendations, and the summary's explicit evidence boundary.
+
+**Verification boundary:** this CI scenario executes Node code in the isolated worker; it does not launch a browser to exercise the generated page, validate visual rendering, publish the product, access external providers, or prove production deployment. The frontend app's own production/runtime checks are separately reported below. The sample economics are assumption-based calculations, not market forecasts. No runtime permissions, provider grants, database schema, production configuration, external services, communications, purchases, payments or deployment were changed by this increment.
+
+## Recent UI increment: per-agent connector revocation
 
 The connector permission editor now has a confirmation-protected **Revoke all access** action for each agent/service pair.
 
@@ -94,15 +107,17 @@ The connector permission editor now has a confirmation-protected **Revoke all ac
 
 ## Verification and release state
 
-- Latest exact branch head [`9cf1836`](https://github.com/ldc902/AI-ecosystem/commit/9cf18368013e04e3203cc47d9ede9480b801d324) passed push workflow [#51815754216](https://github.com/ldc902/AI-ecosystem/actions/runs/51815754216).
-- Backend: **1,492 passed, 6 warnings in 71.79 seconds**. The strengthened single-agent cross-domain orchestration test passed in the full suite.
+- Exact implementation head [f204109](https://github.com/ldc902/AI-ecosystem/commit/f2041090e758ab1335f1a4cd6251a4cc585c4f57) passed pull-request workflow [#51818663562](https://github.com/ldc902/AI-ecosystem/actions/runs/51818663562). All five jobs completed successfully.
+- Backend: **1,492 passed, 6 warnings in 85.06 seconds**. This includes the strengthened cross-domain regression and the existing parallel-specialist and independent-review tests.
 - SQLite migrations, repeated PostgreSQL migrations, partial-migration recovery and legacy Alembic-version upgrade all passed.
-- Isolated sandbox-container policy smoke test passed.
-- Isolated public-browser DNS-pinning/no-direct-egress smoke test passed.
-- Frontend type-check/production/container checks were skipped by changed-component detection because the latest increment changed only backend test code. They were not counted as checks for this exact head.
-- The preceding whole-task coverage implementation [`5c6ab31`](https://github.com/ldc902/AI-ecosystem/commit/5c6ab31b1723fb60a8a99ce7e8211265e81cee97) also passed the full backend suite: 1,492 passed, 6 warnings. The current increment strengthens its actual orchestrator-path coverage.
-- Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`. It has not been merged or deployed.
+- The isolated sandbox job passed both its worker-policy smoke test and the new real orchestrator-to-worker product integration. The real integration returned a passing result for the JavaScript syntax check and behavior test.
+- The isolated public-browser DNS-pinning/no-direct-egress smoke test passed.
+- Frontend type-check, production build, runtime/API rewrite smoke test, standalone Docker build and container/API proxy smoke test all passed in the exact-head pull-request workflow.
+- One separate push-workflow attempt stopped after 1,049 passing tests on a timing-sensitive assertion in an existing parallel-specialist concurrency test. The pull-request workflow on the same exact commit then passed the full 1,492-test suite, including that test. A failed-job-only retry is also running on the push workflow; the successful exact-head pull-request run is the recorded complete validation.
+- The owner directive remains unchanged. The docs/ directory contains exactly the owner directive and this single canonical progress record; older progress records remain consolidated.
+- Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against main. It has not been merged or deployed.
 
+CI success demonstrates only the checks actually run. A configured provider is not proof that inference succeeds; a catalogue entry is not proof of authorization; a prototype or interested prospect is not a customer; an agreement or invoice is not received cash. Only trusted, reconciled ledger evidence establishes received income. No production-readiness, live customer, received revenue or deployment claim is made here.
 ## Remaining production gates
 
 1. Configure real model providers and required integrations, then explicitly verify live credentials and permission grants against the services actually enabled.
