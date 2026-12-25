@@ -561,13 +561,22 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
                                 "button{padding:.7rem 1rem;margin:.3rem;cursor:pointer}"
                             ),
                             "app.js": (
+                                "function feedbackFor(answer){return answer==='correct'?'Correct!':'Try again.';}"
+                                "if(typeof module!=='undefined')module.exports={feedbackFor};"
+                                "if(typeof document!=='undefined'){"
                                 "const start=document.querySelector('#quiz-start');"
                                 "const quiz=document.querySelector('#quiz');"
                                 "const feedback=document.querySelector('#feedback');"
                                 "start.addEventListener('click',()=>{quiz.hidden=false;});"
                                 "quiz.querySelectorAll('[data-answer]').forEach(button=>{"
-                                "button.addEventListener('click',()=>{feedback.textContent="
-                                "button.dataset.answer==='correct'?'Correct!':'Try again.';});});"
+                                "button.addEventListener('click',()=>{feedback.textContent=feedbackFor(button.dataset.answer);});});}"
+                            ),
+                            "app.test.js": (
+                                "const assert=require('node:assert/strict');"
+                                "const {feedbackFor}=require('./app.js');"
+                                "assert.equal(feedbackFor('correct'),'Correct!');"
+                                "assert.equal(feedbackFor('wrong'),'Try again.');"
+                                "console.log('Quiz behavior checks passed.');"
                             ),
                         },
                     }),
@@ -583,9 +592,9 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
                 if item.get("success") is True and "file_count" in item
             )
             assert product["success"] is True
-            assert product["file_count"] == 4
+            assert product["file_count"] == 5
             assert set(product["file_paths"]) == {
-                "README.md", "index.html", "styles.css", "app.js"
+                "README.md", "index.html", "styles.css", "app.js", "app.test.js"
             }
             if self.turn == 3:
                 assert "run_workspace_product_check" in tool_names
@@ -599,13 +608,33 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
                     }),
                 })
 
+            if self.turn == 4:
+                syntax_check = next(
+                    item for item in tool_outputs
+                    if item.get("action") == "node_check"
+                    and item.get("status") == "passed"
+                )
+                assert syntax_check["exit_code"] == 0
+                assert syntax_check["stderr"] == ""
+                assert "run_workspace_product_check" in tool_names
+                return self.result({
+                    "id": "mixed-product-behavior-check",
+                    "name": "run_workspace_product_check",
+                    "arguments": json.dumps({
+                        "product_id": product["product_id"],
+                        "action": "node_run",
+                        "path": "app.test.js",
+                    }),
+                })
+
             verification = next(
                 item for item in tool_outputs
-                if item.get("action") == "node_check"
+                if item.get("action") == "node_run"
                 and item.get("status") == "passed"
             )
             assert verification["exit_code"] == 0
             assert verification["stderr"] == ""
+            assert "Quiz behavior checks passed." in verification["stdout"]
             if real_sandbox_mode:
                 assert re.fullmatch(
                     r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
@@ -619,7 +648,7 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
                     "game MVP source has been saved. The supplied assumptions model 300 USD "
                     "operating profit per period and a 12:1 LTV-to-CAC ratio; these are "
                     "assumption-based calculations, not forecasts. The JavaScript syntax "
-                    "check passed in the isolated network-disabled sandbox."
+                    "check and quiz behavior tests passed in the isolated network-disabled sandbox."
                 ),
                 "assistant_message": {
                     "role": "assistant",
@@ -657,7 +686,11 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
                 return {
                     "status": "passed",
                     "exit_code": 0,
-                    "stdout": "Node.js syntax check passed for app.js.",
+                    "stdout": (
+                        "Node.js syntax check passed for app.js."
+                        if action == "node_check"
+                        else "Quiz behavior checks passed."
+                    ),
                     "stderr": "",
                     "duration_ms": 12,
                     "action": action,
@@ -682,7 +715,7 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
             )
 
             assert run.status == "completed", run.result
-            assert llm.turn == 4
+            assert llm.turn == 5
             assert llm.tools_by_turn
             assert all(
                 "analyze_business_unit_economics" in tool_set
@@ -703,15 +736,22 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
             }
             assert "Language Quest" in product.files["index.html"]
             assert "operating profit" in run.result
-            assert "JavaScript syntax check passed" in run.result
+            assert "JavaScript syntax check and quiz behavior tests passed" in run.result
             if real_sandbox_mode:
                 assert sandbox_calls == []
             else:
-                assert sandbox_calls == [{
-                    "files": product.files,
-                    "action": "node_check",
-                    "path": "app.js",
-                }]
+                assert sandbox_calls == [
+                    {
+                        "files": product.files,
+                        "action": "node_check",
+                        "path": "app.js",
+                    },
+                    {
+                        "files": product.files,
+                        "action": "node_run",
+                        "path": "app.test.js",
+                    },
+                ]
 
             assert run.steps
             work_step = next(step for step in run.steps if step.phase == "work")
@@ -738,12 +778,14 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
                 "create_or_update_workspace_product",
                 "run_workspace_product_check",
             } <= {action.tool_name for action in recorded_actions}
-            assert any(
-                action.tool_name == "run_workspace_product_check"
-                and action.operation_id == "node_check"
-                and action.status == "executed"
+            assert {
+                ("node_check", "executed"),
+                ("node_run", "executed"),
+            } <= {
+                (action.operation_id, action.status)
                 for action in recorded_actions
-            )
+                if action.tool_name == "run_workspace_product_check"
+            }
 
         await engine.dispose()
 
