@@ -1034,28 +1034,20 @@ def test_concurrent_identical_handoffs_publish_one_snapshot():
         ]
 
         async with sessions() as session:
-            repositories = list((await session.scalars(
-                select(WorkspaceRepository).where(
-                    WorkspaceRepository.scope == "group",
-                    WorkspaceRepository.agent_ids.contains([owner.id]),
+            manifest_rows = list((await session.scalars(
+                select(WorkspaceRepositoryFile).where(
+                    WorkspaceRepositoryFile.agent_id == owner.id,
+                    WorkspaceRepositoryFile.path == HANDOFF_MANIFEST_PATH,
+                    WorkspaceRepositoryFile.source_type == HANDOFF_MANIFEST_SOURCE_TYPE,
                 )
             )).all())
-            matching = []
-            for repository in repositories:
-                manifest_row = await session.scalar(
-                    select(WorkspaceRepositoryFile).where(
-                        WorkspaceRepositoryFile.repository_id == repository.id,
-                        WorkspaceRepositoryFile.path == HANDOFF_MANIFEST_PATH,
-                        WorkspaceRepositoryFile.source_type == HANDOFF_MANIFEST_SOURCE_TYPE,
-                    )
-                )
-                if manifest_row is None:
-                    continue
-                manifest = json.loads(bytes(manifest_row.data).decode("utf-8"))
-                if manifest.get("source_agent_name") == owner.name:
-                    matching.append((repository, manifest))
-            assert len(matching) == 1
-            saved_repository, manifest = matching[0]
+            assert len(manifest_rows) == 1
+            manifest_row = manifest_rows[0]
+            saved_repository = await session.get(
+                WorkspaceRepository, manifest_row.repository_id
+            )
+            manifest = json.loads(bytes(manifest_row.data).decode("utf-8"))
+            assert saved_repository is not None
             assert saved_repository.id == first["repository_id"]
             assert set(saved_repository.agent_ids) == {owner.id, recipient.id}
             assert manifest["artifact_revision_sha256"] == first["artifact_revision_sha256"]
