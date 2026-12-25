@@ -15169,6 +15169,16 @@ def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_ro
             }
 
         @staticmethod
+        def one_match(items, predicate, description):
+            matches = [item for item in items if predicate(item)]
+            if len(matches) != 1:
+                raise AssertionError(
+                    f"Expected exactly one {description}; observed "
+                    + json.dumps(items, ensure_ascii=False, default=str)[:4000]
+                )
+            return matches[0]
+
+        @staticmethod
         def outputs(kwargs):
             return [
                 json.loads(item["content"])
@@ -15182,17 +15192,19 @@ def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_ro
             if (agent.config or {}).get("ecosystem_system_agent") == "workflow_reviewer":
                 if prompt == "Review the workflow result now. Do not execute tools.":
                     self.review_context = list(context or [])
-                    candidate = next(
-                        value for label, value in self.review_context
-                        if label == "Candidate deliverable"
-                    )
+                    candidate = self.one_match(
+                        self.review_context,
+                        lambda item: item[0] == "Candidate deliverable",
+                        "supervisor candidate deliverable",
+                    )[1]
                     assert "Independent QA review: REVISE" in candidate
                     assert "app.js line 1" in candidate
                     assert self.handoff_result["artifact_revision_sha256"] in candidate
-                    inspection_evidence = next(
-                        value for label, value in self.review_context
-                        if label == "Server-verified product handoff inspection evidence"
-                    )
+                    inspection_evidence = self.one_match(
+                        self.review_context,
+                        lambda item: item[0] == "Server-verified product handoff inspection evidence",
+                        "server-verified handoff inspection evidence",
+                    )[1]
                     assert "manifest and all snapshot bytes verified" in inspection_evidence
                     assert reviewer_id in inspection_evidence
                     assert "app.js" in inspection_evidence
@@ -15248,9 +15260,10 @@ def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_ro
                         }),
                     })
                 if turn == 2:
-                    product = next(
-                        item for item in outputs
-                        if item.get("success") is True and item.get("product_id")
+                    product = self.one_match(
+                        outputs,
+                        lambda item: item.get("success") is True and item.get("product_id"),
+                        "created product tool result",
                     )
                     return self.result({
                         "id": "handoff-reviewable-quiz",
@@ -15262,10 +15275,11 @@ def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_ro
                             "name": "Reviewable Quiz MVP review snapshot",
                         }),
                     })
-                handoff = next(
-                    item for item in outputs
-                    if item.get("status") == "shared"
-                    and item.get("read_only_snapshot") is True
+                handoff = self.one_match(
+                    outputs,
+                    lambda item: item.get("status") == "shared"
+                    and item.get("read_only_snapshot") is True,
+                    "immutable product handoff result",
                 )
                 self.handoff_result = handoff
                 return {
@@ -15281,9 +15295,10 @@ def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_ro
                 }
 
             if agent.id == reviewer_id:
-                group_tool = next(
-                    item for item in kwargs["tools"]
-                    if item["function"]["name"] == "workspace_group_repository_operation"
+                group_tool = self.one_match(
+                    kwargs["tools"],
+                    lambda item: item["function"]["name"] == "workspace_group_repository_operation",
+                    "shared repository tool definition",
                 )
                 assert "read-only snapshot" in group_tool["function"]["description"]
                 if turn == 1:
@@ -15293,13 +15308,15 @@ def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_ro
                         "arguments": json.dumps({"operation": "list", "limit": 20}),
                     })
                 if turn == 2:
-                    listing = next(
-                        item for item in outputs
-                        if isinstance(item.get("repositories"), list)
+                    listing = self.one_match(
+                        outputs,
+                        lambda item: isinstance(item.get("repositories"), list),
+                        "shared repository listing result",
                     )
-                    repository = next(
-                        item for item in listing["repositories"]
-                        if item.get("name") == "Reviewable Quiz MVP review snapshot"
+                    repository = self.one_match(
+                        listing["repositories"],
+                        lambda item: item.get("name") == "Reviewable Quiz MVP review snapshot",
+                        "named read-only product snapshot",
                     )
                     self.snapshot_repository_id = repository["repository_id"]
                     visible_files = {item["path"] for item in repository["files"]}
@@ -15339,18 +15356,21 @@ def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_ro
                         },
                     ])
 
-                app_source = next(
-                    item["content"] for item in outputs
-                    if item.get("status") == "read" and item.get("path") == "app.js"
-                )
-                test_source = next(
-                    item["content"] for item in outputs
-                    if item.get("status") == "read" and item.get("path") == "app.test.js"
-                )
-                manifest_text = next(
-                    item["content"] for item in outputs
-                    if item.get("status") == "read" and item.get("path") == HANDOFF_MANIFEST_PATH
-                )
+                app_source = self.one_match(
+                    outputs,
+                    lambda item: item.get("status") == "read" and item.get("path") == "app.js",
+                    "complete app.js read result",
+                )["content"]
+                test_source = self.one_match(
+                    outputs,
+                    lambda item: item.get("status") == "read" and item.get("path") == "app.test.js",
+                    "complete app.test.js read result",
+                )["content"]
+                manifest_text = self.one_match(
+                    outputs,
+                    lambda item: item.get("status") == "read" and item.get("path") == HANDOFF_MANIFEST_PATH,
+                    "complete handoff manifest read result",
+                )["content"]
                 manifest = json.loads(manifest_text)
                 self.snapshot_evidence = {
                     "app_source": app_source,
