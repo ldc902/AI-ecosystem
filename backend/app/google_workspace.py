@@ -358,6 +358,48 @@ async def download_google_drive_file(
     }
 
 
+async def verify_google_workspace_connection(
+    session: AsyncSession,
+    account: WorkspaceOAuthAccount,
+) -> dict[str, Any]:
+    """Verify read-only Gmail and Drive API access without returning account data.
+
+    This function may refresh the OAuth access token. It is only called from
+    the owner-invoked connector verification endpoint, never from background
+    readiness inventory.
+    """
+    previous_expiry = account.token_expires_at
+    token = await get_google_access_token(session, account)
+    # Persist a rotated refresh token before probing either API. A later API
+    # error must not roll back a refresh-token rotation that Google accepted.
+    await session.commit()
+
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(20.0, connect=8.0),
+        follow_redirects=False,
+    ) as client:
+        gmail_response = await _api_get(
+            client,
+            GOOGLE_GMAIL_API + "/profile",
+            token,
+        )
+        drive_response = await _api_get(
+            client,
+            GOOGLE_DRIVE_API + "/about",
+            token,
+            {"fields": "user(permissionId)"},
+        )
+
+    return {
+        "status": "verified",
+        "checks": {
+            "gmail_read": int(gmail_response.status_code),
+            "drive_read": int(drive_response.status_code),
+        },
+        "token_refreshed": account.token_expires_at != previous_expiry,
+    }
+
+
 async def execute_google_workspace_operation(
     session: AsyncSession,
     account: WorkspaceOAuthAccount,
