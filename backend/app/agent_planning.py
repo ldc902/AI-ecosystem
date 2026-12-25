@@ -1291,6 +1291,119 @@ def _rank_work_unit_tools(
     return ranked[:max(1, min(int(limit or 5), 10))]
 
 
+def summarize_execution_capability_coverage(routed_work_units: list[dict] | None) -> dict:
+    """Summarize live capability routing across the whole plan without implying execution.
+
+    This is an aggregate planning aid for the universal agent kernel. It keeps
+    mapped, missing, and uncatalogued work visible together so the agent does
+    not mistake one successful route for coverage of the complete task.
+    """
+    units = [
+        item for item in (routed_work_units or [])
+        if isinstance(item, dict)
+    ]
+    required_domains: list[str] = []
+    mapped_domains: list[str] = []
+    missing_domains: list[str] = []
+    unclassified_unit_ids: list[str] = []
+    mapped_units = 0
+    partial_units = 0
+    gap_units = 0
+    recommended_units = 0
+    unclassified_units_with_candidates = 0
+    discovery_units = 0
+    candidate_names: set[str] = set()
+
+    for unit in units:
+        unit_id = str(unit.get("work_unit_id") or "")[:48]
+        domains = unit.get("capability_domains")
+        normalized_domains = list(dict.fromkeys(
+            str(domain).strip().casefold()
+            for domain in domains
+            if isinstance(domain, str) and str(domain).strip()
+        )) if isinstance(domains, list) else []
+        if not normalized_domains:
+            unclassified_unit_ids.append(unit_id)
+        for domain in normalized_domains:
+            if domain not in required_domains:
+                required_domains.append(domain)
+
+        for domain in unit.get("mapped_domains") or []:
+            value = str(domain or "").strip().casefold()
+            if value and value not in mapped_domains:
+                mapped_domains.append(value)
+        for domain in unit.get("missing_domains") or []:
+            value = str(domain or "").strip().casefold()
+            if value and value not in missing_domains:
+                missing_domains.append(value)
+
+        status = str(unit.get("status") or "").strip().casefold()
+        if status == "mapped":
+            mapped_units += 1
+        elif status in {"partially_mapped", "inspect_connected_operations"}:
+            partial_units += 1
+        elif status == "capability_gap":
+            gap_units += 1
+
+        recommendations = unit.get("recommended_tools")
+        if isinstance(recommendations, list) and recommendations:
+            recommended_units += 1
+            for candidate in recommendations:
+                if isinstance(candidate, dict):
+                    name = str(candidate.get("tool_name") or "").strip()
+                    if name:
+                        candidate_names.add(name)
+            if not normalized_domains:
+                unclassified_units_with_candidates += 1
+
+        discovery = unit.get("capability_discovery_tools")
+        if isinstance(discovery, list) and discovery:
+            discovery_units += 1
+
+    known_domain_count = len(required_domains)
+    mapped_domain_count = sum(1 for domain in required_domains if domain in mapped_domains)
+    unresolved_domain_count = sum(1 for domain in required_domains if domain in missing_domains)
+    domain_coverage = (
+        round(mapped_domain_count * 100 / known_domain_count)
+        if known_domain_count else None
+    )
+    if not units:
+        status = "no_work_units"
+    elif not required_domains:
+        status = "unclassified"
+    elif unresolved_domain_count and mapped_domain_count:
+        status = "partial"
+    elif unresolved_domain_count:
+        status = "capability_gap"
+    elif unclassified_unit_ids:
+        status = "partial"
+    else:
+        status = "routes_available"
+
+    return {
+        "status": status,
+        "work_unit_count": len(units),
+        "mapped_work_unit_count": mapped_units,
+        "partially_mapped_work_unit_count": partial_units,
+        "capability_gap_work_unit_count": gap_units,
+        "unclassified_work_unit_count": len(unclassified_unit_ids),
+        "unclassified_work_unit_ids": unclassified_unit_ids[:MAX_TASK_PLAN_WORK_UNITS],
+        "work_units_with_recommended_tools": recommended_units,
+        "unclassified_units_with_candidates": unclassified_units_with_candidates,
+        "work_units_with_capability_discovery": discovery_units,
+        "required_domains": required_domains[:40],
+        "mapped_domains": mapped_domains[:40],
+        "missing_domains": missing_domains[:40],
+        "domain_coverage_percent": domain_coverage,
+        "recommended_tool_names": sorted(candidate_names)[:40],
+        "evidence_boundary": (
+            "Routing availability only. A mapped domain or recommended tool does not prove "
+            "the schema is suitable, authorize an action, establish that execution occurred, "
+            "or satisfy a work-unit acceptance check."
+        ),
+    }
+
+
 def build_execution_capability_routes(
     execution_plan: dict | None,
     available_tool_names: list[str] | set[str] | tuple[str, ...],
@@ -1506,12 +1619,15 @@ def build_execution_capability_routes(
             "next_action": next_action,
         })
 
+    coverage_summary = summarize_execution_capability_coverage(routed_units)
+
     return {
         "version": 2,
         "inventory_scope": (
             "The exact tools currently exposed to this agent after runtime permission filtering. "
             "Tool presence is not write authorization or owner approval."
         ),
+        "coverage_summary": coverage_summary,
         "tool_selection_policy": (
             "Recommendations are ranked hints based on each work unit's objective and artifact contract; "
             "they do not restrict the agent to those routes, and the full permission-filtered tool inventory remains available for any task. "
