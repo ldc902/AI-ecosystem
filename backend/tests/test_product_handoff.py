@@ -319,3 +319,195 @@ def test_product_handoff_rejects_cross_agent_source_and_recipients_outside_activ
         await engine.dispose()
 
     asyncio.run(scenario())
+
+class _ProductHandoffOrchestratorLLM:
+    def __init__(self, *, owner_id: str, product_id: str, recipient_id: str):
+        self.owner_id = owner_id
+        self.product_id = product_id
+        self.recipient_id = recipient_id
+        self.owner_tool_sent = False
+        self.owner_result_verified = False
+        self.tool_schemas = []
+
+    @staticmethod
+    def _tool_call(call_id: str, name: str, arguments: dict):
+        encoded = json.dumps(arguments)
+        return {
+            "tool_calls": [{
+                "id": call_id,
+                "name": name,
+                "arguments": encoded,
+            }],
+            "assistant_message": {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{
+                    "id": call_id,
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "arguments": encoded,
+                    },
+                }],
+            },
+        }
+
+    async def complete_with_tools(self, **kwargs):
+        agent = kwargs["agent"]
+        tools = list(kwargs.get("tools") or [])
+        self.tool_schemas.append({
+            "agent_id": agent.id,
+            "tools": tools,
+        })
+        if agent.id != self.owner_id:
+            return {
+                "tool_calls": [],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": "No independent write was requested.",
+                },
+            }
+
+        definition = next(
+            item["function"]
+            for item in tools
+            if item["function"]["name"] == "workspace_group_repository_operation"
+        )
+        operation_schema = definition["parameters"]["properties"]["operation"]
+        assert "handoff_product_snapshot" in operation_schema["enum"]
+        assert "recipient_agent_ids" in definition["parameters"]["properties"]
+
+        if not self.owner_tool_sent:
+            self.owner_tool_sent = True
+            return self._tool_call(
+                "explicit-product-handoff",
+                "workspace_group_repository_operation",
+                {
+                    "operation": "handoff_product_snapshot",
+                    "product_id": self.product_id,
+                    "recipient_agent_ids": [self.recipient_id],
+                },
+            )
+
+        outputs = [
+            json.loads(item["content"])
+            for item in kwargs.get("tool_history", [])
+            if item.get("role") == "tool"
+        ]
+        handoffs = [
+            item for item in outputs
+            if item.get("status") in {"shared", "already_shared"}
+        ]
+        assert len(handoffs) == 1
+        self.owner_result_verified = True
+        return {
+            "tool_calls": [],
+            "assistant_message": {
+                "role": "assistant",
+                "content": "The exact product snapshot was shared with the named successor.",
+            },
+        }
+
+
+def test_product_handoff_runs_through_orchestrator_and_records_agent_audit():
+    from app.orchestrator import AgentOrchestrator
+    from app.schemas import RunCreate
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        owner = _agent("orchestrator-owner", "Agent Alpha")
+        recipient = _agent("orchestrator-recipient", "Agent Beta")
+        product = WorkspaceProduct(
+            id="orchestrator-private-product",
+            name="Market Research Kit",
+            description="A private product to hand off through the workflow tool.",
+            files={
+                "README.md": "# Market Research Kit\\n",
+                "src/app.js": "export const handoffReady = true;\\n",
+            },
+            created_by_agent_id=owner.id,
+            created_by_agent_name=owner.name,
+        )
+        query = "Share the Market Research Kit with Agent Beta."
+        llm = _ProductHandoffOrchestratorLLM(
+            owner_id=owner.id,
+            product_id=product.id,
+            recipient_id=recipient.id,
+        )
+
+        async with sessions() as session:
+            session.add_all([
+                owner,
+                recipient,
+                product,
+                WorkflowDiagram(
+                    id="workspace",
+                    node_ids=[owner.id, recipient.id],
+                ),
+            ])
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[owner.id, recipient.id],
+                    agent_queries={
+                        owner.id: query,
+                        recipient.id: "Inspect the available work and continue independently.",
+                    },
+                    connections=[],
+                    session_id="product-handoff-orchestration",
+                    operating_mode="unsupervised",
+                    allow_auto_spawn=False,
+                ),
+            )
+            assert run.status == "completed", run.result
+            assert llm.owner_result_verified is True
+            assert any(
+                item["agent_id"] == owner.id
+                for item in llm.tool_schemas
+            )
+            assert any(
+                item["agent_id"] == recipient.id
+                for item in llm.tool_schemas
+            )
+
+            repositories = list((await session.scalars(
+                select(WorkspaceRepository).where(
+                    WorkspaceRepository.scope == "group"
+                )
+            )).all())
+            assert len(repositories) == 1
+            repository = repositories[0]
+            assert repository.agent_ids == [owner.id, recipient.id]
+
+            audit = list((await session.scalars(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.agent_id == owner.id,
+                    AgentToolAction.tool_name == "workspace_group_repository_operation",
+                    AgentToolAction.operation_id == "handoff_product_snapshot",
+                )
+            )).all())
+            assert len(audit) == 1
+            assert audit[0].status == "executed"
+            audit_arguments = audit[0].arguments
+            assert audit_arguments["product_id"] == product.id
+            assert audit_arguments["recipient_agent_ids"] == [recipient.id]
+            audit_result = json.loads(audit[0].result)
+            assert audit_result["status"] == "shared"
+            assert audit_result["repository_id"] == repository.id
+            assert audit_result["read_only_snapshot"] is True
+
+            # The source still belongs exclusively to the owner. The recipient
+            # gets membership in the snapshot, not ownership of the original.
+            saved_product = await session.get(WorkspaceProduct, product.id)
+            assert saved_product.created_by_agent_id == owner.id
+            assert saved_product.files["src/app.js"] == "export const handoffReady = true;\\n"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
