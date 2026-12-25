@@ -147,6 +147,25 @@ Completed the remaining handoff lifecycle verification items from the prior engi
 - The same exact head passed full five-job PR workflow [#51788767010](https://github.com/ldc902/AI-ecosystem/actions/runs/51788767010): backend **1,455 passed, 6 warnings in 68.71 seconds**; frontend type-check/production/Docker/API smoke, sandbox policy, and DNS-pinned public-browser/no-direct-egress checks all passed.
 - Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; this work is not merged or deployed. Passing CI is not evidence of production readiness or received revenue.
 
+## 2026-12-25 implementation: per-agent connected-tool readiness inventory
+
+Extended the operator-invoked read-only agent tool preflight so it now reports whether each agent has the saved connector configuration and operation grants needed to use connected tools.
+
+- Added `summarize_agent_integration_readiness` to the existing `backend/app/agent_tool_preflight.py` diagnostic. It inventories up to 100 integrations by default (the helper supports an explicit bound up to 500) and evaluates the saved `IntegrationConnection`, `AgentIntegrationAccess`, provider and workspace OAuth records for the selected agent.
+- The report classifies connector credentials without returning secret material: provider-backed native services, GitHub's saved provider credential, Google's encrypted workspace OAuth refresh-token record, generic OpenAPI credentials, and MCP registry credential bundles are handled through their existing storage paths.
+- Per-connector output includes enabled/connection state, credential state, supported operation count, agent-authorized read operations, separately owner-granted write operations, and blockers such as disabled/disconnected integrations, missing agent grants, unsupported operation inventories or missing/incomplete/unreadable credentials.
+- A write operation is counted as authorized only when the agent has the operation in its base allowlist, its explicit write allowlist (or wildcard), and the `allow_write` flag. Discovered write capabilities are not treated as permission to execute them.
+- Credential checks are local-only: encrypted values are decrypted only to confirm that a non-empty credential is available and are never included in the result. The summary does not contact remote providers, refresh OAuth tokens, update saved credentials, change permissions, invoke connector tools or execute writes.
+- The report explicitly marks its scope as saved configuration and per-agent grants only. It does **not** prove remote service reachability or credential validity with the provider, and it does not verify OAuth scope sufficiency. A connector marked ready by this inventory still requires a separate owner-authorized end-to-end check before use for external work.
+- Added three regression tests: MCP read access remains distinguishable from an ungranted write operation; an OpenAPI integration with no required API credential is blocked; and a credential decryption failure is reported without exposing ciphertext or exception details.
+- No schema change, migration, new table, external request, customer contact, publication, payment or deployment was introduced or performed.
+
+### Verification
+
+- Exact implementation head [`90acf33`](https://github.com/ldc902/AI-ecosystem/commit/90acf336ab95b9f83eae17752676ff55ab365961) passed full five-job PR workflow [#51790564353](https://github.com/ldc902/AI-ecosystem/actions/runs/51790564353): **all five jobs passed**. Backend: **1,458 passed, 6 warnings**. SQLite/PostgreSQL migrations and recovery, frontend type-check/production/Docker/API smoke, isolated sandbox policy and DNS-pinned public-browser/no-direct-egress checks all passed.
+- The first CI attempt on intermediate source head [`0942396`](https://github.com/ldc902/AI-ecosystem/commit/0942396c5aa3c5767373b71819498f73aec157c5) caught escaped quote characters in the generated helper before tests collected. The source formatting was corrected at [`90acf33`](https://github.com/ldc902/AI-ecosystem/commit/90acf336ab95b9f83eae17752676ff55ab365961), and the exact corrected head passed the full PR suite.
+- Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; this implementation is not merged or deployed. CI does not establish live provider connectivity, production readiness, buyer demand or received revenue.
+
 ## Next engineering priorities
 
 1. Close provider/OAuth/MCP/OpenAPI setup gaps with real credentials and repeatable owner-authorized end-to-end checks.
