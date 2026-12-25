@@ -410,6 +410,108 @@ class _ProductHandoffOrchestratorLLM:
         }
 
 
+
+class _RecipientHandoffContinuationLLM:
+    def __init__(self, *, recipient_id: str, repository_id: str):
+        self.recipient_id = recipient_id
+        self.repository_id = repository_id
+        self.read_verified = False
+        self.derivative_verified = False
+        self.turn = 0
+
+    @staticmethod
+    def tool_call(call_id: str, name: str, arguments: dict):
+        encoded = json.dumps(arguments)
+        return {
+            "tool_calls": [{"id": call_id, "name": name, "arguments": encoded}],
+            "assistant_message": {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{
+                    "id": call_id,
+                    "type": "function",
+                    "function": {"name": name, "arguments": encoded},
+                }],
+            },
+        }
+
+    async def complete_with_tools(self, **kwargs):
+        assert kwargs["agent"].id == self.recipient_id
+        self.turn += 1
+        context = kwargs.get("context") or []
+        shared_context = "\n".join(
+            str(value)
+            for name, value in context
+            if name == "Shared workflow repositories"
+        )
+        assert self.repository_id in shared_context
+        tools = {
+            item["function"]["name"]
+            for item in kwargs.get("tools") or []
+        }
+        assert "workspace_group_repository_operation" in tools
+        assert "create_or_update_workspace_product" in tools
+        tool_outputs = [
+            json.loads(item["content"])
+            for item in kwargs.get("tool_history", [])
+            if item.get("role") == "tool"
+        ]
+
+        if self.turn == 1:
+            return self.tool_call(
+                "recipient-read-pinned-handoff",
+                "workspace_group_repository_operation",
+                {
+                    "operation": "read_file",
+                    "repository_id": self.repository_id,
+                    "path": "src/app.js",
+                    "offset": 0,
+                    "max_bytes": 12000,
+                },
+            )
+
+        if self.turn == 2:
+            reads = [
+                item for item in tool_outputs
+                if item.get("status") == "read"
+                and item.get("path") == "src/app.js"
+            ]
+            assert len(reads) == 1
+            assert reads[0]["source_type"] == "agent-product-handoff-snapshot"
+            assert reads[0]["complete"] is True
+            self.read_verified = True
+            return self.tool_call(
+                "recipient-create-private-derivative",
+                "create_or_update_workspace_product",
+                {
+                    "name": "Agent Beta - Independent Market Research Derivative",
+                    "description": "A separate private product derived from the explicitly shared handoff snapshot.",
+                    "files": {
+                        "src/app.js": reads[0]["content"],
+                        "HANDOFF.md": (
+                            "This derivative was created by the recipient agent from "
+                            "an immutable shared handoff snapshot. It is independent "
+                            "of the source owner's private product and the shared snapshot."
+                        ),
+                    },
+                },
+            )
+
+        products = [
+            item for item in tool_outputs
+            if item.get("success") is True and item.get("product_id")
+        ]
+        assert len(products) == 1
+        self.derivative_verified = True
+        return {
+            "tool_calls": [],
+            "assistant_message": {
+                "role": "assistant",
+                "content": "I read the shared revision-pinned source and saved a separate private derivative in my own warehouse.",
+            },
+        }
+
+
 def test_product_handoff_runs_through_orchestrator_and_records_agent_audit():
     from app.orchestrator import AgentOrchestrator
     from app.schemas import RunCreate
@@ -508,6 +610,56 @@ def test_product_handoff_runs_through_orchestrator_and_records_agent_audit():
             saved_product = await session.get(WorkspaceProduct, product.id)
             assert saved_product.created_by_agent_id == owner.id
             assert saved_product.files["src/app.js"] == "export const handoffReady = true;\\n"
+
+            # A later run containing only the selected successor can still
+            # discover and read the snapshot from saved workflow membership.
+            recipient_llm = _RecipientHandoffContinuationLLM(
+                recipient_id=recipient.id,
+                repository_id=repository.id,
+            )
+            recipient_query = (
+                "Create a new private software product derivative from the shared "
+                "Market Research Kit handoff. Read the shared source file, then save "
+                "an independent product in your own private warehouse."
+            )
+            recipient_run = await AgentOrchestrator(recipient_llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[recipient.id],
+                    agent_queries={recipient.id: recipient_query},
+                    connections=[],
+                    session_id="product-handoff-recipient-continuation",
+                    operating_mode="unsupervised",
+                    allow_auto_spawn=False,
+                ),
+            )
+            assert recipient_run.status == "completed", recipient_run.result
+            assert recipient_llm.read_verified is True
+            assert recipient_llm.derivative_verified is True
+
+            derivative = await session.scalar(
+                select(WorkspaceProduct).where(
+                    WorkspaceProduct.created_by_agent_id == recipient.id,
+                    WorkspaceProduct.run_id == recipient_run.id,
+                )
+            )
+            assert derivative is not None
+            assert derivative.id != product.id
+            assert derivative.files["src/app.js"] == saved_product.files["src/app.js"]
+            assert "immutable shared handoff snapshot" in derivative.files["HANDOFF.md"]
+            assert derivative.created_by_agent_id == recipient.id
+
+            # Recipient work cannot mutate either the original private source or
+            # the published shared snapshot.
+            await session.refresh(saved_product)
+            assert saved_product.created_by_agent_id == owner.id
+            shared_file = await session.scalar(
+                select(WorkspaceRepositoryFile).where(
+                    WorkspaceRepositoryFile.repository_id == repository.id,
+                    WorkspaceRepositoryFile.path == "src/app.js",
+                )
+            )
+            assert shared_file.data.decode("utf-8") == saved_product.files["src/app.js"]
 
         await engine.dispose()
 
