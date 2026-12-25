@@ -2721,7 +2721,7 @@ def _workspace_product_revision_sha256(files: dict[str, str]) -> str:
 
 
 def _completed_tool_call_results(tool_history: list[dict]) -> dict[str, str]:
-    """Recover completed invocations from history, binding product checks to their tested revision."""
+    """Recover completed invocations, binding artifact checks and handoffs to exact revisions."""
     pending: dict[str, tuple[str, Any]] = {}
     completed: dict[str, str] = {}
     for message in tool_history or []:
@@ -2752,7 +2752,16 @@ def _completed_tool_call_results(tool_history: list[dict]) -> dict[str, str]:
             name, arguments = invocation
             content = str(message.get("content") or "")
             fingerprint_arguments = arguments
-            if name == "run_workspace_product_check" and isinstance(arguments, dict):
+            revision_bound_invocation = (
+                name == "run_workspace_product_check"
+                or (
+                    name == "workspace_group_repository_operation"
+                    and isinstance(arguments, dict)
+                    and str(arguments.get("operation") or "").strip().lower()
+                    == "handoff_product_snapshot"
+                )
+            )
+            if revision_bound_invocation and isinstance(arguments, dict):
                 try:
                     result_payload = json.loads(content)
                 except (TypeError, ValueError, json.JSONDecodeError):
