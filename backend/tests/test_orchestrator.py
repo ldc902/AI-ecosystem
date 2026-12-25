@@ -451,6 +451,7 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
             self.turn = 0
             self.tools_by_turn = []
             self.histories = []
+            self.contexts_by_turn = []
 
         @staticmethod
         def result(call):
@@ -477,8 +478,16 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
             }
             self.tools_by_turn.append(tool_names)
             self.histories.append(list(kwargs.get("tool_history") or []))
+            self.contexts_by_turn.append(list(kwargs.get("context") or []))
 
             if self.turn == 1:
+                capability_inventory = next(
+                    value
+                    for label, value in self.contexts_by_turn[-1]
+                    if label == "Current executable capability inventory"
+                )
+                assert "Whole-task capability coverage" in capability_inventory
+                assert "live routing only, not execution evidence" in capability_inventory
                 assert "analyze_business_unit_economics" in tool_names
                 assert "create_or_update_workspace_product" in tool_names
                 return self.result({
@@ -513,27 +522,27 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
                     "id": "mixed-product-build",
                     "name": "create_or_update_workspace_product",
                     "arguments": json.dumps({
-                        "name": "Vietnamese Language Learning Game",
+                        "name": "Interactive Language Learning Game",
                         "description": (
                             "A responsive browser-based language-learning game MVP "
                             "with lessons, a quiz, and progress feedback."
                         ),
                         "files": {
                             "README.md": (
-                                "# Vietnamese Language Learning Game\\n\\n"
+                                "# Interactive Language Learning Game\\n\\n"
                                 "A small browser-based MVP for beginner lessons and quizzes.\\n"
                             ),
                             "index.html": (
                                 "<!doctype html><html lang='en'><head>"
                                 "<meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'>"
-                                "<title>Vietnamese Quest</title><link rel='stylesheet' href='styles.css'>"
-                                "</head><body><main><h1>Vietnamese Quest</h1>"
-                                "<p>Learn useful Vietnamese phrases one quest at a time.</p>"
+                                "<title>Language Quest</title><link rel='stylesheet' href='styles.css'>"
+                                "</head><body><main><h1>Language Quest</h1>"
+                                "<p>Learn useful phrases one quest at a time.</p>"
                                 "<section id='lesson'><h2>Lesson 1: Greetings</h2>"
-                                "<p>Xin chào — Hello</p><button id='quiz-start'>Start quiz</button></section>"
-                                "<section id='quiz' hidden><h2>What does 'Cảm ơn' mean?</h2>"
+                                "<p>Hello — A greeting</p><button id='quiz-start'>Start quiz</button></section>"
+                                "<section id='quiz' hidden><h2>Which phrase is a greeting?</h2>"
                                 "<button data-answer='wrong'>Goodbye</button>"
-                                "<button data-answer='correct'>Thank you</button>"
+                                "<button data-answer='correct'>Hello</button>"
                                 "<p id='feedback' aria-live='polite'></p></section>"
                                 "</main><script src='app.js'></script></body></html>"
                             ),
@@ -550,7 +559,7 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
                                 "start.addEventListener('click',()=>{quiz.hidden=false;});"
                                 "quiz.querySelectorAll('[data-answer]').forEach(button=>{"
                                 "button.addEventListener('click',()=>{feedback.textContent="
-                                "button.dataset.answer==='correct'?'Correct — cảm ơn!':'Try again.';});});"
+                                "button.dataset.answer==='correct'?'Correct!':'Try again.';});});"
                             ),
                         },
                     }),
@@ -591,7 +600,7 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
             return {
                 "tool_calls": [],
                 "content": (
-                    "The business model is calculated and the Vietnamese language-learning "
+                    "The business model is calculated and the language-learning "
                     "game MVP source has been saved. The supplied assumptions model 300 USD "
                     "operating profit per period and a 12:1 LTV-to-CAC ratio; these are "
                     "assumption-based calculations, not forecasts. The JavaScript syntax "
@@ -615,7 +624,7 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
             "Evaluate a language-learning product using these assumptions: price 50 USD, "
             "variable cost 20 USD, fixed costs 900 USD per month, 40 sales per month, "
             "customer acquisition cost 60 USD, two units per customer per month, and "
-            "12-month customer lifetime. Then build a responsive Vietnamese language-learning "
+            "12-month customer lifetime. Then build a responsive language-learning "
             "game website MVP with a lesson and interactive quiz, save its source files, "
             "and test the generated JavaScript."
         )
@@ -672,11 +681,11 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
             )).all())
             assert len(products) == 1
             product = products[0]
-            assert product.name == "Vietnamese Language Learning Game"
+            assert product.name == "Interactive Language Learning Game"
             assert set(product.files) == {
                 "README.md", "index.html", "styles.css", "app.js"
             }
-            assert "Vietnamese Quest" in product.files["index.html"]
+            assert "Language Quest" in product.files["index.html"]
             assert "operating profit" in run.result
             assert "JavaScript syntax check passed" in run.result
             assert sandbox_calls == [{
@@ -688,6 +697,24 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
             assert run.steps
             work_step = next(step for step in run.steps if step.phase == "work")
             assert work_step.status == "completed"
+            routing = (work_step.execution_plan or {}).get("capability_routing") or {}
+            coverage = routing.get("coverage_summary")
+            assert isinstance(coverage, dict)
+            assert coverage["work_unit_count"] >= 1
+            assert {
+                "finance", "analysis", "engineering", "games", "product",
+            } <= set(coverage["required_domains"])
+            assert coverage["mapped_domain_route_count"] > 0
+            assert coverage["domain_coverage_percent"] is not None
+            assert "does not prove" in coverage["evidence_boundary"]
+            assert all(
+                item["tool_name"] in {
+                    tool["function"]["name"]
+                    for tool in llm.tools_by_turn[0]
+                }
+                for unit in routing["work_units"]
+                for item in unit["recommended_tools"]
+            )
             recorded_actions = list((await session.scalars(
                 select(AgentToolAction).where(AgentToolAction.run_id == run.id)
             )).all())
