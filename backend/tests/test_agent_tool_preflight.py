@@ -1,5 +1,6 @@
 import asyncio
 import json
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
@@ -7,7 +8,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app import agent_tool_preflight
 from app.models import (
     Agent, AgentExecution, AgentIntegrationAccess, AgentToolAction, Base,
-    IntegrationConnection, Provider, RunRecord,
+    IntegrationConnection, Provider, RunRecord, WorkspaceOAuthAccount,
 )
 
 
@@ -706,6 +707,151 @@ def test_agent_integration_readiness_blocks_native_provider_without_key():
             item = result["integrations"][0]
             assert item["credential_state"] == "missing"
             assert "credential_missing" in item["blockers"]
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def _google_oauth_readiness_rows(*, scopes=None, token_expires_at=None):
+    from app.google_workspace import GOOGLE_DATA_SCOPES
+
+    granted_scopes = list(GOOGLE_DATA_SCOPES) if scopes is None else scopes
+    return [
+        _agent(),
+        IntegrationConnection(
+            id="google-workspace-oauth",
+            name="Google Workspace",
+            base_url="https://www.googleapis.com",
+            connector_type="oauth",
+            auth_type="none",
+            connection_status="connected",
+            enabled=True,
+        ),
+        AgentIntegrationAccess(
+            id="google-oauth-readiness-access",
+            agent_id="tool-preflight-agent",
+            integration_id="google-workspace-oauth",
+            allowed_operations=["search_gmail", "search_drive"],
+            allowed_write_operations=[],
+            allow_write=False,
+            permissions_initialized=True,
+        ),
+        WorkspaceOAuthAccount(
+            id="google",
+            provider="google",
+            account_subject="google-subject",
+            account_email="owner@example.com",
+            granted_scopes=granted_scopes,
+            credential_encrypted="google-ciphertext",
+            token_expires_at=token_expires_at,
+        ),
+    ]
+
+
+def test_google_oauth_readiness_blocks_missing_required_data_scope(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        monkeypatch.setattr(
+            agent_tool_preflight,
+            "decrypt_secret",
+            lambda _value: json.dumps({"refresh_token": "test-refresh-token"}),
+        )
+        from app.google_workspace import GOOGLE_GMAIL_READ_SCOPE
+
+        async with sessions() as session:
+            session.add_all(_google_oauth_readiness_rows(
+                scopes=[GOOGLE_GMAIL_READ_SCOPE],
+                token_expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+            ))
+            await session.commit()
+
+            result = await agent_tool_preflight.summarize_agent_integration_readiness(
+                session,
+                agent_id="tool-preflight-agent",
+            )
+
+            assert result["status"] == "blocked"
+            item = result["integrations"][0]
+            assert item["credential_state"] == "available"
+            assert item["oauth_scope_state"] == "insufficient"
+            assert item["oauth_missing_scopes"] == [
+                "https://www.googleapis.com/auth/drive.readonly"
+            ]
+            assert item["oauth_access_token_state"] == "valid"
+            assert "oauth_scopes_insufficient" in item["blockers"]
+            assert item["readiness_status"] == "blocked"
+            assert "test-refresh-token" not in str(result)
+            assert "google-ciphertext" not in str(result)
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_google_oauth_readiness_treats_expired_access_token_as_refresh_due_not_missing_credential(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        monkeypatch.setattr(
+            agent_tool_preflight,
+            "decrypt_secret",
+            lambda _value: json.dumps({"refresh_token": "test-refresh-token"}),
+        )
+        async with sessions() as session:
+            session.add_all(_google_oauth_readiness_rows(
+                token_expires_at=datetime.now(timezone.utc) - timedelta(minutes=5),
+            ))
+            await session.commit()
+
+            result = await agent_tool_preflight.summarize_agent_integration_readiness(
+                session,
+                agent_id="tool-preflight-agent",
+            )
+
+            assert result["status"] == "ready"
+            item = result["integrations"][0]
+            assert item["credential_state"] == "available"
+            assert item["oauth_scope_state"] == "sufficient"
+            assert item["oauth_missing_scopes"] == []
+            assert item["oauth_access_token_state"] == "expired"
+            assert item["oauth_token_expires_at"] is not None
+            assert item["readiness_status"] == "ready"
+            assert item["blockers"] == []
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_google_oauth_readiness_reports_unknown_expiry_without_blocking_valid_refresh_grant(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        monkeypatch.setattr(
+            agent_tool_preflight,
+            "decrypt_secret",
+            lambda _value: json.dumps({"refresh_token": "test-refresh-token"}),
+        )
+        async with sessions() as session:
+            session.add_all(_google_oauth_readiness_rows(token_expires_at=None))
+            await session.commit()
+
+            result = await agent_tool_preflight.summarize_agent_integration_readiness(
+                session,
+                agent_id="tool-preflight-agent",
+            )
+
+            assert result["status"] == "ready"
+            item = result["integrations"][0]
+            assert item["oauth_scope_state"] == "sufficient"
+            assert item["oauth_access_token_state"] == "unknown"
+            assert item["oauth_token_expires_at"] is None
 
         await engine.dispose()
 
