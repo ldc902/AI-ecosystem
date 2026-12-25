@@ -7664,7 +7664,16 @@ class AgentOrchestrator:
                     # recomputed after a service is connected so later model turns
                     # immediately see the new operations and the updated work-unit map.
                     execution_plan["capability_routing"] = capability_routing
+                    coverage_summary = capability_routing.get("coverage_summary") or {}
                     inventory += (
+                        "\n\nWhole-task capability coverage (live routing only, not execution evidence):\n"
+                        + json.dumps(coverage_summary, ensure_ascii=False, default=str)[:2200]
+                        + "\nTreat this as a cross-domain checklist for the entire user objective. "
+                        "Resolve every missing or uncatalogued work unit by inspecting the exact exposed "
+                        "operation schemas, proactively discovering suitable capabilities, or creating a "
+                        "safe local deliverable. Continue useful mapped work while resolving independent gaps. "
+                        "Do not report the task complete while required deliverables lack acceptance evidence. "
+                        "A mapped route or recommended tool is not proof of execution, authorization, or success.\n"
                         "\n\nProactive tool selection: use the ranked per-unit candidates as starting points, "
                         "inspect each exact schema, and choose the best tool for the requested outcome. "
                         "Recommendations never narrow the full inventory or authorize a side effect. "
