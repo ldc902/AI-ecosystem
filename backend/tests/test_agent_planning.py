@@ -801,6 +801,102 @@ def test_execution_capability_routes_identify_partial_and_missing_capabilities()
     assert partial["missing_domains"] == ["marketing"]
 
 
+def test_execution_capability_routes_report_whole_task_cross_domain_coverage():
+    from app.agent_planning import build_execution_capability_routes
+
+    archive_task = (
+        "Transcribe rare handwritten music notation into a searchable digital score "
+        "with source references."
+    )
+    archive_tool = "mcp_music_archive_transcription"
+    plan = {
+        "work_units": [
+            {
+                "unit_id": "research-build",
+                "sequence": 1,
+                "objective": "Research competitor documentation and build a software prototype.",
+                "capability_domains": ["research", "engineering"],
+            },
+            {
+                "unit_id": "finance-support",
+                "sequence": 2,
+                "objective": "Analyze financial statements and map customer support operations.",
+                "capability_domains": ["finance", "customer_support"],
+            },
+            {
+                "unit_id": "archive-transcription",
+                "sequence": 3,
+                "objective": "Execute the requested archive transcription and verify the digital score.",
+                "capability_domains": [],
+            },
+        ]
+    }
+    groups = {
+        "Research, public browsing and service discovery": {"browser_open_public_page"},
+        "Software, code and digital-product engineering": {"create_or_update_workspace_product"},
+        "Financial research and scenario modelling": {"analyze_investment_case"},
+    }
+    hints = {
+        "research": ["Research, public browsing and service discovery"],
+        "engineering": ["Software, code and digital-product engineering"],
+        "finance": ["Financial research and scenario modelling"],
+    }
+    available = {
+        "browser_open_public_page",
+        "create_or_update_workspace_product",
+        "analyze_investment_case",
+        "discover_mcp_servers",
+        "discover_public_apis",
+        archive_tool,
+    }
+    routes = build_execution_capability_routes(
+        plan,
+        available,
+        capability_group_catalog=groups,
+        capability_domain_tool_group_hints=hints,
+        connected_tool_names={archive_tool},
+        available_tool_descriptions={
+            archive_tool: (
+                "Transcribe handwritten music notation and historical scores "
+                "into searchable digital music with source references."
+            )
+        },
+        task_text=archive_task,
+    )
+
+    coverage = routes["coverage_summary"]
+    assert coverage["status"] == "partial"
+    assert coverage["work_unit_count"] == 3
+    assert coverage["mapped_work_unit_count"] == 1
+    assert coverage["partially_mapped_work_unit_count"] == 1
+    assert coverage["unclassified_work_unit_count"] == 1
+    assert coverage["unclassified_work_unit_ids"] == ["archive-transcription"]
+    assert coverage["unclassified_units_with_candidates"] == 1
+    assert coverage["required_domains"] == [
+        "research", "engineering", "finance", "customer_support"
+    ]
+    assert coverage["mapped_domains"] == ["research", "engineering", "finance"]
+    assert coverage["missing_domains"] == ["customer_support"]
+    assert coverage["domain_coverage_percent"] == 75
+    assert archive_tool in coverage["recommended_tool_names"]
+    assert "not proof" in coverage["evidence_boundary"]
+
+    by_id = {unit["work_unit_id"]: unit for unit in routes["work_units"]}
+    assert by_id["research-build"]["status"] == "mapped"
+    assert by_id["finance-support"]["status"] == "inspect_connected_operations"
+    assert by_id["archive-transcription"]["recommended_tools"][0]["tool_name"] == archive_tool
+    assert {
+        item["tool_name"]
+        for unit in routes["work_units"]
+        for item in unit["capability_discovery_tools"]
+    } == {"discover_mcp_servers", "discover_public_apis"}
+    assert all(
+        item["tool_name"] in available
+        for unit in routes["work_units"]
+        for item in unit["recommended_tools"]
+    )
+
+
 def test_execution_capability_routes_do_not_mutate_the_saved_execution_plan():
     from app.agent_planning import build_execution_capability_routes
 
