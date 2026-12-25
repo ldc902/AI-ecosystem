@@ -490,3 +490,67 @@ def test_google_verification_invokes_only_two_limited_reads_and_records_no_accou
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_google_verification_checks_only_the_services_granted_to_the_selected_agent(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        calls = []
+
+        async def verify_google(session, account, *, verify_gmail=True, verify_drive=True):
+            calls.append((verify_gmail, verify_drive))
+            return {
+                "status": "verified",
+                "checks": {"gmail_read": 200} if verify_gmail else {"drive_read": 200},
+                "token_refreshed": False,
+            }
+
+        monkeypatch.setattr(verification, "verify_google_workspace_connection", verify_google)
+        monkeypatch.setattr(
+            verification,
+            "decrypt_secret",
+            lambda _value: json.dumps({"refresh_token": "refresh-token"}),
+        )
+        async with sessions() as session:
+            session.add_all([
+                _agent(),
+                IntegrationConnection(
+                    id="google-workspace-oauth",
+                    name="Google Workspace",
+                    base_url="https://www.googleapis.com",
+                    connector_type="oauth",
+                    auth_type="none",
+                    enabled=True,
+                    connection_status="connected",
+                ),
+                _access("google-workspace-oauth", ["search_gmail"]),
+                WorkspaceOAuthAccount(
+                    id="google",
+                    provider="google",
+                    account_subject="subject",
+                    account_email="owner@example.com",
+                    granted_scopes=["https://www.googleapis.com/auth/gmail.readonly"],
+                    credential_encrypted="encrypted-google-token",
+                    token_expires_at=datetime.now(timezone.utc),
+                ),
+            ])
+            await session.commit()
+
+            result = await verification.verify_agent_connector(
+                session,
+                integration_id="google-workspace-oauth",
+                agent_id="verification-agent",
+            )
+
+            assert result["status"] == "verified"
+            assert result["checked_operations"] == ["search_gmail"]
+            assert result["http_statuses"] == {"gmail_read": 200}
+            assert calls == [(True, False)]
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
