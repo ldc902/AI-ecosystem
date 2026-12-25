@@ -186,9 +186,28 @@ Extended the connected-tool readiness work to validate native provider configura
 - The backend regression run exposed and corrected two issues before final verification: the old permissions test still expected image generation to be a persistent write, and the initial negated-media regex contained double-escaped whitespace/word-boundary sequences. The final checked source uses the intended regex boundaries, and all media-intent cases passed in the exact-head suite.
 - Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; this work is not merged or deployed. The local provider validator is not proof of live provider connectivity, production readiness or received revenue.
 
+## 2026-12-25 follow-up: Google OAuth scope and token-expiry readiness
+
+Extended the existing per-agent connected-tool readiness inventory to distinguish the saved Google OAuth grant, refresh credential and cached access-token lifetime instead of treating a decryptable refresh token as the complete readiness signal.
+
+- The read-only inventory now compares the persisted provider-returned `granted_scopes` with the native Google Workspace connector's required Gmail read-only and Drive read-only data scopes.
+- Missing required data scopes are listed explicitly as `oauth_missing_scopes` and add the blocker `oauth_scopes_insufficient`. The diagnostic does not assume that a connected account card or an encrypted credential implies the required OAuth grant.
+- Refresh credential availability remains a separate `credential_state`. The encrypted credential is only decrypted locally to confirm that a refresh token exists; no token or secret material is returned.
+- Cached access-token lifetime is reported independently as `valid`, `refresh_due` (inside the same 90-second safety window used by the token client), `expired`, or `unknown`. An expired cached access token does not by itself block local readiness when the saved refresh-token grant exists, because the normal Google client refreshes it when an operation is actually invoked. A missing refresh token remains blocked.
+- The report includes the expiry timestamp where available and continues to declare that external connectivity was not tested. A local scope/credential check does not establish that Google still accepts the refresh token, that the user has not revoked it, or that remote APIs are available.
+- Added four regressions: missing Drive scope blocks; an expired access token with a saved refresh token remains locally ready but is marked expired; missing expiry metadata is shown as unknown without falsely blocking an otherwise valid refresh grant; and missing refresh token blocks even when scopes are present.
+- No schema or migration change was required. The diagnostic performs no OAuth refresh, network request, permission change, connector execution, email action, external write, publication, payment or deployment.
+
+### Verification
+
+- Exact implementation head [`d3e7e3c`](https://github.com/ldc902/AI-ecosystem/commit/d3e7e3c62988c84d2d6938c906550f3b50c7832d) passed full five-job PR workflow [#51799224107](https://github.com/ldc902/AI-ecosystem/actions/runs/51799224107): **all five jobs passed**. Backend: **1,478 passed, 6 warnings in 91.59 seconds**.
+- The same exact implementation head passed push workflow [#51799219976](https://github.com/ldc902/AI-ecosystem/actions/runs/51799219976): backend **1,478 passed, 6 warnings in 63.85 seconds**. SQLite/PostgreSQL migration application, repeated migration idempotency, partial-migration recovery and legacy Alembic-version upgrade passed.
+- The full PR run also passed Next.js type-check/production/runtime smoke, isolated sandbox-container policy smoke and isolated public-browser/no-direct-egress checks.
+- Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; the change is not merged or deployed. No live OAuth refresh, remote provider validation, production deployment, customer transaction or received revenue is claimed.
+
 ## Next engineering priorities
 
-1. Close provider/OAuth/MCP/OpenAPI setup gaps with real credentials and repeatable owner-authorized end-to-end checks.
+1. Add an explicit owner-invoked, read-only remote verification path for selected OAuth, MCP and OpenAPI connectors. It must use only the selected agent's granted read operations, avoid token refresh unless the owner explicitly invokes that check, and never execute writes.
 2. Validate supervised review/revision, durable recovery, private/shared repository boundaries and bounded delegation under realistic multi-agent load.
 3. Complete production infrastructure, observability, secret management, backups and restore drills, retention and load/concurrency validation.
 4. Demonstrate an owner-authorized delivery-to-reconciled-payment path before claiming revenue or enabling unattended external actions.
