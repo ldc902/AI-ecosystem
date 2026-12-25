@@ -122,13 +122,18 @@ async def _verify_google(
     session: AsyncSession,
     allowed_reads: set[str],
 ) -> dict[str, Any]:
-    required_operations = {"search_gmail", "search_drive"}
-    if not required_operations.issubset(allowed_reads):
+    verify_gmail = "search_gmail" in allowed_reads
+    verify_drive = "search_drive" in allowed_reads
+    if not verify_gmail and not verify_drive:
         return _blocked(
             "agent_read_grant_missing",
-            "The selected agent must already have both Gmail and Drive read operations granted.",
-            required_operations=sorted(required_operations),
+            "The selected agent has no granted Google Workspace read operation.",
         )
+    required_scopes = set()
+    if verify_gmail:
+        required_scopes.add("https://www.googleapis.com/auth/gmail.readonly")
+    if verify_drive:
+        required_scopes.add("https://www.googleapis.com/auth/drive.readonly")
     account = await session.get(WorkspaceOAuthAccount, "google")
     if account is None:
         return _blocked("oauth_account_missing", "No saved Google Workspace OAuth account exists.")
@@ -137,7 +142,7 @@ async def _verify_google(
         if isinstance(account.granted_scopes, (list, tuple, set))
         else set()
     )
-    missing_scopes = sorted(set(GOOGLE_DATA_SCOPES) - granted)
+    missing_scopes = sorted(required_scopes - granted)
     if missing_scopes:
         return _blocked(
             "oauth_scopes_insufficient",
@@ -150,15 +155,27 @@ async def _verify_google(
         return _blocked("oauth_credential_unreadable", "The saved Google OAuth credential cannot be read.")
     if not isinstance(credential_document, dict) or not credential_document.get("refresh_token"):
         return _blocked("oauth_refresh_grant_missing", "The saved Google offline refresh grant is incomplete.")
-    result = await verify_google_workspace_connection(session, account)
+    result = await verify_google_workspace_connection(
+        session,
+        account,
+        verify_gmail=verify_gmail,
+        verify_drive=verify_drive,
+    )
+    expected_checks = (
+        ({"gmail_read"} if verify_gmail else set())
+        | ({"drive_read"} if verify_drive else set())
+    )
     checks = result.get("checks") if isinstance(result, dict) else {}
-    if not isinstance(checks, dict) or set(checks) != {"gmail_read", "drive_read"}:
-        return {"status": "failed", "code": "provider_check_incomplete", "message": "Google did not complete both read-only checks."}
+    if not isinstance(checks, dict) or set(checks) != expected_checks:
+        return {"status": "failed", "code": "provider_check_incomplete", "message": "Google did not complete the selected read-only checks."}
     return {
         "status": "verified",
         "code": "google_read_access_verified",
         "message": "Google accepted both limited read-only API checks.",
-        "checked_operations": ["search_gmail", "search_drive"],
+        "checked_operations": (
+            (["search_gmail"] if verify_gmail else [])
+            + (["search_drive"] if verify_drive else [])
+        ),
         "http_statuses": checks,
         "token_refreshed": bool(result.get("token_refreshed")),
         "response_data_returned": False,
