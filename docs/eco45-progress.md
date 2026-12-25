@@ -4,7 +4,7 @@
 **Active branch:** `eco45`  
 **Base branch:** `main`  
 **Base revision:** `d3d126b06947a466c59bb6b853ef632149ad9f75`  
-**Implementation head covered by this status:** `3919cc6fc75d34e3ad950da6dead88ceb2d01e7b`
+**Implementation head covered by this status:** `5c6ab31b1723fb60a8a99ce7e8211265e81cee97`
 
 This is the single current progress record. The mandatory [owner directive](direct-instructions-from-the-owner.md) is preserved unchanged and remains authoritative. Earlier dated progress entries have been consolidated into this current status; the full implementation history remains available in Git. The `docs/` directory contains only the owner directive and this canonical progress record.
 
@@ -35,27 +35,44 @@ The implementation must continue to satisfy these owner requirements:
 - Commercial planning, business-model evaluation, owner-attested validation evidence, go-to-market plans, channel measurement, prospect progression, paid-pilot delivery records, invoice workflows and a signature-verified, reversal-aware income ledger.
 - Owner-invoked, read-only connector verification for supported GitHub OAuth, Google Workspace OAuth, MCP and OpenAPI connectors. Unsupported connector types remain clearly blocked instead of being probed with generic writes.
 
-## Latest implementation: explicit per-agent connector revocation
+## Latest implementation: whole-task capability coverage for universal execution
 
-**Commits:**  
-- UI action: [`4c10b6a`](https://github.com/ldc902/AI-ecosystem/commit/4c10b6a6747c4ef8f90d8424a8fdd96f8a6452f1)  
-- Responsive action styling: [`3919cc6`](https://github.com/ldc902/AI-ecosystem/commit/3919cc6fc75d34e3ad950da6dead88ceb2d01e7b)
+**Implementation commits:**
+- Capability coverage aggregation: [`4bb8c06`](https://github.com/ldc902/AI-ecosystem/commit/4bb8c0605c1aea9f989303fc4ea5152523a7e63d)
+- Orchestrator execution-context integration: [`f103bd1`](https://github.com/ldc902/AI-ecosystem/commit/f103bd13e3e9bc78928e7510b24771243e257b19)
+- Work-unit/domain pair coverage accounting: [`95574ea`](https://github.com/ldc902/AI-ecosystem/commit/95574ea913c293bcdd929aeb41fa5372759ffa98)
+- Cross-domain regression scenario and wording correction: [`5c6ab31`](https://github.com/ldc902/AI-ecosystem/commit/5c6ab31b1723fb60a8a99ce7e8211265e81cee97)
 
-The connector permission editor now provides a dedicated **Revoke all access** action for each agent/service pair.
+The universal agent kernel now receives one aggregate view of capability coverage across the entire task, in addition to the existing per-work-unit tool routes.
 
-- The owner must confirm the action before it runs.
-- It clears that agent's read, write, update and delete operation grants for the selected connector only; it does not alter other agents or other connectors.
-- It reuses the existing `PUT /api/v1/integrations/{integration_id}/agents/{agent_id}` permission path with empty operation lists. No duplicate backend authorization route or database migration was introduced.
-- The existing backend path revokes pending permission/approval/authorized actions made invalid by the grant change and resumes the exact paused workflows using the existing recovery mechanism.
-- The UI reports that a request already in progress may finish. Revocation prevents subsequent use under the cleared grants; it is not presented as remote cancellation of an already-dispatched request.
-- The owner can later re-enable selected operations through the existing granular permission editor.
+- Added `summarize_execution_capability_coverage` and attached its result to `build_execution_capability_routes`.
+- The summary reports mapped, partially mapped and capability-gap work units; unclassified work units; work units with recommended tools or discovery options; required/mapped/missing domains; and concrete candidate tool names.
+- Coverage is calculated over **work-unit/domain pairs**, not only unique domain labels. If a finance route is available for one work unit but missing for another, the summary preserves that partial gap rather than falsely reporting complete finance coverage.
+- Uncatalogued tasks remain visible as unclassified work units. When live connected tool descriptions identify a plausible candidate, the candidate is reported without pretending that a domain label was recognized.
+- The orchestrator injects this task-wide summary into the executing agent's live capability context and directs the agent to resolve missing or uncatalogued work by inspecting exact exposed schemas, discovering suitable capabilities, or creating a safe local deliverable.
+- The agent is instructed to continue useful independent work while resolving capability gaps and not to declare the task complete until required deliverables have acceptance evidence.
+- The summary explicitly distinguishes routing availability from schema suitability, authorization, execution, success and acceptance evidence. It does not grant permissions or change tool visibility.
+- Added a regression scenario spanning research, software engineering, finance, customer support and an unfamiliar music-archive transcription task. It verifies partial coverage, candidate discovery for the unclassified task, and truthful evidence boundaries.
+- No database migration, new permission, external integration, provider call, publication, communication, purchase, payment, spending or deployment was introduced.
 
-Existing backend regression coverage includes revoking an agent's operation access and resuming the exact paused workflow. This UI increment adds no provider call, email, external write, outreach, publication, payment, spending or deployment.
+This is a shared kernel/orchestrator improvement: the same whole-task coverage mechanism applies to every agent and every workflow rather than adding a feature for one commercial or professional domain.
+
+## Recent UI increment: per-agent connector revocation
+
+The connector permission editor now has a confirmation-protected **Revoke all access** action for each agent/service pair.
+
+- The action clears every operation grant for the selected agent and selected connector only; it does not alter other agents or connectors.
+- It reuses the existing permission endpoint and revocation path. Invalid pending approvals are revoked and the exact paused workflow can resume through existing recovery.
+- The UI warns that a request already in progress may finish; revocation is not misrepresented as cancelling an already-dispatched external request.
+- The owner can later restore selected permissions through the existing granular editor.
+- Frontend type-check, Next.js production build, runtime/API rewrite smoke, standalone Docker build and Docker container/API proxy smoke all passed on implementation head [`3919cc6`](https://github.com/ldc902/AI-ecosystem/commit/3919cc6fc75d34e3ad950da6dead88ceb2d01e7b) in workflow [#51811640650](https://github.com/ldc902/AI-ecosystem/actions/runs/51811640650), rerun attempt 3. Other jobs in that superseded workflow were cancelled; they are not reported as passed.
 
 ## Verification and release state
 
-- The prior exact branch head [`e47b424`](https://github.com/ldc902/AI-ecosystem/commit/e47b4245a3183cee70ea50db2e46d11d99e9d901) passed push workflow [#51810416915](https://github.com/ldc902/AI-ecosystem/actions/runs/51810416915).
-- The latest implementation head `3919cc6fc75d34e3ad950da6dead88ceb2d01e7b` has push workflow [#51811634028](https://github.com/ldc902/AI-ecosystem/actions/runs/51811634028) and pull-request workflow [#51811640650](https://github.com/ldc902/AI-ecosystem/actions/runs/51811640650) running. The PR run had completed component detection successfully; the remaining backend, frontend, sandbox and browser jobs were queued when this record was prepared. Do not treat those checks as passed until their final conclusions are confirmed.
+- Exact latest implementation head [`5c6ab31`](https://github.com/ldc902/AI-ecosystem/commit/5c6ab31b1723fb60a8a99ce7e8211265e81cee97) passed push workflow [#51812592522](https://github.com/ldc902/AI-ecosystem/actions/runs/51812592522).
+- Backend: **1,492 passed, 6 warnings in 65.68 seconds**.
+- SQLite migrations, repeated PostgreSQL migrations, partial-migration recovery and legacy Alembic-version upgrade all passed.
+- The workflow's changed-component filter correctly skipped frontend, sandbox and public-browser jobs for this backend-only increment; those skipped jobs are not counted as passes for this head.
 - Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`. It has not been merged or deployed.
 
 ## Remaining production gates
