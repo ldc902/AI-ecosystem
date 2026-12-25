@@ -732,7 +732,7 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
             product = products[0]
             assert product.name == "Interactive Language Learning Game"
             assert set(product.files) == {
-                "README.md", "index.html", "styles.css", "app.js"
+                "README.md", "index.html", "styles.css", "app.js", "app.test.js"
             }
             assert "Language Quest" in product.files["index.html"]
             assert "operating profit" in run.result
@@ -778,14 +778,41 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
                 "create_or_update_workspace_product",
                 "run_workspace_product_check",
             } <= {action.tool_name for action in recorded_actions}
+            product_checks = [
+                action for action in recorded_actions
+                if action.tool_name == "run_workspace_product_check"
+            ]
+            assert len(product_checks) == 2
             assert {
                 ("node_check", "executed"),
                 ("node_run", "executed"),
-            } <= {
+            } == {
                 (action.operation_id, action.status)
-                for action in recorded_actions
-                if action.tool_name == "run_workspace_product_check"
+                for action in product_checks
             }
+            revision_digests = {
+                (action.arguments or {}).get("artifact_revision_sha256")
+                for action in product_checks
+            }
+            assert len(revision_digests) == 1
+            revision_digest = next(iter(revision_digests))
+            assert re.fullmatch(r"[0-9a-f]{64}", revision_digest)
+            for action in product_checks:
+                arguments = action.arguments or {}
+                assert arguments.get("artifact_fingerprint_algorithm") == "sha256-canonical-json-v1"
+                assert arguments.get("artifact_file_count") == 5
+                result = json.loads(action.result or "{}")
+                assert result.get("status") == "passed"
+                assert result.get("action") == action.operation_id
+                assert result.get("artifact_revision_sha256") == revision_digest
+                assert result.get("artifact_fingerprint_algorithm") == "sha256-canonical-json-v1"
+                assert result.get("artifact_file_count") == 5
+                assert "separate network-disabled container" in result.get("execution_environment", "")
+                if real_sandbox_mode:
+                    assert re.fullmatch(
+                        r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+                        result.get("job_id", ""),
+                    )
 
         await engine.dispose()
 
