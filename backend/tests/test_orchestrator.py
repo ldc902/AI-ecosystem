@@ -26,6 +26,7 @@ from app.models import (
 from app.orchestrator import (
     AgentOrchestrator,
     _filter_recurring_schedule_tool,
+    _native_generation_tool_intent_allowed,
     _explicit_recurring_workflow_requested,
     _filter_child_agent_creation_tool,
     _completed_tool_call_results,
@@ -14918,3 +14919,55 @@ def test_completed_product_check_fingerprint_is_bound_to_its_saved_revision():
     assert old_fingerprint in completed
     assert new_fingerprint != old_fingerprint
     assert new_fingerprint not in completed
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "task", "expected"),
+    [
+        (
+            "generate_workspace_image",
+            "Create a product logo and a still image for the launch.",
+            True,
+        ),
+        (
+            "generate_workspace_animation",
+            "Create a looping GIF animation for the product logo.",
+            True,
+        ),
+        (
+            "generate_workspace_animation",
+            "Create a logo and animate it as a motion graphic.",
+            True,
+        ),
+        (
+            "generate_workspace_video",
+            "Create a short video clip for the product launch.",
+            True,
+        ),
+        (
+            "generate_workspace_image",
+            "Explain how image generation systems work.",
+            False,
+        ),
+        (
+            "generate_workspace_image",
+            "Create a video clip, not an image.",
+            False,
+        ),
+        (
+            "generate_workspace_animation",
+            "Describe the history of animated films.",
+            False,
+        ),
+        (
+            "generate_workspace_video",
+            "Create a still image, not a video.",
+            False,
+        ),
+    ],
+)
+def test_native_generation_tools_require_matching_explicit_media_intent(
+    tool_name, task, expected
+):
+    assert _native_generation_tool_intent_allowed(tool_name, task) is expected
+
