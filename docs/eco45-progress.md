@@ -98,35 +98,29 @@ A successful local/CI check proves only its declared scope. A configured provide
 3. Validate supervised review/revision, durable recovery, private/shared repository boundaries and bounded delegation under realistic multi-agent load.
 4. Demonstrate an owner-authorized delivery-to-reconciled-payment path before claiming revenue or enabling unattended external actions.
 
+## 2026-12-25 implementation: explicit, revision-pinned product handoff
 
-## 2026-12-25 scheduled session: fresh opportunity, repository and connection audit
+Added a controlled collaboration path that lets an agent share a separate copy of one of its private digital products with explicitly selected successor agents.
 
-Owner update — 25 December 2026.
+- Added the handoff_product_snapshot operation to workspace_group_repository_operation. It creates a new subset group repository containing the source agent and only the selected recipients; every recipient must be both an enabled member of the saved workflow and part of the active run.
+- Handoff authorization is tied to the source agent's original task input. The task must explicitly request sharing or handoff, identify the exact private product by name or ID, and identify every selected recipient. The runtime rejects missing or ambiguous intent, cross-agent product IDs, disabled recipients, recipients outside the workflow, duplicate IDs and out-of-range selections.
+- The original WorkspaceProduct remains in its owner's private warehouse. The operation copies the exact current file map into an independent group-repository snapshot. It locks and refreshes the source product row while copying so the revision digest and bytes describe one consistent source state.
+- Each snapshot includes a reserved __handoff__/manifest.json with the sha256-canonical-json-v1 source revision digest, a snapshot digest, each copied file's SHA-256, byte size and MIME type, and the selected recipient identities. It does not expose the private product ID in the manifest.
+- Snapshot repositories are read-only through agent tools and the workspace file-upload endpoint. Authorized recipients can search and read the snapshot and build a separate private derivative; they cannot overwrite, restore, delete or append into the handoff copy.
+- Repeated identical handoffs reuse the existing repository. Invocation deduplication includes the source artifact revision, so the same source revision is idempotent while a later source edit can create a new, distinct snapshot. Existing snapshots remain unchanged.
+- Reused the existing WorkspaceRepository / WorkspaceRepositoryFile tables and membership enforcement; no database migration was required.
+- Added tests for exact product/recipient authorization, private-source ownership, active-workflow membership, recipient-only access despite other workflow participants, manifest/file hashes, immutable snapshot enforcement, idempotent retries and a subsequent source revision producing a different preserved snapshot.
 
-### Paid-work review (primary sources checked 2026-12-25)
+### Verification
 
-- Rechecked the OpenTrain SWE-Bench Task Engineer and Evaluator listing: https://www.opentrain.ai/jobs/swe-bench-task-engineer-and-evaluator--cmxzz46jb001907i7jf161fno/
-- The listing remains posted 2026-12-23 at $20 USD/hour, 20 hours/week, 4–8 weeks, remote/worldwide. It requires advanced Python, production software engineering experience, Git/GitHub, automated tests/CI, and a bachelor's or master's degree in a related field. It does not explicitly state that applicant work products may be AI-generated or that the hiring assessment may be performed by an AI assistant.
-- OpenTrain's current trainer payout documentation says freelancers are paid through Stripe-hosted bank payouts after funded milestones are completed and approved; bank country must match the account profile country; OpenTrain currently supports bank payouts in 120 countries/territories. The secure payout setup collects identity, tax and bank details; no separate Stripe account should be created. Source: https://www.opentrain.ai/docs/trainers/payments-payouts/
-- Eligibility of the owner's specific bank destination cannot be confirmed without the account holder completing secure country/identity/payout setup. No account was created, no application or assessment was submitted, no funded milestone was offered, and no billable deliverable or revenue was produced. The job remains a lead only.
-- The listing does not authorize ChatGPT to impersonate the applicant or satisfy personal degree, experience or availability attestations. No credentials or availability were invented.
+- Exact implementation head 13cb1caa68fc640cc9ba44a5fd80738cc62f3133 passed PR workflow [#51781603433](https://github.com/ldc902/AI-ecosystem/actions/runs/51781603433): all five jobs passed. Backend: 1,449 passed, 6 warnings in 55.31 seconds. SQLite/PostgreSQL migration and recovery, frontend type-check/production/runtime/Docker smoke, isolated sandbox policy and public-browser no-direct-egress checks passed.
+- The push workflow for the same code head is recorded separately and does not replace the full five-job PR workflow above.
+- No product was actually shared during this implementation task, no external account or buyer was contacted, no spending or payment occurred, and no deployment was performed. The feature is an internal agent-to-agent handoff primitive, not proof of customer demand, income or production readiness.
+- PR #88 remains open as a draft against main; this work has not been merged.
 
-### Gmail connection check
+## Next engineering priorities
 
-- A fresh Gmail profile lookup on 2026-12-25 returned an empty profile object (no usable sender name or email). Sender identity could not be confirmed, so no external outreach was sent.
-- A private owner-action draft was created without external recipients. It requests a valid Gmail identity/connection before any outreach. No banking or identity details were included.
-- Draft: https://mail.google.com/mail/?authuser=ledinhcuong2020tpqt@gmail.com#all?compose=thread-f:1885531206961665424%2Bmsg-a:r-1425487397127644826
-
-### eco45 repository audit (2026-12-25)
-
-- Re-read `docs/direct-instructions-from-the-owner.md` (blob `1164d257c9d5863977121f2f2809a189baaa44fb`) and this canonical progress record before making changes.
-- GitHub compare `main...eco45` reports eco45 is **227 commits ahead and 0 behind**; merge base is `d3d126b06947a466c59bb6b853ef632149ad9f75`. No branch switch, reset, rebase, merge or overwrite was performed.
-- The latest implementation SHA recorded in this progress file is `902af853d43c1022c039ffb3f6a07b12ea02fcea`. Fresh GitHub Actions lookup confirms push run [#51633906865](https://github.com/ldc902/AI-ecosystem/actions/runs/51633906865) and PR run [#51633914413](https://github.com/ldc902/AI-ecosystem/actions/runs/51633914413) both completed successfully for that exact code SHA. The recorded PR run had five jobs passed and 1,443 backend tests. These runs do not verify a later documentation-only commit or prove deployment.
-- PR #88 state could not be independently refreshed with the available GitHub read action in this run. The prior canonical record says open/draft; treat that as last recorded state, not a new live confirmation.
-- The branch already contains substantial general-purpose execution, income discovery, commercial pipeline, sandbox, product verification, memory and privacy work as documented above. No source-code change was made this session because the available repository actions did not expose a trustworthy current branch-tip SHA plus complete source/diff context for a focused implementation. Avoiding an ungrounded patch protects the existing branch.
-- This is a documentation-only change. CI for this new documentation commit is not yet verified.
-
-### Evidence boundary
-
-- No client, funded assignment, authorized external task, accepted deliverable, approved payment or reconciled receipt was verified. New verified income for this session: **$0**.
-- No account creation, contract acceptance, applicant attestation, customer contact, external email, spending, crypto, transfer, withdrawal, deployment, sale, license or disclosure of the AI-ecosystem occurred.
+1. Add end-to-end orchestration coverage for the new handoff tool, including tool-call auditing and revision-aware idempotency across separate runs.
+2. Close provider/OAuth/MCP/OpenAPI setup gaps with owner-authorized, repeatable end-to-end checks.
+3. Validate supervised review/revision, durable recovery, private/shared repository boundaries and bounded delegation under realistic multi-agent load.
+4. Demonstrate an owner-authorized delivery-to-reconciled-payment path before claiming revenue or enabling unattended external actions.
