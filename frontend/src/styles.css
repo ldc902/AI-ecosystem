@@ -4393,6 +4393,12 @@ input:focus, textarea:focus, select:focus {
   justify-content: space-between;
   gap: 10px;
 }
+.integration-permission-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
 .integration-permission-footer small { color: var(--muted); font-size: 10px; }
 .integration-permission-intro {
   margin: 0;
