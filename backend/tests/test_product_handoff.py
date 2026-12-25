@@ -1,9 +1,11 @@
 import asyncio
 import hashlib
 import json
+import os
+from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import main
@@ -855,6 +857,228 @@ def test_product_handoff_recipient_revocation_is_owner_authorized_and_preserves_
             assert saved_product.files == original_files
             assert saved_product.created_by_agent_id == owner.id
 
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_removed_workflow_member_cannot_resume_access_to_an_earlier_handoff():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        owner = _agent("resume-membership-owner", "Agent Alpha")
+        recipient = _agent("resume-membership-recipient", "Agent Beta")
+        remaining = _agent("resume-membership-remaining", "Agent Gamma")
+        product = WorkspaceProduct(
+            id="resume-membership-product",
+            name="Membership Recovery Kit",
+            description="Private source used for resumed membership test.",
+            files={"README.md": "# Membership recovery\n"},
+            created_by_agent_id=owner.id,
+            created_by_agent_name=owner.name,
+        )
+        query = (
+            "Create the Membership Recovery Kit and share a read-only snapshot "
+            "with Agent Beta only."
+        )
+
+        async with sessions() as session:
+            diagram = WorkflowDiagram(
+                id="workspace",
+                node_ids=[owner.id, recipient.id, remaining.id],
+            )
+            session.add_all([owner, recipient, remaining, product, diagram])
+            await session.commit()
+
+            handoff = await create_product_handoff_snapshot(
+                session,
+                **_handoff_args(owner, product, recipient, remaining, query),
+            )
+            repository_id = handoff["repository_id"]
+            assert repository_id
+
+            # Simulate the owner editing the saved workflow while a paused run
+            # still carries the old participant list in its checkpoint.
+            diagram.node_ids = [owner.id, remaining.id]
+            await session.flush()
+            await session.commit()
+
+        async with sessions() as session:
+            # The resumed run's in-memory request still includes Agent Beta.
+            stale_checkpoint_agent_ids = {
+                owner.id,
+                recipient.id,
+                remaining.id,
+            }
+            saved_enabled_agent_ids = await __import__(
+                "app.orchestrator", fromlist=["_current_saved_enabled_workflow_agent_ids"]
+            )._current_saved_enabled_workflow_agent_ids(session)
+            assert recipient.id not in saved_enabled_agent_ids
+
+            visible, more = await __import__(
+                "app.orchestrator", fromlist=["_list_shared_repositories_for_agent"]
+            )._list_shared_repositories_for_agent(
+                session,
+                agent_id=recipient.id,
+                saved_workflow_agent_ids=saved_enabled_agent_ids,
+                current_workflow_agent_ids=stale_checkpoint_agent_ids,
+            )
+            assert visible == []
+            assert more is False
+
+            with pytest.raises(ValueError, match="not a member"):
+                await _authorize_shared_repository_for_agent(
+                    session,
+                    repository_id=repository_id,
+                    agent_id=recipient.id,
+                    current_workflow_agent_ids=stale_checkpoint_agent_ids,
+                )
+
+            # The source owner and still-selected member keep their access.
+            assert (
+                await _authorize_shared_repository_for_agent(
+                    session,
+                    repository_id=repository_id,
+                    agent_id=owner.id,
+                    current_workflow_agent_ids=stale_checkpoint_agent_ids,
+                )
+            ).id == repository_id
+            assert (
+                await _authorize_shared_repository_for_agent(
+                    session,
+                    repository_id=repository_id,
+                    agent_id=remaining.id,
+                    current_workflow_agent_ids=stale_checkpoint_agent_ids,
+                )
+            ).id == repository_id
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(
+    not os.getenv("CI_POSTGRES_TEST_URL"),
+    reason="Concurrent handoff serialization requires the CI PostgreSQL test database.",
+)
+def test_concurrent_identical_handoffs_publish_one_snapshot():
+    async def scenario():
+        engine = create_async_engine(
+            os.environ["CI_POSTGRES_TEST_URL"],
+            pool_size=5,
+            max_overflow=0,
+        )
+        sessions = async_sessionmaker(engine, expire_on_commit=False)
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        owner = _agent(str(uuid4()), "Concurrent Source Agent")
+        recipient = _agent(str(uuid4()), "Concurrent Recipient Agent")
+        outsider = _agent(str(uuid4()), "Concurrent Other Agent")
+        product = WorkspaceProduct(
+            id=str(uuid4()),
+            name="Concurrent Publication Kit",
+            description="One source revision shared concurrently.",
+            files={
+                "README.md": "# Concurrent publication\n",
+                "src/app.py": "def ready():\n    return True\n",
+            },
+            created_by_agent_id=owner.id,
+            created_by_agent_name=owner.name,
+        )
+        query = (
+            "Build the Concurrent Publication Kit and share a read-only "
+            "snapshot with Concurrent Recipient Agent only."
+        )
+        async with sessions() as session:
+            session.add_all([owner, recipient, outsider, product])
+            await session.commit()
+
+        arrivals = 0
+        start_together = asyncio.Event()
+
+        async def publish_once():
+            nonlocal arrivals
+            async with sessions() as session:
+                async with session.begin():
+                    arrivals += 1
+                    if arrivals == 2:
+                        start_together.set()
+                    await start_together.wait()
+                    return await create_product_handoff_snapshot(
+                        session,
+                        agent=owner,
+                        product=product,
+                        recipient_agent_ids=[recipient.id],
+                        current_workflow_agent_ids={
+                            owner.id, recipient.id, outsider.id,
+                        },
+                        saved_enabled_workflow_agent_ids={
+                            owner.id, recipient.id, outsider.id,
+                        },
+                        owner_authorization_query=query,
+                    )
+
+        first, second = await asyncio.wait_for(
+            asyncio.gather(publish_once(), publish_once()),
+            timeout=45,
+        )
+        assert first["repository_id"] == second["repository_id"]
+        assert {first["status"], second["status"]} == {
+            "shared", "already_shared",
+        }
+        assert sorted([first["idempotent_reuse"], second["idempotent_reuse"]]) == [
+            False, True,
+        ]
+
+        async with sessions() as session:
+            repositories = list((await session.scalars(
+                select(WorkspaceRepository).where(
+                    WorkspaceRepository.scope == "group",
+                    WorkspaceRepository.agent_ids.contains([owner.id]),
+                )
+            )).all())
+            matching = []
+            for repository in repositories:
+                manifest_row = await session.scalar(
+                    select(WorkspaceRepositoryFile).where(
+                        WorkspaceRepositoryFile.repository_id == repository.id,
+                        WorkspaceRepositoryFile.path == HANDOFF_MANIFEST_PATH,
+                        WorkspaceRepositoryFile.source_type == HANDOFF_MANIFEST_SOURCE_TYPE,
+                    )
+                )
+                if manifest_row is None:
+                    continue
+                manifest = json.loads(bytes(manifest_row.data).decode("utf-8"))
+                if manifest.get("source_agent_name") == owner.name:
+                    matching.append((repository, manifest))
+            assert len(matching) == 1
+            saved_repository, manifest = matching[0]
+            assert saved_repository.id == first["repository_id"]
+            assert set(saved_repository.agent_ids) == {owner.id, recipient.id}
+            assert manifest["artifact_revision_sha256"] == first["artifact_revision_sha256"]
+            assert manifest["snapshot_sha256"] == first["snapshot_sha256"]
+
+        async with sessions() as session:
+            await session.execute(
+                delete(WorkspaceRepositoryFile).where(
+                    WorkspaceRepositoryFile.repository_id == first["repository_id"]
+                )
+            )
+            await session.execute(
+                delete(WorkspaceRepository).where(
+                    WorkspaceRepository.id == first["repository_id"]
+                )
+            )
+            await session.execute(
+                delete(WorkspaceProduct).where(WorkspaceProduct.id == product.id)
+            )
+            await session.execute(
+                delete(Agent).where(Agent.id.in_([owner.id, recipient.id, outsider.id]))
+            )
+            await session.commit()
         await engine.dispose()
 
     asyncio.run(scenario())
