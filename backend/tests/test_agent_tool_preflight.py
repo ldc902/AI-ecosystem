@@ -542,3 +542,171 @@ def test_agent_integration_readiness_never_exposes_unreadable_credential_details
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def _openai_image_readiness_rows(
+    *,
+    provider_enabled=True,
+    api_base="https://api.openai.com/v1",
+    api_key_encrypted="native-openai-ciphertext",
+):
+    return [
+        _agent(),
+        Provider(
+            id="native-openai-provider",
+            provider_type="openai",
+            name="OpenAI",
+            api_base=api_base,
+            api_key_encrypted=api_key_encrypted,
+            enabled=provider_enabled,
+        ),
+        IntegrationConnection(
+            id="openai-image-generator",
+            name="OpenAI GPT Image",
+            base_url="https://api.openai.com/v1",
+            connector_type="builtin",
+            auth_type="none",
+            enabled=True,
+            connection_status="connected",
+        ),
+        AgentIntegrationAccess(
+            id="openai-image-readiness-access",
+            agent_id="tool-preflight-agent",
+            integration_id="openai-image-generator",
+            allowed_operations=[
+                "generate_workspace_image",
+                "generate_workspace_animation",
+            ],
+            allowed_write_operations=[],
+            allow_write=False,
+            permissions_initialized=True,
+        ),
+    ]
+
+
+def test_agent_integration_readiness_checks_native_credentials_and_task_scoped_generation(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        monkeypatch.setattr(
+            agent_tool_preflight,
+            "decrypt_secret",
+            lambda value: "test-openai-api-key",
+        )
+        async with sessions() as session:
+            session.add_all(_openai_image_readiness_rows())
+            await session.commit()
+
+            result = await agent_tool_preflight.summarize_agent_integration_readiness(
+                session,
+                agent_id="tool-preflight-agent",
+            )
+
+            assert result["status"] == "ready"
+            item = result["integrations"][0]
+            assert item["credential_state"] == "available"
+            assert item["readiness_status"] == "ready"
+            assert item["authorized_read_operation_count"] == 0
+            assert item["authorized_generate_operation_count"] == 2
+            assert item["authorized_write_operation_count"] == 0
+            assert item["write_operations_requiring_owner_grant_count"] == 0
+            assert set(item["generate_operation_ids"]) == {
+                "generate_workspace_image",
+                "generate_workspace_animation",
+            }
+            assert item["write_operation_ids"] == []
+            assert "test-openai-api-key" not in str(result)
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_integration_readiness_blocks_stale_native_card_when_provider_is_disabled(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        monkeypatch.setattr(
+            agent_tool_preflight,
+            "decrypt_secret",
+            lambda value: "test-openai-api-key",
+        )
+        async with sessions() as session:
+            session.add_all(_openai_image_readiness_rows(provider_enabled=False))
+            await session.commit()
+
+            result = await agent_tool_preflight.summarize_agent_integration_readiness(
+                session,
+                agent_id="tool-preflight-agent",
+            )
+
+            assert result["status"] == "blocked"
+            item = result["integrations"][0]
+            assert item["enabled"] is True
+            assert item["connection_status"] == "connected"
+            assert item["credential_state"] == "provider_disabled"
+            assert "credential_provider_disabled" in item["blockers"]
+            assert item["readiness_status"] == "blocked"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_integration_readiness_blocks_native_provider_with_unapproved_endpoint(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        monkeypatch.setattr(
+            agent_tool_preflight,
+            "decrypt_secret",
+            lambda value: "test-openai-api-key",
+        )
+        async with sessions() as session:
+            session.add_all(_openai_image_readiness_rows(
+                api_base="https://untrusted.example/v1",
+            ))
+            await session.commit()
+
+            result = await agent_tool_preflight.summarize_agent_integration_readiness(
+                session,
+                agent_id="tool-preflight-agent",
+            )
+
+            assert result["status"] == "blocked"
+            item = result["integrations"][0]
+            assert item["credential_state"] == "invalid_provider_configuration"
+            assert "credential_invalid_provider_configuration" in item["blockers"]
+            assert item["authorized_generate_operation_count"] == 2
+            assert item["readiness_status"] == "blocked"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_integration_readiness_blocks_native_provider_without_key():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            session.add_all(_openai_image_readiness_rows(api_key_encrypted=None))
+            await session.commit()
+
+            result = await agent_tool_preflight.summarize_agent_integration_readiness(
+                session,
+                agent_id="tool-preflight-agent",
+            )
+
+            assert result["status"] == "blocked"
+            item = result["integrations"][0]
+            assert item["credential_state"] == "missing"
+            assert "credential_missing" in item["blockers"]
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
