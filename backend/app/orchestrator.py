@@ -751,10 +751,40 @@ _TASK_SCOPED_NATIVE_GENERATION_INTENTS = {
 }
 
 
+_NATIVE_GENERATION_NEGATION_TERMS = {
+    "generate_workspace_image": (
+        r"images?", r"pictures?", r"photos?", r"logos?", r"illustrations?",
+        r"artworks?", r"graphics?", r"posters?", r"thumbnails?", r"drawings?",
+        r"paintings?", r"portraits?", r"mascots?",
+    ),
+    "generate_workspace_animation": (
+        r"animations?", r"animated", r"animate", r"gifs?", r"motion\s+graphics?",
+    ),
+    "generate_workspace_video": (
+        r"videos?", r"clips?", r"movies?", r"films?", r"mp4",
+    ),
+}
+
+
 def _native_generation_tool_intent_allowed(tool_name: str, user_task_text: str) -> bool:
-    """Authorize only the generated media type explicitly requested by the user."""
-    operation = _TASK_SCOPED_NATIVE_GENERATION_INTENTS.get(str(tool_name or ""))
-    return bool(operation and mcp_write_matches_task(user_task_text, operation))
+    """Authorize only media explicitly requested and not explicitly excluded."""
+    normalized_tool = str(tool_name or "")
+    operation = _TASK_SCOPED_NATIVE_GENERATION_INTENTS.get(normalized_tool)
+    if operation is None:
+        return False
+
+    task = " ".join(str(user_task_text or "").casefold().split())
+    terms = _NATIVE_GENERATION_NEGATION_TERMS.get(normalized_tool, ())
+    if task and terms:
+        negated_media = re.compile(
+            r"\\b(?:not|no|without|instead\\s+of|rather\\s+than|do\\s+not|don't|never|avoid)\\b"
+            r"(?:\\s+[a-z0-9_-]+){0,5}\\s+(?:" + "|".join(terms) + r")\\b",
+            re.IGNORECASE,
+        )
+        if negated_media.search(task):
+            return False
+
+    return bool(mcp_write_matches_task(task, operation))
 
 
 def _explicit_video_generation_call(
