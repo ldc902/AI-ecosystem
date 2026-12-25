@@ -16,14 +16,14 @@ register_native_service(NativeServiceDefinition(
             "method": "POST",
             "path": "/v1/images/generations",
             "summary": "Generate an image using OpenAI GPT Image",
-            "permission": "write",
+            "permission": "generate",
         },
         {
             "operation_id": "generate_workspace_animation",
             "method": "POST",
             "path": "/v1/images/generations",
             "summary": "Generate an animated image using OpenAI GPT Image",
-            "permission": "write",
+            "permission": "generate",
         },
     ),
     tool_operations={
