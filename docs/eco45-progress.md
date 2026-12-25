@@ -211,3 +211,52 @@ Extended the existing per-agent connected-tool readiness inventory to distinguis
 2. Validate supervised review/revision, durable recovery, private/shared repository boundaries and bounded delegation under realistic multi-agent load.
 3. Complete production infrastructure, observability, secret management, backups and restore drills, retention and load/concurrency validation.
 4. Demonstrate an owner-authorized delivery-to-reconciled-payment path before claiming revenue or enabling unattended external actions.
+
+
+## 2026-12-25 scheduled audit: income evidence and exact-head verification
+
+### Income evidence (public sources rechecked 2026-12-25)
+
+No new outreach, application, acceptance, completed work, client acceptance, payment approval, payment initiation or receipt was established in this audit. The Gmail profile lookup returned an empty profile object, so the connected sender identity could not be independently resolved. Mailbox search and draft listing worked. No outbound email was sent.
+
+Opportunity states remain separate:
+
+| Lead | Lead evidence | Outreach | Application | Acceptance | Work completed | Client acceptance | Payment approved | Payment initiated | Funds received |
+|---|---|---|---|---|---|---|---|---|---|
+| Testlio | Official freelancer programme | Existing inquiry sent 2026-12-21; support replied 2026-12-22 with holiday delay through 2026-12-31 and asked not to open duplicate tickets | No | No | No | No | No | No | No |
+| Mindrift | Official contributor and payment documentation | No | No | No | No | No | No | No | No |
+| Outlier | Official contributor FAQ | No | No | No | No | No | No | No | No |
+| uTest | Official tester and direct-bank payout documentation | No | No | No | No | No | No | No | No |
+| Tester Work | Official payment policy updated 2026-12-20 | No | No | No | No | No | No | No | No |
+| OpenTrain AI | Official job board and trainer payout documentation | No | No | No | No | No | No | No | No |
+
+Key current source facts and constraints:
+
+- Testlio's payment guidance updated 2026-11-04 says tasks must be reviewed and approved; payments are issued weekly via Payoneer or PayPal. Existing support explicitly requested no duplicate inquiry while its holiday delay runs through 2026-12-31. Sources: https://support.testlio.com/support/solutions/articles/39000006883-get-paid and existing Gmail thread for the 2026-12-21 inquiry / 2026-12-22 support reply.
+- Mindrift's official payment structure says only completed and accepted tasks are paid, twice monthly; partner fees and minimums vary. Source: https://mindrift.zendesk.com/hc/en-us/articles/16401667983260-Payment-structure
+- Outlier's official FAQ says payments are weekly Tuesday via PayPal, AirTM or ACH after onboarding and work. Source: https://outlier.ai/faq
+- uTest's official support says direct bank transfer powered by Wise is available only in supported profile locations, is paid in local currency, and runs twice monthly. Wise may charge transaction/conversion costs; the account holder must check actual terms before setup. Sources: https://support.utest.com/csp/csp/csp?id=kb_article_view&sysparm_article=KB0010036 and https://support.utest.com/csp?id=kb_article_view&sys_kb_id=ff35df6d3bc526107a6bfd0eb3e45ac7
+- Tester Work's 2026-12-20 payment policy says payouts are USD via PayPal, Upwork or Wise bank transfer, after approved test work; fees may apply and availability varies. It is not a no-fee route unless the actual payment terms confirm otherwise. Source: https://gathelp.zendesk.com/hc/en-us/articles/360010734739-Tester-Work-s-Payment-Policy
+- OpenTrain's current trainer docs say payouts go through Stripe-hosted setup to a bank account; job eligibility, payout-country support and identity/tax/bank onboarding are separate checks. Its current remote jobs board is a lead source, not evidence of a matching accepted job. Sources: https://www.opentrain.ai/jobs/remote/ and https://www.opentrain.ai/docs/trainers/payments-payouts/
+
+The Payoneer account-information notice in Gmail remains an owner-only onboarding blocker. It is not a payout or receipt. No verification code, link, identity data, tax data or bank data was used or copied into project records. No account setup or fee was performed.
+
+### Gmail status
+
+Mailbox search and draft listing succeeded. Gmail profile resolution returned no identity fields. Therefore sender identity remains unverified and no outreach or follow-up was sent. The existing Testlio holiday-delay instruction was respected. Owner notification is handled in a separate Gmail draft; draft existence must be verified in Gmail, not inferred from this document.
+
+### Exact eco45 code-head CI verification
+
+- Active branch head at audit: `fded851af94af54dc2c0e6da6873fb1491cac71b`.
+- Base: `main` at `d3d126b06947a466c59bb6b853ef632149ad9f75`.
+- Compare: 281 commits ahead, 0 behind.
+- PR #88 remains open, draft, unmerged; 281 commits and 64 changed files.
+- Exact-head PR workflow #51799756403 completed successfully. All five jobs passed: component detection; backend tests; Next.js typecheck/production/runtime; isolated public-browser smoke; isolated sandbox-container smoke.
+- Backend log: **1,478 passed, 6 warnings in 83.22 seconds**. Warnings included a SQLAlchemy deprecation, Node punycode deprecation, and CI database locale/trust/expected concurrency diagnostic output; the job concluded successfully.
+- Full run: https://github.com/ldc902/AI-ecosystem/actions/runs/51799756403
+- Exact commit: https://github.com/ldc902/AI-ecosystem/commit/fded851af94af54dc2c0e6da6873fb1491cac71b
+- This is code-head validation. The progress-document update itself triggers another CI run; that new run must be inspected independently. No production deployment, live OAuth verification, paid provider call, buyer transaction or received revenue is claimed.
+
+### Current release boundary
+
+The branch contains substantial implementation work, including product artifact revision fingerprints and check history, cross-session private product recovery, privacy-safe shared verification receipts, native-provider configuration readiness, task-scoped media generation authorization, and local Google OAuth scope/token-expiry diagnostics. These checks do not prove remote provider acceptance or production availability. PR #88 is not merged or deployed. The canonical owner directive remains unchanged and is the only mandatory directive document. This remains the single current progress record.
