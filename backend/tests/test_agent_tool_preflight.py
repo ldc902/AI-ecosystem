@@ -760,11 +760,9 @@ def test_google_oauth_readiness_blocks_missing_required_data_scope(monkeypatch):
             "decrypt_secret",
             lambda _value: json.dumps({"refresh_token": "test-refresh-token"}),
         )
-        from app.google_workspace import GOOGLE_GMAIL_READ_SCOPE
-
         async with sessions() as session:
             session.add_all(_google_oauth_readiness_rows(
-                scopes=[GOOGLE_GMAIL_READ_SCOPE],
+                scopes=["https://www.googleapis.com/auth/gmail.readonly"],
                 token_expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
             ))
             await session.commit()
@@ -852,6 +850,42 @@ def test_google_oauth_readiness_reports_unknown_expiry_without_blocking_valid_re
             assert item["oauth_scope_state"] == "sufficient"
             assert item["oauth_access_token_state"] == "unknown"
             assert item["oauth_token_expires_at"] is None
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_google_oauth_readiness_blocks_missing_refresh_token_even_with_required_scopes(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        monkeypatch.setattr(
+            agent_tool_preflight,
+            "decrypt_secret",
+            lambda _value: json.dumps({"access_token": "cached-access-token"}),
+        )
+        async with sessions() as session:
+            session.add_all(_google_oauth_readiness_rows(
+                token_expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+            ))
+            await session.commit()
+
+            result = await agent_tool_preflight.summarize_agent_integration_readiness(
+                session,
+                agent_id="tool-preflight-agent",
+            )
+
+            assert result["status"] == "blocked"
+            item = result["integrations"][0]
+            assert item["credential_state"] == "incomplete"
+            assert item["oauth_scope_state"] == "sufficient"
+            assert item["oauth_access_token_state"] == "valid"
+            assert "credential_incomplete" in item["blockers"]
+            assert item["readiness_status"] == "blocked"
+            assert "cached-access-token" not in str(result)
 
         await engine.dispose()
 
