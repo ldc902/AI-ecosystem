@@ -14,6 +14,7 @@ import argparse
 import asyncio
 import json
 import time
+from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import func, select
@@ -29,6 +30,7 @@ from app.models import (
     Agent, AgentExecution, AgentIntegrationAccess, AgentToolAction,
     IntegrationConnection, Provider, WorkspaceOAuthAccount,
 )
+from app.native_services import discover_native_services
 from app.orchestrator import AgentOrchestrator
 from app.schemas import RunCreate
 from app.security import decrypt_secret
@@ -88,9 +90,49 @@ def _stored_credential_state(
     auth_type = str(integration.auth_type or "none").strip().lower()
 
     if connector_type == "builtin":
-        # Native service eligibility is computed from its provider configuration
-        # when the Tools inventory is synchronized.
-        return "provider_backed"
+        service = next(
+            (
+                item for item in discover_native_services()
+                if item.integration_id == integration.id
+            ),
+            None,
+        )
+        if service is None:
+            return "unsupported"
+
+        provider = next(
+            (
+                providers_by_type.get(provider_type.lower())
+                for provider_type in service.provider_types
+                if providers_by_type.get(provider_type.lower()) is not None
+            ),
+            None,
+        )
+        if provider is None:
+            return "missing"
+        if not provider.enabled:
+            return "provider_disabled"
+        if not provider.api_key_encrypted:
+            return "missing"
+        try:
+            api_key = decrypt_secret(provider.api_key_encrypted)
+        except (ValueError, TypeError, RuntimeError):
+            return "unreadable"
+        if not api_key:
+            return "incomplete"
+
+        runtime_provider = SimpleNamespace(
+            provider_type=str(provider.provider_type or "").lower(),
+            name=provider.name,
+            api_base=provider.api_base,
+            api_key=api_key,
+            enabled=bool(provider.enabled),
+        )
+        try:
+            supported = bool(service.supports(runtime_provider))
+        except Exception:
+            supported = False
+        return "available" if supported else "invalid_provider_configuration"
     if is_google_workspace_oauth_integration(integration):
         account = oauth_accounts_by_provider.get("google")
         if account is None:
@@ -193,10 +235,17 @@ async def summarize_agent_integration_readiness(
             if item.get("permission") == "read"
             and (allow_all_operations or item["operation_id"] in allowed)
         ]
+        authorized_generations = [
+            item["operation_id"]
+            for item in operations
+            if item.get("permission") == "generate"
+            and (allow_all_operations or item["operation_id"] in allowed)
+        ]
+        owner_grant_permissions = {"write", "update", "delete"}
         authorized_writes = [
             item["operation_id"]
             for item in operations
-            if item.get("permission") != "read"
+            if item.get("permission") in owner_grant_permissions
             and access is not None
             and bool(access.allow_write)
             and (allow_all_operations or item["operation_id"] in allowed)
@@ -205,7 +254,7 @@ async def summarize_agent_integration_readiness(
         unapproved_writes = [
             item["operation_id"]
             for item in operations
-            if item.get("permission") != "read"
+            if item.get("permission") in owner_grant_permissions
             and (allow_all_operations or item["operation_id"] in allowed)
             and item["operation_id"] not in authorized_writes
         ]
@@ -223,9 +272,16 @@ async def summarize_agent_integration_readiness(
             reasons.append("no_supported_operations_discovered")
         if access is None or not allowed:
             reasons.append("agent_operations_not_granted")
-        if credential_state in {"missing", "incomplete", "unreadable"}:
+        if credential_state in {
+            "missing",
+            "incomplete",
+            "unreadable",
+            "provider_disabled",
+            "invalid_provider_configuration",
+            "unsupported",
+        }:
             reasons.append("credential_" + credential_state)
-        if not authorized_reads and not authorized_writes:
+        if not authorized_reads and not authorized_generations and not authorized_writes:
             reasons.append("no_authorized_operations_available")
 
         unique_reasons = list(dict.fromkeys(reasons))
@@ -238,9 +294,11 @@ async def summarize_agent_integration_readiness(
             "credential_state": credential_state,
             "operation_count": len(operations),
             "authorized_read_operation_count": len(authorized_reads),
+            "authorized_generate_operation_count": len(authorized_generations),
             "authorized_write_operation_count": len(authorized_writes),
             "write_operations_requiring_owner_grant_count": len(unapproved_writes),
             "read_operation_ids": authorized_reads[:50],
+            "generate_operation_ids": authorized_generations[:50],
             "write_operation_ids": authorized_writes[:50],
             "readiness_status": "ready" if not unique_reasons else "blocked",
             "blockers": unique_reasons,
