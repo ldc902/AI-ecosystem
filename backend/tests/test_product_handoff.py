@@ -511,3 +511,52 @@ def test_product_handoff_runs_through_orchestrator_and_records_agent_audit():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+def test_handoff_call_replay_fingerprint_is_bound_to_prior_source_revision():
+    from app.orchestrator import (
+        _completed_tool_call_results,
+        _tool_call_fingerprint,
+    )
+
+    tool_name = "workspace_group_repository_operation"
+    arguments = {
+        "operation": "handoff_product_snapshot",
+        "product_id": "private-product",
+        "recipient_agent_ids": ["successor-agent"],
+    }
+    first_revision = "a" * 64
+    later_revision = "b" * 64
+    history = [
+        {
+            "role": "assistant",
+            "tool_calls": [{
+                "id": "handoff-revision-one",
+                "type": "function",
+                "function": {
+                    "name": tool_name,
+                    "arguments": json.dumps(arguments),
+                },
+            }],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "handoff-revision-one",
+            "content": json.dumps({
+                "status": "shared",
+                "artifact_revision_sha256": first_revision,
+            }),
+        },
+    ]
+
+    completed = _completed_tool_call_results(history)
+    first_fingerprint = _tool_call_fingerprint(
+        tool_name,
+        {**arguments, "_artifact_revision_sha256": first_revision},
+    )
+    later_fingerprint = _tool_call_fingerprint(
+        tool_name,
+        {**arguments, "_artifact_revision_sha256": later_revision},
+    )
+
+    assert first_fingerprint in completed
+    assert later_fingerprint not in completed
