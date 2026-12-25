@@ -6629,6 +6629,7 @@ function IntegrationPermissionEditor ({
   )
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
 
   useEffect(() => {
     setAllowedOperations(access?.allowed_operations ?? integration.operation_ids)
@@ -6689,6 +6690,7 @@ function IntegrationPermissionEditor ({
     event.preventDefault()
     setSaving(true)
     setError('')
+    setNotice('')
     try {
       await api.setIntegrationAccess(integration.id, agent.id, {
         allowed_operations: allowedOperations,
@@ -6698,6 +6700,32 @@ function IntegrationPermissionEditor ({
       await onSaved()
     } catch (issue) {
       setError(issue instanceof Error ? issue.message : 'Could not save agent permissions.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const revokeAllAccess = async () => {
+    const confirmed = window.confirm(
+      `Revoke every ${integration.name} permission for ${agent.name}? Pending connector approvals will be cancelled. Requests already in progress may finish.`
+    )
+    if (!confirmed) return
+
+    setSaving(true)
+    setError('')
+    setNotice('')
+    try {
+      await api.setIntegrationAccess(integration.id, agent.id, {
+        allowed_operations: [],
+        allowed_write_operations: [],
+        allow_write: false,
+      })
+      setAllowedOperations([])
+      setAllowedWriteOperations([])
+      setNotice(`All ${integration.name} permissions were revoked for ${agent.name}. Pending approvals were cancelled; requests already in progress may finish.`)
+      await onSaved()
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not revoke agent access.')
     } finally {
       setSaving(false)
     }
@@ -6755,12 +6783,23 @@ function IntegrationPermissionEditor ({
             )
           })}
         </div>
-        {error && <div className='inline-error'>{error}</div>}
+        {error && <div className='inline-error' role='alert'>{error}</div>}
+        {notice && <p className='integration-permission-intro' role='status'>{notice}</p>}
         <div className='integration-permission-footer'>
           <small>Changes apply only to {agent.name} and this service.</small>
-          <button type='submit' className='button button-primary button-small' disabled={saving}>
-            {saving ? 'Saving…' : 'Save permissions'}
-          </button>
+          <div className='integration-permission-actions'>
+            <button
+              type='button'
+              className='button button-danger button-small'
+              disabled={saving || (allowedOperations.length === 0 && allowedWriteOperations.length === 0)}
+              onClick={revokeAllAccess}
+            >
+              {saving ? 'Saving…' : 'Revoke all access'}
+            </button>
+            <button type='submit' className='button button-primary button-small' disabled={saving}>
+              {saving ? 'Saving…' : 'Save permissions'}
+            </button>
+          </div>
         </div>
       </form>
     </details>
