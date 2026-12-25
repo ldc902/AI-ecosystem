@@ -9606,15 +9606,38 @@ class AgentOrchestrator:
                                                 saved_enabled_ids = await _current_saved_enabled_workflow_agent_ids(
                                                     session
                                                 )
+                                                selected_recipient_ids = arguments.get("recipient_agent_ids") or []
                                                 tool_result = await create_product_handoff_snapshot(
                                                     session,
                                                     agent=agent,
                                                     product=product,
-                                                    recipient_agent_ids=arguments.get("recipient_agent_ids") or [],
+                                                    recipient_agent_ids=selected_recipient_ids,
                                                     current_workflow_agent_ids=set(request.agent_ids or []),
                                                     saved_enabled_workflow_agent_ids=saved_enabled_ids,
                                                     owner_authorization_query=request.agent_queries.get(agent.id, ""),
                                                     repository_name=arguments.get("name"),
+                                                )
+                                                await record_product_action(
+                                                    tool_name,
+                                                    "handoff_product_snapshot",
+                                                    {
+                                                        "product_id": product.id,
+                                                        "recipient_agent_ids": list(selected_recipient_ids),
+                                                        "repository_id": tool_result.get("repository_id"),
+                                                        "artifact_revision_sha256": tool_result.get(
+                                                            "artifact_revision_sha256"
+                                                        ),
+                                                        "snapshot_sha256": tool_result.get("snapshot_sha256"),
+                                                    },
+                                                    (
+                                                        "duplicate_suppressed"
+                                                        if tool_result.get("status") == "already_shared"
+                                                        else "executed"
+                                                    ),
+                                                    json.dumps(tool_result, ensure_ascii=False, default=str),
+                                                    integration_id="agent-product-handoff",
+                                                    integration_name="Private product handoff",
+                                                    path=f"/products/{product.id}/handoffs",
                                                 )
 
                                             else:
