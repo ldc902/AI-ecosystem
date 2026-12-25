@@ -21,6 +21,7 @@ from app.product_handoff import (
     HANDOFF_MANIFEST_SOURCE_TYPE,
     create_product_handoff_snapshot,
     is_product_handoff_snapshot,
+    revoke_product_handoff_recipient,
 )
 from app.orchestrator import _authorize_shared_repository_for_agent
 from app.schemas import WorkspaceRepositoryFilesUpload
@@ -376,7 +377,9 @@ class _ProductHandoffOrchestratorLLM:
         )
         operation_schema = definition["parameters"]["properties"]["operation"]
         assert "handoff_product_snapshot" in operation_schema["enum"]
+        assert "revoke_handoff_recipient" in operation_schema["enum"]
         assert "recipient_agent_ids" in definition["parameters"]["properties"]
+        assert "recipient_agent_id" in definition["parameters"]["properties"]
 
         if not self.owner_tool_sent:
             self.owner_tool_sent = True
@@ -713,3 +716,143 @@ def test_handoff_call_replay_fingerprint_is_bound_to_prior_source_revision():
 
     assert first_fingerprint in completed
     assert later_fingerprint not in completed
+
+
+def test_product_handoff_recipient_revocation_is_owner_authorized_and_preserves_snapshot():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        owner = _agent("revoke-owner", "Agent Alpha")
+        recipient = _agent("revoke-recipient", "Agent Beta")
+        outsider = _agent("revoke-outsider", "Agent Gamma")
+        original_files = {"README.md": "# Shared handoff\\nExact immutable bytes.\\n"}
+        product = WorkspaceProduct(
+            id="revoke-private-product",
+            name="Market Research Kit",
+            description="Private source remains with its owner.",
+            files=dict(original_files),
+            created_by_agent_id=owner.id,
+            created_by_agent_name=owner.name,
+        )
+        share_query = "Build the Market Research Kit and explicitly share a read-only snapshot with Agent Beta only."
+        revoke_query = "Please revoke Agent Beta's access to the Market Research Kit handoff."
+
+        async with sessions() as session:
+            session.add_all([
+                owner,
+                recipient,
+                outsider,
+                product,
+                WorkflowDiagram(
+                    id="workspace",
+                    node_ids=[owner.id, recipient.id, outsider.id],
+                ),
+            ])
+            await session.commit()
+
+            created = await create_product_handoff_snapshot(
+                session,
+                **_handoff_args(owner, product, recipient, outsider, share_query),
+            )
+            repository_id = created["repository_id"]
+            snapshot_file = await session.scalar(
+                select(WorkspaceRepositoryFile).where(
+                    WorkspaceRepositoryFile.repository_id == repository_id,
+                    WorkspaceRepositoryFile.path == "README.md",
+                )
+            )
+            original_snapshot_bytes = bytes(snapshot_file.data)
+
+            # A request that only preserves access is not a revocation instruction.
+            with pytest.raises(ValueError, match="explicitly request|authorize"):
+                await revoke_product_handoff_recipient(
+                    session,
+                    actor=owner,
+                    repository_id=repository_id,
+                    recipient_agent_id=recipient.id,
+                    current_workflow_agent_ids={owner.id, recipient.id, outsider.id},
+                    saved_enabled_workflow_agent_ids={owner.id, recipient.id, outsider.id},
+                    owner_authorization_query=(
+                        "Keep Agent Beta's access to the Market Research Kit handoff."
+                    ),
+                )
+            assert (await session.get(WorkspaceRepository, repository_id)).agent_ids == [
+                owner.id,
+                recipient.id,
+            ]
+
+            # A selected recipient cannot revoke its own or another handoff member's access.
+            with pytest.raises(ValueError, match="source agent"):
+                await revoke_product_handoff_recipient(
+                    session,
+                    actor=recipient,
+                    repository_id=repository_id,
+                    recipient_agent_id=recipient.id,
+                    current_workflow_agent_ids={owner.id, recipient.id, outsider.id},
+                    saved_enabled_workflow_agent_ids={owner.id, recipient.id, outsider.id},
+                    owner_authorization_query=revoke_query,
+                )
+
+            revoked = await revoke_product_handoff_recipient(
+                session,
+                actor=owner,
+                repository_id=repository_id,
+                recipient_agent_id=recipient.id,
+                current_workflow_agent_ids={owner.id, recipient.id, outsider.id},
+                saved_enabled_workflow_agent_ids={owner.id, recipient.id, outsider.id},
+                owner_authorization_query=revoke_query,
+            )
+            assert revoked["status"] == "revoked"
+            assert revoked["membership_changed"] is True
+            repository = await session.get(WorkspaceRepository, repository_id)
+            assert repository.agent_ids == [owner.id]
+
+            # Revocation is enforced by the same ACL used for reads, including
+            # for a new run where the former recipient remains in the workflow.
+            with pytest.raises(ValueError, match="not a member"):
+                await _authorize_shared_repository_for_agent(
+                    session,
+                    repository_id=repository_id,
+                    agent_id=recipient.id,
+                    current_workflow_agent_ids={owner.id, recipient.id, outsider.id},
+                )
+            with pytest.raises(ValueError, match="not a member"):
+                await _authorize_shared_repository_for_agent(
+                    session,
+                    repository_id=repository_id,
+                    agent_id=outsider.id,
+                    current_workflow_agent_ids={owner.id, recipient.id, outsider.id},
+                )
+            authorized_owner = await _authorize_shared_repository_for_agent(
+                session,
+                repository_id=repository_id,
+                agent_id=owner.id,
+                current_workflow_agent_ids={owner.id, recipient.id, outsider.id},
+            )
+            assert authorized_owner.id == repository_id
+
+            repeated = await revoke_product_handoff_recipient(
+                session,
+                actor=owner,
+                repository_id=repository_id,
+                recipient_agent_id=recipient.id,
+                current_workflow_agent_ids={owner.id, recipient.id, outsider.id},
+                saved_enabled_workflow_agent_ids={owner.id, recipient.id, outsider.id},
+                owner_authorization_query=revoke_query,
+            )
+            assert repeated["status"] == "already_revoked"
+            assert repeated["membership_changed"] is False
+            await session.refresh(snapshot_file)
+            assert bytes(snapshot_file.data) == original_snapshot_bytes
+            assert await is_product_handoff_snapshot(
+                session, repository_id=repository_id
+            )
+            saved_product = await session.get(WorkspaceProduct, product.id)
+            assert saved_product.files == original_files
+            assert saved_product.created_by_agent_id == owner.id
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
