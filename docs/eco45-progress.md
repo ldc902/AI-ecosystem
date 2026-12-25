@@ -166,6 +166,26 @@ Extended the operator-invoked read-only agent tool preflight so it now reports w
 - The first CI attempt on intermediate source head [`0942396`](https://github.com/ldc902/AI-ecosystem/commit/0942396c5aa3c5767373b71819498f73aec157c5) caught escaped quote characters in the generated helper before tests collected. The source formatting was corrected at [`90acf33`](https://github.com/ldc902/AI-ecosystem/commit/90acf336ab95b9f83eae17752676ff55ab365961), and the exact corrected head passed the full PR suite.
 - Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; this implementation is not merged or deployed. CI does not establish live provider connectivity, production readiness, buyer demand or received revenue.
 
+## 2026-12-25 follow-up: native-provider readiness and task-scoped media authorization
+
+Extended the connected-tool readiness work to validate native provider configuration and align image/animation generation with the kernel's task-scoped generation permission class.
+
+- Native plugin readiness now resolves the registered `NativeServiceDefinition` and its configured provider, checks that the provider exists and is enabled, decrypts the saved credential only to confirm it is usable locally, and runs the plugin's provider-support validator against the saved provider type and API base URL.
+- Native readiness now distinguishes missing credentials, disabled providers, unreadable/incomplete credentials, unsupported native-service registrations and invalid provider configuration. This catches a stale enabled/connected integration card when its underlying provider has been disabled, its key is missing, or its endpoint no longer matches the plugin's official host configuration.
+- This native check remains local-only. It does **not** send a request to the provider, prove that the remote credential is accepted, test quota/billing, validate OAuth scopes, or establish service availability.
+- Reclassified the OpenAI image and animated-GIF operations as `generate`, matching the existing task-scoped fal.ai video operation. The readiness report now exposes authorized `generate` operation IDs and counts separately from read operations and persistent write operations.
+- The persistent write boundary is unchanged: operations classified as write/update/delete require the agent's explicit operation allowlist, write-operation grant and `allow_write` flag. The `generate` class is separate; it is exposed only when the original user task explicitly requests the corresponding media type.
+- The kernel now applies the same media-specific intent check to image, animation and video capabilities before exposing them and again during dispatch. Negative media instructions such as "video, not an image" are respected, so a negated media type does not authorize the wrong generator.
+- Added readiness regressions for usable native credentials, disabled providers behind stale connection cards, unapproved provider endpoints and missing API keys. Added media-intent regressions for positive image/GIF/video requests, explanatory references without a creation request, and competing/negated media types. Updated the permission catalogue test to expect task-scoped `generate` for OpenAI image/GIF operations.
+- No schema or migration change was required. No provider request, OAuth refresh, write action, email, buyer contact, publication, spending, payment or deployment was performed.
+
+### Verification
+
+- Exact final implementation head [`f663908`](https://github.com/ldc902/AI-ecosystem/commit/f6639080159e54e50b78d351bee9fbd265b0eaa6) passed full PR workflow [#51796151321](https://github.com/ldc902/AI-ecosystem/actions/runs/51796151321): **all five jobs passed**. Backend: **1,474 passed, 6 warnings**. SQLite/PostgreSQL migrations and recovery, frontend type-check/production/Docker/API smoke, isolated sandbox policy and DNS-pinned public-browser/no-direct-egress checks all passed.
+- The exact implementation head also passed push workflow [#51796145460](https://github.com/ldc902/AI-ecosystem/actions/runs/51796145460).
+- The backend regression run exposed and corrected two issues before final verification: the old permissions test still expected image generation to be a persistent write, and the initial negated-media regex contained double-escaped whitespace/word-boundary sequences. The final checked source uses the intended regex boundaries, and all media-intent cases passed in the exact-head suite.
+- Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; this work is not merged or deployed. The local provider validator is not proof of live provider connectivity, production readiness or received revenue.
+
 ## Next engineering priorities
 
 1. Close provider/OAuth/MCP/OpenAPI setup gaps with real credentials and repeatable owner-authorized end-to-end checks.
