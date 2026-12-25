@@ -14,6 +14,7 @@ import argparse
 import asyncio
 import json
 import time
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 
@@ -21,6 +22,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import SessionLocal
+from app.google_workspace import GOOGLE_DATA_SCOPES
 from app.integration_permissions import (
     integration_operation_details,
     is_github_oauth_integration,
@@ -79,6 +81,67 @@ def _failure(
     return result
 
 
+def _google_oauth_readiness(
+    account: WorkspaceOAuthAccount | None,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Assess stored Google grants and refresh readiness without network access."""
+    if account is None:
+        return {
+            "credential_state": "missing",
+            "scope_state": "unknown",
+            "missing_scopes": [],
+            "access_token_state": "unknown",
+            "token_expires_at": None,
+        }
+
+    raw_scopes = account.granted_scopes
+    granted_scopes = (
+        {str(scope).strip() for scope in raw_scopes if str(scope).strip()}
+        if isinstance(raw_scopes, (list, tuple, set))
+        else set()
+    )
+    missing_scopes = sorted(set(GOOGLE_DATA_SCOPES) - granted_scopes)
+
+    try:
+        credentials = json.loads(decrypt_secret(account.credential_encrypted) or "{}")
+    except (ValueError, TypeError, RuntimeError):
+        credential_state = "unreadable"
+    else:
+        credential_state = (
+            "available"
+            if isinstance(credentials, dict) and credentials.get("refresh_token")
+            else "incomplete"
+        )
+
+    expires_at = account.token_expires_at
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    if isinstance(expires_at, datetime):
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if expires_at <= current:
+            access_token_state = "expired"
+        elif expires_at <= current + timedelta(seconds=90):
+            access_token_state = "refresh_due"
+        else:
+            access_token_state = "valid"
+        expires_at_value = expires_at.isoformat()
+    else:
+        access_token_state = "unknown"
+        expires_at_value = None
+
+    return {
+        "credential_state": credential_state,
+        "scope_state": "sufficient" if not missing_scopes else "insufficient",
+        "missing_scopes": missing_scopes,
+        "access_token_state": access_token_state,
+        "token_expires_at": expires_at_value,
+    }
+
+
 def _stored_credential_state(
     integration: IntegrationConnection,
     *,
@@ -134,14 +197,9 @@ def _stored_credential_state(
             supported = False
         return "available" if supported else "invalid_provider_configuration"
     if is_google_workspace_oauth_integration(integration):
-        account = oauth_accounts_by_provider.get("google")
-        if account is None:
-            return "missing"
-        try:
-            document = json.loads(decrypt_secret(account.credential_encrypted) or "{}")
-        except (ValueError, TypeError, RuntimeError):
-            return "unreadable"
-        return "available" if isinstance(document, dict) and document.get("refresh_token") else "incomplete"
+        return _google_oauth_readiness(
+            oauth_accounts_by_provider.get("google")
+        )["credential_state"]
     if is_github_oauth_integration(integration):
         provider = providers_by_type.get("github")
         if provider is None or not provider.enabled or not provider.api_key_encrypted:
@@ -259,11 +317,18 @@ async def summarize_agent_integration_readiness(
             and item["operation_id"] not in authorized_writes
         ]
 
-        credential_state = _stored_credential_state(
-            integration,
-            providers_by_type=providers_by_type,
-            oauth_accounts_by_provider=oauth_accounts_by_provider,
-        )
+        google_readiness = None
+        if is_google_workspace_oauth_integration(integration):
+            google_readiness = _google_oauth_readiness(
+                oauth_accounts_by_provider.get("google")
+            )
+            credential_state = google_readiness["credential_state"]
+        else:
+            credential_state = _stored_credential_state(
+                integration,
+                providers_by_type=providers_by_type,
+                oauth_accounts_by_provider=oauth_accounts_by_provider,
+            )
         if not integration.enabled:
             reasons.append("integration_disabled")
         if str(integration.connection_status or "").lower() != "connected":
@@ -281,6 +346,8 @@ async def summarize_agent_integration_readiness(
             "unsupported",
         }:
             reasons.append("credential_" + credential_state)
+        if google_readiness and google_readiness["scope_state"] == "insufficient":
+            reasons.append("oauth_scopes_insufficient")
         if not authorized_reads and not authorized_generations and not authorized_writes:
             reasons.append("no_authorized_operations_available")
 
@@ -292,6 +359,10 @@ async def summarize_agent_integration_readiness(
             "enabled": bool(integration.enabled),
             "connection_status": integration.connection_status,
             "credential_state": credential_state,
+            "oauth_scope_state": google_readiness["scope_state"] if google_readiness else None,
+            "oauth_missing_scopes": google_readiness["missing_scopes"] if google_readiness else [],
+            "oauth_access_token_state": google_readiness["access_token_state"] if google_readiness else None,
+            "oauth_token_expires_at": google_readiness["token_expires_at"] if google_readiness else None,
             "operation_count": len(operations),
             "authorized_read_operation_count": len(authorized_reads),
             "authorized_generate_operation_count": len(authorized_generations),
