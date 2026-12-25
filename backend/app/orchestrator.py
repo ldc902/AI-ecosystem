@@ -8440,7 +8440,14 @@ class AgentOrchestrator:
                                         if not isinstance(arguments, dict):
                                             raise ValueError("Tool arguments must be a JSON object.")
                                         fingerprint_arguments = arguments
-                                        if tool_name == "run_workspace_product_check":
+                                        if tool_name in {
+                                            "run_workspace_product_check",
+                                            "workspace_group_repository_operation",
+                                        } and (
+                                            tool_name == "run_workspace_product_check"
+                                            or str(arguments.get("operation") or "").strip().lower()
+                                            == "handoff_product_snapshot"
+                                        ):
                                             fingerprint_product_id = str(arguments.get("product_id") or "").strip()
                                             fingerprint_product = (
                                                 await session.get(WorkspaceProduct, fingerprint_product_id)
@@ -8452,11 +8459,17 @@ class AgentOrchestrator:
                                             ):
                                                 try:
                                                     fingerprint_files = validate_product_files(
-                                                        fingerprint_product.files or {}
+                                                        fingerprint_product.files or {},
+                                                        enforce_file_count_limit=(
+                                                            tool_name == "run_workspace_product_check"
+                                                        ),
+                                                        allow_empty=(
+                                                            tool_name == "workspace_group_repository_operation"
+                                                        ),
                                                     )
                                                 except ValueError:
-                                                    # Keep the normal product-check handler responsible for
-                                                    # reporting malformed legacy data; do not salt invalid files.
+                                                    # The normal tool handler reports invalid saved data;
+                                                    # never create a revision key from an invalid artifact.
                                                     fingerprint_files = None
                                                 if fingerprint_files is not None:
                                                     fingerprint_arguments = {
