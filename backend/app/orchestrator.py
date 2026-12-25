@@ -728,6 +728,20 @@ def _render_delegation_acceptance_assessment(assessment: dict) -> str:
 
 
 _TASK_SCOPED_NATIVE_GENERATION_INTENTS = {
+    "generate_workspace_image": {
+        "name": "generate_image",
+        "description": (
+            "Generate create produce render draw design an image picture logo icon graphic "
+            "illustration artwork poster thumbnail visual or other still image output."
+        ),
+    },
+    "generate_workspace_animation": {
+        "name": "generate_animation",
+        "description": (
+            "Generate create produce render animate an animation animated image animated GIF "
+            "looping GIF motion graphic or other animated visual output."
+        ),
+    },
     "generate_workspace_video": {
         "name": "generate_video",
         "description": (
