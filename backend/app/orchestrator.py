@@ -11486,15 +11486,9 @@ class AgentOrchestrator:
                                             task_for_image = str(run.prompt or "") + "\n" + actual_prompt
                                             animation_requested = task_requests_animation(task_for_image)
                                             image_intent_allowed = (
-                                                mcp_write_matches_task(
+                                                _native_generation_tool_intent_allowed(
+                                                    tool_name,
                                                     task_for_image,
-                                                    {
-                                                        "name": "generate_image",
-                                                        "description": (
-                                                            "Generate an image picture photo logo illustration artwork drawing sketch painting portrait graphic poster thumbnail "
-                                                            "diagram concept art product image animation animated GIF looping motion or short video clip."
-                                                        ),
-                                                    },
                                                 )
                                                 and (not is_animation_tool or animation_requested)
                                             )
