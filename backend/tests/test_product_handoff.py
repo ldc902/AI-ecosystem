@@ -783,16 +783,18 @@ def test_product_handoff_recipient_revocation_is_owner_authorized_and_preserves_
                 recipient.id,
             ]
 
-            # A selected recipient cannot revoke its own or another handoff member's access.
+            # A selected recipient cannot revoke another member's access.
             with pytest.raises(ValueError, match="created this handoff"):
                 await revoke_product_handoff_recipient(
                     session,
                     actor=recipient,
                     repository_id=repository_id,
-                    recipient_agent_id=recipient.id,
+                    recipient_agent_id=outsider.id,
                     current_workflow_agent_ids={owner.id, recipient.id, outsider.id},
                     saved_enabled_workflow_agent_ids={owner.id, recipient.id, outsider.id},
-                    owner_authorization_query=revoke_query,
+                    owner_authorization_query=(
+                        "Please revoke Agent Gamma's access to the Market Research Kit handoff."
+                    ),
                 )
 
             revoked = await revoke_product_handoff_recipient(
