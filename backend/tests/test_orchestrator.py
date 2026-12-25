@@ -15148,6 +15148,7 @@ def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_ro
             self.review_context = None
             self.review_contexts = []
             self.review_count = 0
+            self.supervisor_calls = []
             self.snapshot_evidence = None
             self.revision_snapshot_evidence = None
             self.handoff_result = None
@@ -15197,6 +15198,11 @@ def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_ro
             ]
 
         async def complete(self, agent, provider, prompt, context=None, **kwargs):
+            self.supervisor_calls.append({
+                "agent_id": agent.id,
+                "system_agent": (agent.config or {}).get("ecosystem_system_agent"),
+                "prompt": str(prompt),
+            })
             if (agent.config or {}).get("ecosystem_system_agent") == "workflow_reviewer":
                 if prompt == "Review the workflow result now. Do not execute tools.":
                     self.review_context = list(context or [])
@@ -15762,7 +15768,11 @@ def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_ro
                 queued_run_id=run.id,
                 queued_run_lease_token="cross-agent-revision-queue-lease",
             )
-            assert resumed.status == "awaiting_user_approval", resumed.result
+            assert resumed.status == "awaiting_user_approval", {
+                "result": resumed.result,
+                "review_count": llm.review_count,
+                "supervisor_calls": llm.supervisor_calls,
+            }
             assert llm.turns_by_agent == {builder.id: 7, reviewer.id: 6}
             assert llm.review_count == 2
             assert llm.second_handoff_result["status"] == "shared"
