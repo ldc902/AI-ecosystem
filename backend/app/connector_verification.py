@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.database import get_session
 from app.github_git import check_github_connection, supports_github_remote
-from app.google_workspace import GOOGLE_DATA_SCOPES, verify_google_workspace_connection
+from app.google_workspace import GOOGLE_DRIVE_READ_SCOPE, GOOGLE_GMAIL_READ_SCOPE, verify_google_workspace_connection
 from app.integration_permissions import (
     integration_operation_details,
     is_github_oauth_integration,
@@ -131,9 +131,9 @@ async def _verify_google(
         )
     required_scopes = set()
     if verify_gmail:
-        required_scopes.add("https://www.googleapis.com/auth/gmail.readonly")
+        required_scopes.add(GOOGLE_GMAIL_READ_SCOPE)
     if verify_drive:
-        required_scopes.add("https://www.googleapis.com/auth/drive.readonly")
+        required_scopes.add(GOOGLE_DRIVE_READ_SCOPE)
     account = await session.get(WorkspaceOAuthAccount, "google")
     if account is None:
         return _blocked("oauth_account_missing", "No saved Google Workspace OAuth account exists.")
@@ -171,7 +171,7 @@ async def _verify_google(
     return {
         "status": "verified",
         "code": "google_read_access_verified",
-        "message": "Google accepted both limited read-only API checks.",
+        "message": "Google accepted the selected limited read-only API check(s).",
         "checked_operations": (
             (["search_gmail"] if verify_gmail else [])
             + (["search_drive"] if verify_drive else [])
