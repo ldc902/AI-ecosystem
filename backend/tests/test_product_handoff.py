@@ -919,9 +919,7 @@ def test_removed_workflow_member_cannot_resume_access_to_an_earlier_handoff():
             saved_enabled_agent_ids = await _current_saved_enabled_workflow_agent_ids(session)
             assert recipient.id not in saved_enabled_agent_ids
 
-            visible, more = await __import__(
-                "app.orchestrator", fromlist=["_list_shared_repositories_for_agent"]
-            )._list_shared_repositories_for_agent(
+            visible, more = await _list_shared_repositories_for_agent(
                 session,
                 agent_id=recipient.id,
                 saved_workflow_agent_ids=saved_enabled_agent_ids,
