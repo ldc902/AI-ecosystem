@@ -15189,6 +15189,17 @@ def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_ro
                     assert "Independent QA review: REVISE" in candidate
                     assert "app.js line 1" in candidate
                     assert self.handoff_result["artifact_revision_sha256"] in candidate
+                    inspection_evidence = next(
+                        value for label, value in self.review_context
+                        if label == "Server-verified product handoff inspection evidence"
+                    )
+                    assert "manifest and all snapshot bytes verified" in inspection_evidence
+                    assert reviewer_id in inspection_evidence
+                    assert "app.js" in inspection_evidence
+                    assert "app.test.js" in inspection_evidence
+                    assert HANDOFF_MANIFEST_PATH in inspection_evidence
+                    assert self.handoff_result["artifact_revision_sha256"] in inspection_evidence
+                    assert self.handoff_result["snapshot_sha256"] in inspection_evidence
                     return self.review_response
             return await super().complete(
                 agent=agent,
@@ -15510,6 +15521,27 @@ def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_ro
                 "create_or_update_workspace_product",
                 "workspace_group_repository_operation",
             } <= {action.tool_name for action in actions}
+            reviewer_read_actions = [
+                action for action in actions
+                if action.agent_id == reviewer.id
+                and action.tool_name == "workspace_group_repository_operation"
+                and action.operation_id == "read_file"
+                and action.status == "executed"
+            ]
+            assert {
+                "app.js", "app.test.js", HANDOFF_MANIFEST_PATH,
+            } <= {
+                (action.arguments or {}).get("path")
+                for action in reviewer_read_actions
+            }
+            for action in reviewer_read_actions:
+                assert action.result
+                receipt = json.loads(action.result)
+                assert receipt["status"] == "read"
+                assert receipt["complete"] is True
+                assert receipt["offset"] == 0
+                assert re.fullmatch(r"[0-9a-f]{64}", receipt["file_sha256"])
+                assert "content" not in receipt
             assert any(
                 action.agent_id == builder.id
                 and action.tool_name == "workspace_group_repository_operation"
