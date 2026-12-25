@@ -1305,6 +1305,9 @@ def summarize_execution_capability_coverage(routed_work_units: list[dict] | None
     required_domains: list[str] = []
     mapped_domains: list[str] = []
     missing_domains: list[str] = []
+    required_routes: set[tuple[str, str]] = set()
+    mapped_routes: set[tuple[str, str]] = set()
+    missing_routes: set[tuple[str, str]] = set()
     unclassified_unit_ids: list[str] = []
     mapped_units = 0
     partial_units = 0
@@ -1314,8 +1317,8 @@ def summarize_execution_capability_coverage(routed_work_units: list[dict] | None
     discovery_units = 0
     candidate_names: set[str] = set()
 
-    for unit in units:
-        unit_id = str(unit.get("work_unit_id") or "")[:48]
+    for unit_index, unit in enumerate(units, start=1):
+        unit_id = str(unit.get("work_unit_id") or f"unit-{unit_index}")[:48]
         domains = unit.get("capability_domains")
         normalized_domains = list(dict.fromkeys(
             str(domain).strip().casefold()
@@ -1324,18 +1327,30 @@ def summarize_execution_capability_coverage(routed_work_units: list[dict] | None
         )) if isinstance(domains, list) else []
         if not normalized_domains:
             unclassified_unit_ids.append(unit_id)
+
+        unit_mapped = {
+            str(domain or "").strip().casefold()
+            for domain in (unit.get("mapped_domains") or [])
+            if str(domain or "").strip()
+        }
+        unit_missing = {
+            str(domain or "").strip().casefold()
+            for domain in (unit.get("missing_domains") or [])
+            if str(domain or "").strip()
+        }
         for domain in normalized_domains:
             if domain not in required_domains:
                 required_domains.append(domain)
-
-        for domain in unit.get("mapped_domains") or []:
-            value = str(domain or "").strip().casefold()
-            if value and value not in mapped_domains:
-                mapped_domains.append(value)
-        for domain in unit.get("missing_domains") or []:
-            value = str(domain or "").strip().casefold()
-            if value and value not in missing_domains:
-                missing_domains.append(value)
+            route_key = (unit_id, domain)
+            required_routes.add(route_key)
+            if domain in unit_mapped:
+                mapped_routes.add(route_key)
+            if domain in unit_missing:
+                missing_routes.add(route_key)
+            if domain in unit_mapped and domain not in mapped_domains:
+                mapped_domains.append(domain)
+            if domain in unit_missing and domain not in missing_domains:
+                missing_domains.append(domain)
 
         status = str(unit.get("status") or "").strip().casefold()
         if status == "mapped":
@@ -1360,20 +1375,20 @@ def summarize_execution_capability_coverage(routed_work_units: list[dict] | None
         if isinstance(discovery, list) and discovery:
             discovery_units += 1
 
-    known_domain_count = len(required_domains)
-    mapped_domain_count = sum(1 for domain in required_domains if domain in mapped_domains)
-    unresolved_domain_count = sum(1 for domain in required_domains if domain in missing_domains)
+    required_route_count = len(required_routes)
+    mapped_route_count = len(mapped_routes)
+    missing_route_count = len(missing_routes)
     domain_coverage = (
-        round(mapped_domain_count * 100 / known_domain_count)
-        if known_domain_count else None
+        round(mapped_route_count * 100 / required_route_count)
+        if required_route_count else None
     )
     if not units:
         status = "no_work_units"
     elif not required_domains:
         status = "unclassified"
-    elif unresolved_domain_count and mapped_domain_count:
+    elif missing_route_count and mapped_route_count:
         status = "partial"
-    elif unresolved_domain_count:
+    elif missing_route_count:
         status = "capability_gap"
     elif unclassified_unit_ids:
         status = "partial"
@@ -1394,6 +1409,9 @@ def summarize_execution_capability_coverage(routed_work_units: list[dict] | None
         "required_domains": required_domains[:40],
         "mapped_domains": mapped_domains[:40],
         "missing_domains": missing_domains[:40],
+        "required_domain_route_count": required_route_count,
+        "mapped_domain_route_count": mapped_route_count,
+        "missing_domain_route_count": missing_route_count,
         "domain_coverage_percent": domain_coverage,
         "recommended_tool_names": sorted(candidate_names)[:40],
         "evidence_boundary": (
