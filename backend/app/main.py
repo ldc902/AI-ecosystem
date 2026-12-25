@@ -34,6 +34,10 @@ from app.repository_versions import (
     archive_and_advance_repository_file,
     next_repository_file_version,
 )
+from app.product_handoff import (
+    HANDOFF_MANIFEST_PATH,
+    is_product_handoff_snapshot,
+)
 from app.database import SessionLocal, engine, get_session
 from app.models import (
     Agent, AgentAutonomySchedule, AgentBudgetAllocation, AgentExecution, AgentIntegrationAccess, AgentToolAction,
@@ -6938,6 +6942,8 @@ async def create_shared_group_repository(
         safe_files = validate_product_files(payload.files, allow_empty=True)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if HANDOFF_MANIFEST_PATH in safe_files:
+        raise HTTPException(status_code=422, detail="The handoff manifest path is reserved for immutable product snapshots.")
 
     repository = WorkspaceRepository(
         id=str(uuid4()),
@@ -6992,10 +6998,17 @@ async def upload_shared_group_repository_files(
     )
     if repository is None:
         raise HTTPException(status_code=404, detail="Shared group repository not found.")
+    if await is_product_handoff_snapshot(session, repository_id=repository.id):
+        raise HTTPException(
+            status_code=409,
+            detail="Product handoff snapshots are read-only; create a separate repository to publish a revision.",
+        )
     try:
         safe_files = validate_product_files(payload.files)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if HANDOFF_MANIFEST_PATH in safe_files:
+        raise HTTPException(status_code=422, detail="The handoff manifest path is reserved for immutable product snapshots.")
 
     existing = await _shared_repository_files(session, repository.id)
     existing_by_path = {item.path: item for item in existing}
