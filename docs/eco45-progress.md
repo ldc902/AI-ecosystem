@@ -1,6 +1,6 @@
 # eco45 project progress
 
-**Updated:** 2026-12-24  
+**Updated:** 2026-12-25  
 **Active branch:** `eco45`  
 **Base branch:** `main`  
 **Base revision:** `d3d126b06947a466c59bb6b853ef632149ad9f75`
@@ -112,9 +112,27 @@ Added a controlled collaboration path that lets an agent share a separate copy o
 - No product was actually shared during this implementation task, no external account or buyer was contacted, no spending or payment occurred, and no deployment was performed. The feature is an internal agent-to-agent handoff primitive, not proof of customer demand, income or production readiness.
 - PR #88 remains open as a draft against main; this work has not been merged.
 
+
+## 2026-12-25 implementation: source-owner-controlled handoff access revocation
+
+Completed the next handoff lifecycle capability identified in the prior engineering priorities.
+
+- Added `revoke_handoff_recipient` to the `workspace_group_repository_operation` tool. The planner now includes explicit intent hints for requests to revoke shared repository or product-handoff access.
+- Revocation is limited to the source agent that created the revision-pinned handoff. The caller must remain enabled in the saved workflow and active run; the task must explicitly request revocation and name both the exact handoff repository and the recipient by name or ID.
+- The runtime locks and refreshes the group repository, validates the immutable handoff manifest and source-agent provenance, then removes only the named recipient from the repository's membership list. Existing shared-repository authorization checks immediately deny the removed agent, even if that agent remains an enabled workflow participant. The source agent retains access.
+- The operation leaves the handoff's file bytes, provenance manifest and source agent's private product unchanged. Repeated revocation is idempotent and returns `already_revoked`; action details are stored in the existing product-action audit.
+- No migration, new table or external service was added.
+- Added regression coverage for missing revocation intent, non-owner callers, recipient access denial after revocation, retained source-owner access, idempotent retries and preservation of both the snapshot bytes and private source product.
+
+### Verification
+
+- Exact implementation head [`65b8fa6`](https://github.com/ldc902/AI-ecosystem/commit/65b8fa6c2ce1276127f10c782047d568d83a18d3) passed push workflow [#51786285706](https://github.com/ldc902/AI-ecosystem/actions/runs/51786285706): backend **1,452 passed, 6 warnings in 65.09 seconds**. SQLite and PostgreSQL migrations, repeated migrations, partial-migration recovery and legacy-version-table upgrade also passed.
+- The same exact head passed the full five-job PR workflow [#51786291266](https://github.com/ldc902/AI-ecosystem/actions/runs/51786291266): backend **1,452 passed, 6 warnings in 62.06 seconds**; frontend type-check, production build, API rewrite and Docker runtime smoke, isolated sandbox policy, and DNS-pinned public-browser/no-direct-egress checks all passed.
+- Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; the branch has not been merged or deployed. No real recipient access was changed during implementation, no customer or external account was contacted, and no payment or revenue is claimed.
+
 ## Next engineering priorities
 
-1. Test handoff lifecycle changes under realistic workflows: recipient removal/revocation, membership changes during resumed runs, concurrent publication of the same revision and larger bounded artifacts.
+1. Extend handoff lifecycle testing to membership changes during resumed runs, concurrent publication of the same revision and larger bounded artifacts; owner-authorized recipient revocation is now implemented.
 2. Close provider/OAuth/MCP/OpenAPI setup gaps with real credentials and repeatable owner-authorized end-to-end checks.
 3. Validate supervised review/revision, durable recovery, private/shared repository boundaries and bounded delegation under realistic multi-agent load.
 4. Demonstrate an owner-authorized delivery-to-reconciled-payment path before claiming revenue or enabling unattended external actions.
