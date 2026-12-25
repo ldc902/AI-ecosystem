@@ -431,11 +431,18 @@ def test_google_verification_invokes_only_two_limited_reads_and_records_no_accou
 
         calls = []
 
-        async def verify_google(session, account):
-            calls.append(account.provider)
+        async def verify_google(
+            session, account, *, verify_gmail=True, verify_drive=True
+        ):
+            calls.append((account.provider, verify_gmail, verify_drive))
+            checks = {}
+            if verify_gmail:
+                checks["gmail_read"] = 200
+            if verify_drive:
+                checks["drive_read"] = 200
             return {
                 "status": "verified",
-                "checks": {"gmail_read": 200, "drive_read": 200},
+                "checks": checks,
                 "token_refreshed": False,
                 "email": "must-not-return@example.com",
             }
@@ -483,7 +490,7 @@ def test_google_verification_invokes_only_two_limited_reads_and_records_no_accou
             assert result["http_statuses"] == {"gmail_read": 200, "drive_read": 200}
             assert result["token_refreshed"] is False
             assert "must-not-return@example.com" not in str(result)
-            assert calls == ["google"]
+            assert calls == [("google", True, True)]
             action = await session.scalar(select(AgentToolAction))
             assert "must-not-return@example.com" not in str(action.result)
 
