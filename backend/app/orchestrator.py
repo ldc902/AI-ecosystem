@@ -191,6 +191,7 @@ from app.product_handoff import (
     HANDOFF_MANIFEST_PATH,
     create_product_handoff_snapshot,
     is_product_handoff_snapshot,
+    revoke_product_handoff_recipient,
 )
 from app.mcp_registry import (
     call_mcp_tool, get_mcp_registry_server, initialize_mcp_server,
@@ -5993,6 +5994,7 @@ class AgentOrchestrator:
                                 "Use handoff_product_snapshot only when the owner's original task explicitly names the private product and every recipient, and explicitly asks to share or hand off a copy with those agents. "
                                 "That operation creates a separate read-only snapshot in a group repository; it never changes the original private product. Recipients can read the snapshot and create their own private derivative. "
                                 "The runtime rejects handoffs without owner intent, exact product identity, selected enabled workflow recipients, or subset access. "
+                                "Use revoke_handoff_recipient only when the source owner explicitly names the exact handoff repository and recipient and asks to revoke that recipient's access; only the source agent that created the snapshot can do this. "
                                 "Only use repositories returned by list or explicitly identified by the user. Never access another agent's private product warehouse."
                             ),
                             "parameters": {
@@ -6000,7 +6002,7 @@ class AgentOrchestrator:
                                 "properties": {
                                     "operation": {
                                         "type": "string",
-                                        "enum": ["list", "create", "search", "read_file", "write_file", "list_versions", "read_version", "restore_version", "delete_file", "share_product_file", "share_asset", "handoff_product_snapshot"],
+                                        "enum": ["list", "create", "search", "read_file", "write_file", "list_versions", "read_version", "restore_version", "delete_file", "share_product_file", "share_asset", "handoff_product_snapshot", "revoke_handoff_recipient"],
                                     },
                                     "repository_id": {"type": "string", "maxLength": 36},
                                     "name": {"type": "string", "minLength": 1, "maxLength": 160},
@@ -6047,6 +6049,12 @@ class AgentOrchestrator:
                                         "uniqueItems": True,
                                         "items": {"type": "string", "minLength": 1, "maxLength": 36},
                                         "description": "For handoff_product_snapshot only: exact selected recipient agent IDs, excluding the source agent. Every recipient must be enabled in the saved workflow and this active run.",
+                                    },
+                                    "recipient_agent_id": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 36,
+                                        "description": "For revoke_handoff_recipient only: exact recipient agent ID to remove from a handoff snapshot created by the calling source agent.",
                                     },
                                     "asset_id": {"type": "string", "maxLength": 36},
                                     "limit": {
@@ -9469,6 +9477,7 @@ class AgentOrchestrator:
                                                 "list", "create", "search", "read_file", "write_file",
                                                 "list_versions", "read_version", "restore_version", "delete_file",
                                                 "share_product_file", "share_asset", "handoff_product_snapshot",
+                                                "revoke_handoff_recipient",
                                             }
                                             if operation not in supported:
                                                 raise ValueError("Unsupported group repository operation.")
@@ -9647,6 +9656,41 @@ class AgentOrchestrator:
                                                     integration_id="agent-product-handoff",
                                                     integration_name="Private product handoff",
                                                     path=f"/products/{product.id}/handoffs",
+                                                )
+
+
+                                            elif operation == "revoke_handoff_recipient":
+                                                repository_id = str(arguments.get("repository_id") or "").strip()
+                                                recipient_id = str(arguments.get("recipient_agent_id") or "").strip()
+                                                saved_enabled_ids = await _current_saved_enabled_workflow_agent_ids(
+                                                    session
+                                                )
+                                                tool_result = await revoke_product_handoff_recipient(
+                                                    session,
+                                                    actor=agent,
+                                                    repository_id=repository_id,
+                                                    recipient_agent_id=recipient_id,
+                                                    current_workflow_agent_ids=set(request.agent_ids or []),
+                                                    saved_enabled_workflow_agent_ids=saved_enabled_ids,
+                                                    owner_authorization_query=request.agent_queries.get(agent.id, ""),
+                                                )
+                                                await record_product_action(
+                                                    tool_name,
+                                                    "revoke_handoff_recipient",
+                                                    {
+                                                        "repository_id": repository_id,
+                                                        "recipient_agent_id": recipient_id,
+                                                        "membership_changed": tool_result.get("membership_changed", False),
+                                                    },
+                                                    (
+                                                        "duplicate_suppressed"
+                                                        if tool_result.get("status") == "already_revoked"
+                                                        else "executed"
+                                                    ),
+                                                    json.dumps(tool_result, ensure_ascii=False, default=str),
+                                                    integration_id="agent-product-handoff",
+                                                    integration_name="Private product handoff",
+                                                    path=f"/repositories/{repository_id}/handoff-access",
                                                 )
 
                                             else:
