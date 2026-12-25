@@ -879,7 +879,7 @@ def test_execution_capability_routes_report_whole_task_cross_domain_coverage():
     assert coverage["missing_domains"] == ["customer_support"]
     assert coverage["domain_coverage_percent"] == 75
     assert archive_tool in coverage["recommended_tool_names"]
-    assert "not proof" in coverage["evidence_boundary"]
+    assert "does not prove" in coverage["evidence_boundary"]
 
     by_id = {unit["work_unit_id"]: unit for unit in routes["work_units"]}
     assert by_id["research-build"]["status"] == "mapped"
