@@ -493,7 +493,6 @@ def test_owner_google_workspace_verification_uses_only_limited_read_gets_and_ret
     assert requests[1][1]["params"] == {"fields": "user(permissionId)"}
     assert all(item[1]["headers"]["Authorization"] == "Bearer cached-google-access-token" for item in requests)
     assert "private-owner@example.com" not in str(result)
-    assert all("GET" not in item[1] for item in requests)
 
 
 def test_owner_google_workspace_verification_reports_token_rotation_without_exposing_the_new_token(monkeypatch):
@@ -525,4 +524,42 @@ def test_owner_google_workspace_verification_reports_token_rotation_without_expo
 
     assert result["token_refreshed"] is True
     assert "new-secret-access-token" not in str(result)
+    assert "private" not in str(result)
+
+
+
+def test_owner_google_workspace_verification_can_probe_only_the_drive_read_service(monkeypatch):
+    account = _account()
+    requests = []
+
+    class ProbeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, **kwargs):
+            requests.append(url)
+            return FakeResponse({"private": "metadata"})
+
+    class Session:
+        async def commit(self):
+            return None
+
+    async def cached_access_token(_session, _account):
+        return "cached-drive-token"
+
+    monkeypatch.setattr(google, "get_google_access_token", cached_access_token)
+    monkeypatch.setattr(google.httpx, "AsyncClient", lambda **kwargs: ProbeClient())
+
+    result = asyncio.run(google.verify_google_workspace_connection(
+        Session(),
+        account,
+        verify_gmail=False,
+        verify_drive=True,
+    ))
+
+    assert result["checks"] == {"drive_read": 200}
+    assert requests == [google.GOOGLE_DRIVE_API + "/about"]
     assert "private" not in str(result)
