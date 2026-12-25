@@ -97,3 +97,36 @@ A successful local/CI check proves only its declared scope. A configured provide
 2. Close provider/OAuth/MCP/OpenAPI setup gaps with real credentials and repeatable owner-authorized end-to-end checks.
 3. Validate supervised review/revision, durable recovery, private/shared repository boundaries and bounded delegation under realistic multi-agent load.
 4. Demonstrate an owner-authorized delivery-to-reconciled-payment path before claiming revenue or enabling unattended external actions.
+
+
+## 2026-12-25 scheduled session: fresh opportunity, repository and connection audit
+
+Owner update — 25 December 2026.
+
+### Paid-work review (primary sources checked 2026-12-25)
+
+- Rechecked the OpenTrain SWE-Bench Task Engineer and Evaluator listing: https://www.opentrain.ai/jobs/swe-bench-task-engineer-and-evaluator--cmxzz46jb001907i7jf161fno/
+- The listing remains posted 2026-12-23 at $20 USD/hour, 20 hours/week, 4–8 weeks, remote/worldwide. It requires advanced Python, production software engineering experience, Git/GitHub, automated tests/CI, and a bachelor's or master's degree in a related field. It does not explicitly state that applicant work products may be AI-generated or that the hiring assessment may be performed by an AI assistant.
+- OpenTrain's current trainer payout documentation says freelancers are paid through Stripe-hosted bank payouts after funded milestones are completed and approved; bank country must match the account profile country; OpenTrain currently supports bank payouts in 120 countries/territories. The secure payout setup collects identity, tax and bank details; no separate Stripe account should be created. Source: https://www.opentrain.ai/docs/trainers/payments-payouts/
+- Eligibility of the owner's specific bank destination cannot be confirmed without the account holder completing secure country/identity/payout setup. No account was created, no application or assessment was submitted, no funded milestone was offered, and no billable deliverable or revenue was produced. The job remains a lead only.
+- The listing does not authorize ChatGPT to impersonate the applicant or satisfy personal degree, experience or availability attestations. No credentials or availability were invented.
+
+### Gmail connection check
+
+- A fresh Gmail profile lookup on 2026-12-25 returned an empty profile object (no usable sender name or email). Sender identity could not be confirmed, so no external outreach was sent.
+- A private owner-action draft was created without external recipients. It requests a valid Gmail identity/connection before any outreach. No banking or identity details were included.
+- Draft: https://mail.google.com/mail/?authuser=ledinhcuong2020tpqt@gmail.com#all?compose=thread-f:1885531206961665424%2Bmsg-a:r-1425487397127644826
+
+### eco45 repository audit (2026-12-25)
+
+- Re-read `docs/direct-instructions-from-the-owner.md` (blob `1164d257c9d5863977121f2f2809a189baaa44fb`) and this canonical progress record before making changes.
+- GitHub compare `main...eco45` reports eco45 is **227 commits ahead and 0 behind**; merge base is `d3d126b06947a466c59bb6b853ef632149ad9f75`. No branch switch, reset, rebase, merge or overwrite was performed.
+- The latest implementation SHA recorded in this progress file is `902af853d43c1022c039ffb3f6a07b12ea02fcea`. Fresh GitHub Actions lookup confirms push run [#51633906865](https://github.com/ldc902/AI-ecosystem/actions/runs/51633906865) and PR run [#51633914413](https://github.com/ldc902/AI-ecosystem/actions/runs/51633914413) both completed successfully for that exact code SHA. The recorded PR run had five jobs passed and 1,443 backend tests. These runs do not verify a later documentation-only commit or prove deployment.
+- PR #88 state could not be independently refreshed with the available GitHub read action in this run. The prior canonical record says open/draft; treat that as last recorded state, not a new live confirmation.
+- The branch already contains substantial general-purpose execution, income discovery, commercial pipeline, sandbox, product verification, memory and privacy work as documented above. No source-code change was made this session because the available repository actions did not expose a trustworthy current branch-tip SHA plus complete source/diff context for a focused implementation. Avoiding an ungrounded patch protects the existing branch.
+- This is a documentation-only change. CI for this new documentation commit is not yet verified.
+
+### Evidence boundary
+
+- No client, funded assignment, authorized external task, accepted deliverable, approved payment or reconciled receipt was verified. New verified income for this session: **$0**.
+- No account creation, contract acceptance, applicant attestation, customer contact, external email, spending, crypto, transfer, withdrawal, deployment, sale, license or disclosure of the AI-ecosystem occurred.
