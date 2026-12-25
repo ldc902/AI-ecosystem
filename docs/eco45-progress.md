@@ -4,7 +4,7 @@
 **Active branch:** `eco45`  
 **Base branch:** `main`  
 **Base revision:** `d3d126b06947a466c59bb6b853ef632149ad9f75`  
-**Implementation head covered by this status:** `5c6ab31b1723fb60a8a99ce7e8211265e81cee97`
+**Implementation head covered by this status:** `9cf18368013e04e3203cc47d9ede9480b801d324`
 
 This is the single current progress record. The mandatory [owner directive](direct-instructions-from-the-owner.md) is preserved unchanged and remains authoritative. Earlier dated progress entries have been consolidated into this current status; the full implementation history remains available in Git. The `docs/` directory contains only the owner directive and this canonical progress record.
 
@@ -57,7 +57,32 @@ The universal agent kernel now receives one aggregate view of capability coverag
 
 This is a shared kernel/orchestrator improvement: the same whole-task coverage mechanism applies to every agent and every workflow rather than adding a feature for one commercial or professional domain.
 
-## Recent UI increment: per-agent connector revocation
+## Integrated cross-domain execution regression
+
+**Commits:**
+- End-to-end test enhancement: [`202d54f`](https://github.com/ldc902/AI-ecosystem/commit/202d54f3cafb4ec1b39ee483c946fca3de3a87bb)
+- Corrected test-schema assertion: [`9cf1836`](https://github.com/ldc902/AI-ecosystem/commit/9cf18368013e04e3203cc47d9ede9480b801d324)
+
+Strengthened the real `AgentOrchestrator` integration scenario for a single ordinary agent executing across multiple domains in one run:
+
+1. The agent calculates business unit economics from supplied assumptions.
+2. It creates a four-file interactive application product in the agent's workspace.
+3. It invokes the product-check operation for the generated JavaScript.
+4. The run retains the product, tool-action records and completion output.
+
+The scenario now also verifies that:
+
+- The whole-task capability coverage summary is present in the model's executable capability context before the first tool call.
+- The persisted `AgentExecution.execution_plan` contains the task-wide coverage summary.
+- The plan identifies the relevant finance, analysis, engineering, games and product domains.
+- At least one live domain route is mapped and candidate tool recommendations are drawn from the actual first-turn tool inventory.
+- The coverage record maintains its evidence boundary: routing is not authorization, execution evidence or proof of acceptance.
+
+The test uses a deterministic stub for the sandbox result. It proves that the orchestrator calls the product-check tool and persists its successful result; it does not replace the separate isolated-container policy test or claim that this fixture itself runs a real Node.js process. The real isolated sandbox policy smoke test is tracked separately in CI.
+
+The sample product fixture is generic and English-only. No runtime permissions, provider behavior, external services, database schema or agent-role restrictions were changed in this increment.
+
+## ## Recent UI increment: per-agent connector revocation
 
 The connector permission editor now has a confirmation-protected **Revoke all access** action for each agent/service pair.
 
@@ -69,10 +94,13 @@ The connector permission editor now has a confirmation-protected **Revoke all ac
 
 ## Verification and release state
 
-- Exact latest implementation head [`5c6ab31`](https://github.com/ldc902/AI-ecosystem/commit/5c6ab31b1723fb60a8a99ce7e8211265e81cee97) passed push workflow [#51812592522](https://github.com/ldc902/AI-ecosystem/actions/runs/51812592522).
-- Backend: **1,492 passed, 6 warnings in 65.68 seconds**.
+- Latest exact branch head [`9cf1836`](https://github.com/ldc902/AI-ecosystem/commit/9cf18368013e04e3203cc47d9ede9480b801d324) passed push workflow [#51815754216](https://github.com/ldc902/AI-ecosystem/actions/runs/51815754216).
+- Backend: **1,492 passed, 6 warnings in 71.79 seconds**. The strengthened single-agent cross-domain orchestration test passed in the full suite.
 - SQLite migrations, repeated PostgreSQL migrations, partial-migration recovery and legacy Alembic-version upgrade all passed.
-- The workflow's changed-component filter correctly skipped frontend, sandbox and public-browser jobs for this backend-only increment; those skipped jobs are not counted as passes for this head.
+- Isolated sandbox-container policy smoke test passed.
+- Isolated public-browser DNS-pinning/no-direct-egress smoke test passed.
+- Frontend type-check/production/container checks were skipped by changed-component detection because the latest increment changed only backend test code. They were not counted as checks for this exact head.
+- The preceding whole-task coverage implementation [`5c6ab31`](https://github.com/ldc902/AI-ecosystem/commit/5c6ab31b1723fb60a8a99ce7e8211265e81cee97) also passed the full backend suite: 1,492 passed, 6 warnings. The current increment strengthens its actual orchestrator-path coverage.
 - Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`. It has not been merged or deployed.
 
 ## Remaining production gates
