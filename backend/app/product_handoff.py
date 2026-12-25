@@ -94,7 +94,16 @@ async def create_product_handoff_snapshot(
     repository_name: str | None = None,
 ) -> dict:
     """Copy one agent-owned product revision into a read-only subset group repository."""
-    if product.created_by_agent_id != agent.id:
+    product_id = str(getattr(product, "id", "") or "").strip()
+    if not product_id:
+        raise ValueError("Provide a saved private product to hand off.")
+    product = await session.scalar(
+        select(WorkspaceProduct)
+        .where(WorkspaceProduct.id == product_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if product is None or product.created_by_agent_id != agent.id:
         raise ValueError("Agents may hand off only products in their own private warehouse.")
 
     raw_recipient_ids = recipient_agent_ids
