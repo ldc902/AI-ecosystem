@@ -390,15 +390,15 @@ async def revoke_product_handoff_recipient(
         raise ValueError("The selected recipient agent does not exist.")
     task = " ".join(str(owner_authorization_query or "").split())
     if not task or re.search(
-        r"\\b(?:do not|don't|never|must not|should not|without)\\b"
-        r"[\\w\\s,:;./'’()-]{0,100}\\b(?:revoke|remove|withdraw)\\b",
+        r"\b(?:do not|don't|never|must not|should not|without)\b"
+        r"[\w\s,:;./'’()-]{0,100}\b(?:revoke|remove|withdraw)\b",
         task,
         re.IGNORECASE,
     ):
         raise ValueError("The source agent's task does not authorize revoking handoff access.")
     if not re.search(
-        r"\\b(?:revoke|remove|withdraw)\\b[\\w\\s,:;./'’()-]{0,140}\\b(?:access|membership|recipient)\\b"
-        r"|\\b(?:access|membership|recipient)\\b[\\w\\s,:;./'’()-]{0,140}\\b(?:revoke|remove|withdraw)\\b",
+        r"\b(?:revoke|remove|withdraw)\b[\w\s,:;./'’()-]{0,140}\b(?:access|membership|recipient)\b"
+        r"|\b(?:access|membership|recipient)\b[\w\s,:;./'’()-]{0,140}\b(?:revoke|remove|withdraw)\b",
         task,
         re.IGNORECASE,
     ):
