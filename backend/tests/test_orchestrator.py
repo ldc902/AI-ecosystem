@@ -708,10 +708,7 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
             assert coverage["domain_coverage_percent"] is not None
             assert "does not prove" in coverage["evidence_boundary"]
             assert all(
-                item["tool_name"] in {
-                    tool["function"]["name"]
-                    for tool in llm.tools_by_turn[0]
-                }
+                item["tool_name"] in llm.tools_by_turn[0]
                 for unit in routing["work_units"]
                 for item in unit["recommended_tools"]
             )
