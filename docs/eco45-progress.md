@@ -91,13 +91,6 @@ Before production use, configure and verify real model providers and required OA
 
 A successful local/CI check proves only its declared scope. A configured provider does not prove inference succeeds; a tool catalog entry does not prove authorization; a saved prototype does not prove buyer demand; an opportunity, agreement, contract or invoice is not received cash. Only trustworthy reconciled ledger evidence establishes received income. No production-readiness or revenue claim is made here.
 
-## Next engineering priorities
-
-1. Extend private product recovery into an explicit, owner-authorized artifact handoff: create a bounded, revision-pinned shared copy for selected successor agents, preserve the original private product, and test that only named recipients can read or continue the shared copy.
-2. Close provider/OAuth/MCP/OpenAPI setup gaps with real credentials and repeatable owner-authorized end-to-end checks.
-3. Validate supervised review/revision, durable recovery, private/shared repository boundaries and bounded delegation under realistic multi-agent load.
-4. Demonstrate an owner-authorized delivery-to-reconciled-payment path before claiming revenue or enabling unattended external actions.
-
 ## 2026-12-25 implementation: explicit, revision-pinned product handoff
 
 Added a controlled collaboration path that lets an agent share a separate copy of one of its private digital products with explicitly selected successor agents.
@@ -109,18 +102,19 @@ Added a controlled collaboration path that lets an agent share a separate copy o
 - Snapshot repositories are read-only through agent tools and the workspace file-upload endpoint. Authorized recipients can search and read the snapshot and build a separate private derivative; they cannot overwrite, restore, delete or append into the handoff copy.
 - Repeated identical handoffs reuse the existing repository. Invocation deduplication includes the source artifact revision, so the same source revision is idempotent while a later source edit can create a new, distinct snapshot. Existing snapshots remain unchanged.
 - Reused the existing WorkspaceRepository / WorkspaceRepositoryFile tables and membership enforcement; no database migration was required.
-- Added tests for exact product/recipient authorization, private-source ownership, active-workflow membership, recipient-only access despite other workflow participants, manifest/file hashes, immutable snapshot enforcement, idempotent retries and a subsequent source revision producing a different preserved snapshot.
+- Added tests for exact product/recipient authorization, private-source ownership, active-workflow membership, recipient-only access despite other workflow participants, manifest/file hashes, immutable snapshot enforcement, idempotent retries, a subsequent source revision producing a different preserved snapshot, durable handoff audit and revision-aware replay suppression.
+- Added a two-run orchestrator integration: after the owner publishes the snapshot, a later run containing only the selected successor discovers it from saved workflow membership, reads the snapshot file, and creates an independent private derivative in the successor's own warehouse. The test confirms the original owner product and shared snapshot remain unchanged.
 
 ### Verification
 
-- Exact implementation head 13cb1caa68fc640cc9ba44a5fd80738cc62f3133 passed PR workflow [#51781603433](https://github.com/ldc902/AI-ecosystem/actions/runs/51781603433): all five jobs passed. Backend: 1,449 passed, 6 warnings in 55.31 seconds. SQLite/PostgreSQL migration and recovery, frontend type-check/production/runtime/Docker smoke, isolated sandbox policy and public-browser no-direct-egress checks passed.
-- The push workflow for the same code head is recorded separately and does not replace the full five-job PR workflow above.
+- Exact final implementation head [d10ffa9](https://github.com/ldc902/AI-ecosystem/commit/d10ffa9c250c00e76bcdaccfdaa090b197b023a1) passed PR workflow [#51783398904](https://github.com/ldc902/AI-ecosystem/actions/runs/51783398904): all five jobs passed. Backend: 1,451 passed, 6 warnings in 81.87 seconds. SQLite/PostgreSQL migration and recovery, frontend type-check/production/runtime/Docker smoke, isolated sandbox policy and public-browser no-direct-egress checks all passed.
+- The exact final code head also passed push workflow [#51783392863](https://github.com/ldc902/AI-ecosystem/actions/runs/51783392863).
 - No product was actually shared during this implementation task, no external account or buyer was contacted, no spending or payment occurred, and no deployment was performed. The feature is an internal agent-to-agent handoff primitive, not proof of customer demand, income or production readiness.
 - PR #88 remains open as a draft against main; this work has not been merged.
 
 ## Next engineering priorities
 
-1. Add end-to-end orchestration coverage for the new handoff tool, including tool-call auditing and revision-aware idempotency across separate runs.
-2. Close provider/OAuth/MCP/OpenAPI setup gaps with owner-authorized, repeatable end-to-end checks.
+1. Test handoff lifecycle changes under realistic workflows: recipient removal/revocation, membership changes during resumed runs, concurrent publication of the same revision and larger bounded artifacts.
+2. Close provider/OAuth/MCP/OpenAPI setup gaps with real credentials and repeatable owner-authorized end-to-end checks.
 3. Validate supervised review/revision, durable recovery, private/shared repository boundaries and bounded delegation under realistic multi-agent load.
 4. Demonstrate an owner-authorized delivery-to-reconciled-payment path before claiming revenue or enabling unattended external actions.
