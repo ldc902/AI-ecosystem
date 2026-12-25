@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app import main
 from app.models import (
     Agent,
+    AgentToolAction,
     Base,
     WorkflowDiagram,
     WorkspaceProduct,
