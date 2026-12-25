@@ -15103,3 +15103,456 @@ def test_native_generation_tools_require_matching_explicit_media_intent(
 ):
     assert _native_generation_tool_intent_allowed(tool_name, task) is expected
 
+
+
+
+def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_routes_revision_to_builder():
+    from app import main as main_module
+    from app.models import WorkspaceRepository, WorkspaceRepositoryFile
+    from app.product_handoff import HANDOFF_MANIFEST_PATH, HANDOFF_MANIFEST_SOURCE_TYPE
+    from app.orchestrator import _authorize_shared_repository_for_agent, _require_agent_product_ownership
+    from app.schemas import RunDecision
+
+    builder_id = "cross-domain-product-builder"
+    reviewer_id = "independent-product-reviewer"
+    outsider_id = "non-member-product-reviewer"
+    product_name = "Reviewable Quiz MVP"
+
+    class ProductHandoffReviewLLM(StubLLM):
+        def __init__(self):
+            review_response = (
+                "Review decision: REVISE\n"
+                "Strengths: The product source and test file were saved, and the named reviewer inspected a revision-pinned copy.\n"
+                "Acceptance criteria assessment: The task requested a working quiz with correct and incorrect answer feedback. The incorrect-answer path does not meet that requirement.\n"
+                "Evidence reviewed: The independent reviewer read app.js, app.test.js, and the immutable handoff manifest at the recorded SHA-256 revision.\n"
+                "Findings and evidence gaps: app.js line 1 returns 'Correct!' for both correct and incorrect answers. The test file expects 'Try again!' for incorrect answers.\n"
+                "Required changes: Product Builder must correct the incorrect-answer branch and rerun the product behavior test against the revised artifact.\n"
+                "User-facing caveats: The snapshot is read-only. No external publication or user-facing deployment occurred.\n"
+                f"Responsible agent IDs: {builder_id}"
+            )
+            super().__init__(review_response=review_response)
+            self.turns_by_agent = {}
+            self.review_context = None
+            self.snapshot_evidence = None
+            self.handoff_result = None
+
+        @staticmethod
+        def result(calls):
+            call_list = calls if isinstance(calls, list) else [calls]
+            return {
+                "tool_calls": [
+                    {
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    }
+                    for call in call_list
+                ],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": call["id"],
+                            "type": "function",
+                            "function": {
+                                "name": call["name"],
+                                "arguments": call["arguments"],
+                            },
+                        }
+                        for call in call_list
+                    ],
+                },
+            }
+
+        @staticmethod
+        def outputs(kwargs):
+            return [
+                json.loads(item["content"])
+                for item in kwargs.get("tool_history", [])
+                if item.get("role") == "tool"
+                and isinstance(item.get("content"), str)
+                and item["content"].startswith("{")
+            ]
+
+        async def complete(self, agent, provider, prompt, context=None, **kwargs):
+            if (agent.config or {}).get("ecosystem_system_agent") == "workflow_reviewer":
+                if prompt == "Review the workflow result now. Do not execute tools.":
+                    self.review_context = list(context or [])
+                    candidate = next(
+                        value for label, value in self.review_context
+                        if label == "Candidate deliverable"
+                    )
+                    assert "Independent QA review: REVISE" in candidate
+                    assert "app.js line 1" in candidate
+                    assert "artifact_revision_sha256" in candidate
+                    return self.review_response
+            return await super().complete(
+                agent=agent,
+                provider=provider,
+                prompt=prompt,
+                context=context,
+                **kwargs,
+            )
+
+        async def complete_with_tools(self, **kwargs):
+            agent = kwargs["agent"]
+            turn = self.turns_by_agent.get(agent.id, 0) + 1
+            self.turns_by_agent[agent.id] = turn
+            tool_names = {
+                item["function"]["name"] for item in kwargs.get("tools", [])
+            }
+            outputs = self.outputs(kwargs)
+
+            if agent.id == builder_id:
+                assert "create_or_update_workspace_product" in tool_names
+                assert "workspace_group_repository_operation" in tool_names
+                if turn == 1:
+                    return self.result({
+                        "id": "create-reviewable-quiz",
+                        "name": "create_or_update_workspace_product",
+                        "arguments": json.dumps({
+                            "name": product_name,
+                            "description": "A small quiz product prepared for independent source review.",
+                            "files": {
+                                "README.md": (
+                                    "# Reviewable Quiz MVP\n\n"
+                                    "A two-answer quiz used to verify correct and incorrect feedback.\n"
+                                ),
+                                "app.js": (
+                                    "function feedbackFor(answer){return answer==='correct'?'Correct!':'Correct!';}\n"
+                                    "module.exports={feedbackFor};\n"
+                                ),
+                                "app.test.js": (
+                                    "const assert=require('node:assert/strict');"
+                                    "const {feedbackFor}=require('./app.js');"
+                                    "assert.equal(feedbackFor('correct'),'Correct!');"
+                                    "assert.equal(feedbackFor('wrong'),'Try again.');"
+                                    "console.log('Quiz feedback behavior checks passed.');\n"
+                                ),
+                            },
+                        }),
+                    })
+                if turn == 2:
+                    product = next(
+                        item for item in outputs
+                        if item.get("success") is True and item.get("product_id")
+                    )
+                    return self.result({
+                        "id": "handoff-reviewable-quiz",
+                        "name": "workspace_group_repository_operation",
+                        "arguments": json.dumps({
+                            "operation": "handoff_product_snapshot",
+                            "product_id": product["product_id"],
+                            "recipient_agent_ids": [reviewer_id],
+                            "name": "Reviewable Quiz MVP review snapshot",
+                        }),
+                    })
+                handoff = next(
+                    item for item in outputs
+                    if item.get("status") == "shared"
+                    and item.get("read_only_snapshot") is True
+                )
+                self.handoff_result = handoff
+                return {
+                    "tool_calls": [],
+                    "content": (
+                        f"Created {product_name} and shared an immutable snapshot with Independent QA. "
+                        f"Snapshot revision: {handoff['artifact_revision_sha256']}."
+                    ),
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "The product source was created and the exact revision was handed off for independent review.",
+                    },
+                }
+
+            if agent.id == reviewer_id:
+                group_tool = next(
+                    item for item in kwargs["tools"]
+                    if item["function"]["name"] == "workspace_group_repository_operation"
+                )
+                assert "read-only snapshot" in group_tool["function"]["description"]
+                if turn == 1:
+                    return self.result({
+                        "id": "list-review-snapshots",
+                        "name": "workspace_group_repository_operation",
+                        "arguments": json.dumps({"operation": "list", "limit": 20}),
+                    })
+                if turn == 2:
+                    listing = next(
+                        item for item in outputs
+                        if isinstance(item.get("repositories"), list)
+                    )
+                    repository = next(
+                        item for item in listing["repositories"]
+                        if item.get("name") == "Reviewable Quiz MVP review snapshot"
+                    )
+                    self.snapshot_repository_id = repository["repository_id"]
+                    visible_files = {item["path"] for item in repository["files"]}
+                    assert {
+                        "README.md",
+                        "app.js",
+                        "app.test.js",
+                        HANDOFF_MANIFEST_PATH,
+                    } <= visible_files
+                    return self.result([
+                        {
+                            "id": "read-review-app",
+                            "name": "workspace_group_repository_operation",
+                            "arguments": json.dumps({
+                                "operation": "read_file",
+                                "repository_id": self.snapshot_repository_id,
+                                "path": "app.js",
+                            }),
+                        },
+                        {
+                            "id": "read-review-tests",
+                            "name": "workspace_group_repository_operation",
+                            "arguments": json.dumps({
+                                "operation": "read_file",
+                                "repository_id": self.snapshot_repository_id,
+                                "path": "app.test.js",
+                            }),
+                        },
+                        {
+                            "id": "read-review-manifest",
+                            "name": "workspace_group_repository_operation",
+                            "arguments": json.dumps({
+                                "operation": "read_file",
+                                "repository_id": self.snapshot_repository_id,
+                                "path": HANDOFF_MANIFEST_PATH,
+                            }),
+                        },
+                    ])
+
+                app_source = next(
+                    item["content"] for item in outputs
+                    if item.get("status") == "read" and item.get("path") == "app.js"
+                )
+                test_source = next(
+                    item["content"] for item in outputs
+                    if item.get("status") == "read" and item.get("path") == "app.test.js"
+                )
+                manifest_text = next(
+                    item["content"] for item in outputs
+                    if item.get("status") == "read" and item.get("path") == HANDOFF_MANIFEST_PATH
+                )
+                manifest = json.loads(manifest_text)
+                self.snapshot_evidence = {
+                    "app_source": app_source,
+                    "test_source": test_source,
+                    "manifest": manifest,
+                }
+                assert "answer==='correct'?'Correct!':'Correct!'" in app_source
+                assert "feedbackFor('wrong'),'Try again.'" in test_source
+                assert manifest["read_only"] is True
+                assert manifest["artifact_revision_sha256"] == self.handoff_result["artifact_revision_sha256"]
+                assert manifest["file_count"] == 3
+                return {
+                    "tool_calls": [],
+                    "content": (
+                        "Independent QA review: REVISE. The immutable handoff copy was inspected directly. "
+                        f"Evidence reviewed: app.js line 1 at revision {manifest['artifact_revision_sha256']} "
+                        "returns 'Correct!' for both answer values, while app.test.js expects 'Try again.' "
+                        "for a wrong answer. Required change: Product Builder must fix the wrong-answer branch "
+                        "and rerun the behavior test against the new revision."
+                    ),
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "Independent QA found a reproducible source-level defect in the shared revision.",
+                    },
+                }
+
+            raise AssertionError(f"Unexpected workflow agent: {agent.id}")
+
+    async def scenario():
+        from app.models import WorkflowDiagram
+        from app.product_handoff import _canonical_product_revision
+
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        builder = Agent(
+            id=builder_id,
+            name="Product Builder",
+            query="Build a quiz product, share it for review, and revise it if QA identifies a defect.",
+            model="stub/product-builder",
+            system_prompt="Build useful products and verify your work.",
+            web_research_enabled=False,
+            research_instructions="",
+        )
+        reviewer = Agent(
+            id=reviewer_id,
+            name="Independent QA",
+            query="Read the authorized handoff snapshot and independently review the product source and tests.",
+            model="stub/independent-qa",
+            system_prompt="Inspect evidence carefully and report actionable defects.",
+            web_research_enabled=False,
+            research_instructions="",
+        )
+        outsider = Agent(
+            id=outsider_id,
+            name="Unselected Reviewer",
+            query="Work independently.",
+            model="stub/outsider",
+            system_prompt="Do not access other agents' private work.",
+            web_research_enabled=False,
+            research_instructions="",
+        )
+        owner_query = (
+            "Build a working quiz product named Reviewable Quiz MVP. "
+            "After creating the private product, explicitly share a read-only snapshot of "
+            "Reviewable Quiz MVP with Independent QA only so that agent can inspect and review it. "
+            "Revise the same private product if QA reports a defect."
+        )
+        reviewer_query = (
+            "Independently inspect the authorized read-only handoff snapshot for Reviewable Quiz MVP. "
+            "Read the source files and provenance manifest, compare implementation behavior with its test, "
+            "and report any concrete defect with file and line evidence. Do not modify the snapshot."
+        )
+        llm = ProductHandoffReviewLLM()
+        async with sessions() as session:
+            session.add_all([
+                builder,
+                reviewer,
+                outsider,
+                WorkflowDiagram(
+                    id="workspace",
+                    node_ids=[builder.id, reviewer.id, outsider.id],
+                ),
+            ])
+            await session.commit()
+
+            request = RunCreate(
+                agent_ids=[builder.id, reviewer.id],
+                agent_queries={
+                    builder.id: owner_query,
+                    reviewer.id: reviewer_query,
+                },
+                connections=[
+                    WorkflowConnection(source_id=builder.id, target_id=reviewer.id)
+                ],
+                operating_mode="supervised",
+                allow_auto_spawn=False,
+            )
+            run = await AgentOrchestrator(llm).execute(session, request)
+
+            assert run.status == "awaiting_agent_revision", run.result
+            assert llm.turns_by_agent == {builder.id: 3, reviewer.id: 3}
+            assert llm.handoff_result["status"] == "shared"
+            assert llm.handoff_result["recipient_agent_ids"] == [reviewer.id]
+            assert llm.snapshot_evidence["manifest"]["artifact_revision_sha256"] == (
+                llm.handoff_result["artifact_revision_sha256"]
+            )
+            assert llm.review_context is not None
+            supervisor_candidate = next(
+                value for label, value in llm.review_context
+                if label == "Candidate deliverable"
+            )
+            assert "wrong answer" in supervisor_candidate.casefold()
+            assert "app.js line 1" in supervisor_candidate
+            assert run.execution_state["supervisor_review"]["review_decision"] == "REVISE"
+            assert run.execution_state["supervisor_review"]["target_agent_ids"] == [builder.id]
+            assert run.execution_state["supervisor_review"]["target_resolution_status"] == "resolved"
+
+            product = await session.scalar(
+                select(WorkspaceProduct).where(
+                    WorkspaceProduct.created_by_agent_id == builder.id,
+                    WorkspaceProduct.name == product_name,
+                )
+            )
+            assert product is not None
+            assert product.files["app.js"] == llm.snapshot_evidence["app_source"]
+            assert _canonical_product_revision(product.files) == (
+                llm.handoff_result["artifact_revision_sha256"]
+            )
+            with pytest.raises(ValueError, match="different or unassigned"):
+                _require_agent_product_ownership(product, reviewer)
+
+            repository = await session.get(
+                WorkspaceRepository,
+                llm.handoff_result["repository_id"],
+            )
+            assert repository is not None
+            assert repository.scope == "group"
+            assert repository.agent_ids == [builder.id, reviewer.id]
+            assert await is_product_handoff_snapshot(
+                session,
+                repository_id=repository.id,
+            )
+            with pytest.raises(ValueError, match="not a member"):
+                await _authorize_shared_repository_for_agent(
+                    session,
+                    repository_id=repository.id,
+                    agent_id=outsider.id,
+                    current_workflow_agent_ids={builder.id, reviewer.id, outsider.id},
+                )
+            manifest_row = await session.scalar(
+                select(WorkspaceRepositoryFile).where(
+                    WorkspaceRepositoryFile.repository_id == repository.id,
+                    WorkspaceRepositoryFile.path == HANDOFF_MANIFEST_PATH,
+                    WorkspaceRepositoryFile.source_type == HANDOFF_MANIFEST_SOURCE_TYPE,
+                )
+            )
+            assert manifest_row is not None
+            manifest = json.loads(bytes(manifest_row.data).decode("utf-8"))
+            assert manifest["artifact_revision_sha256"] == _canonical_product_revision(product.files)
+            assert "private_product_id" not in manifest
+
+            actions = list((await session.scalars(
+                select(AgentToolAction).where(AgentToolAction.run_id == run.id)
+            )).all())
+            assert {
+                "create_or_update_workspace_product",
+                "workspace_group_repository_operation",
+            } <= {action.tool_name for action in actions}
+            assert any(
+                action.agent_id == builder.id
+                and action.tool_name == "workspace_group_repository_operation"
+                and action.operation_id == "handoff_product_snapshot"
+                and action.status == "executed"
+                for action in actions
+            )
+            reviewer_step = next(
+                step for step in run.steps
+                if step.agent_id == reviewer.id and step.phase == "work"
+            )
+            assert "app.js line 1" in reviewer_step.output
+            assert llm.handoff_result["artifact_revision_sha256"] in reviewer_step.output
+
+            queued_runs = []
+            monkeypatch.setattr(
+                main_module,
+                "schedule_queued_run",
+                lambda run_id, revised_request: queued_runs.append((run_id, revised_request)),
+            )
+            queued = await main_module.decide_run(
+                run.id,
+                RunDecision(
+                    approved=False,
+                    feedback="Please correct the wrong-answer response and include a passing behavior test.",
+                ),
+                session,
+            )
+            assert queued.status == "queued"
+            assert len(queued_runs) == 1
+            assert queued_runs[0][0] == run.id
+            revised_request = queued_runs[0][1]
+            assert revised_request.user_feedback_target_agent_ids == [builder.id]
+            assert "Independent QA review" in revised_request.user_feedback
+            assert "correct the wrong-answer response" in revised_request.user_feedback
+            assert queued.execution_state["revision_target_agent_ids"] == [builder.id]
+            assert queued.execution_state["revision_scope_agent_ids"] == [
+                builder.id,
+                reviewer.id,
+            ]
+            assert builder.id not in queued.execution_state["completed_agent_ids"]
+            assert reviewer.id not in queued.execution_state["completed_agent_ids"]
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
