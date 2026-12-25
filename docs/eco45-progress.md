@@ -4,7 +4,7 @@
 **Active branch:** `eco45`  
 **Base branch:** `main`  
 **Base revision:** `d3d126b06947a466c59bb6b853ef632149ad9f75`  
-**Implementation head covered by this status:** `f2041090e758ab1335f1a4cd6251a4cc585c4f57`
+**Implementation head covered by this status:** `eb1a7b308876f5516494dbedd798f7171825766f`
 
 This is the single current progress record. The mandatory [owner directive](direct-instructions-from-the-owner.md) is preserved unchanged and remains authoritative. Earlier dated progress entries have been consolidated into this current status; the full implementation history remains available in Git. The `docs/` directory contains only the owner directive and this canonical progress record.
 
@@ -95,6 +95,37 @@ The task-wide capability summary is verified before the first tool call and in t
 
 **Verification boundary:** this CI scenario executes Node code in the isolated worker; it does not launch a browser to exercise the generated page, validate visual rendering, publish the product, access external providers, or prove production deployment. The frontend app's own production/runtime checks are separately reported below. The sample economics are assumption-based calculations, not market forecasts. No runtime permissions, provider grants, database schema, production configuration, external services, communications, purchases, payments or deployment were changed by this increment.
 
+## Cross-agent product handoff, independent review, and targeted revision
+
+**Implementation commits:**
+- Initial builder/reviewer workflow regression: [52c60a5](https://github.com/ldc902/AI-ecosystem/commit/52c60a5e98e9c54fb8aa9fe31472ab4abb2fb629)
+- Server-derived, manifest-verified supervisor evidence and metadata-only read receipts: [34534b8](https://github.com/ldc902/AI-ecosystem/commit/34534b8fe823e3f323eec6fcf28f242e94c3cac8)
+- Handoff snapshot file-type validation: [16647fa](https://github.com/ldc902/AI-ecosystem/commit/16647fa65644a44802d4f29136dcca001249fc64)
+- Assertions that supervisor evidence matches the real snapshot reads: [1b7ae7f](https://github.com/ldc902/AI-ecosystem/commit/1b7ae7fa70c9119df0bbfeba6a0cc24d5a2805cf)
+- Diagnostic assertions for missing test-harness results: [f83a839](https://github.com/ldc902/AI-ecosystem/commit/f83a8399b6194fe29dafcac7d116137eba776abb)
+- Corrected the orchestrator test's flattened tool-call contract: [0fb08b1](https://github.com/ldc902/AI-ecosystem/commit/0fb08b1cae1d2ed0d867ac15c52698996ee31276)
+- Added the missing validator import and pytest fixture injection: [687ba66](https://github.com/ldc902/AI-ecosystem/commit/687ba6680659a49ba4c96719d9878283f1e1c555), [eb1a7b3](https://github.com/ldc902/AI-ecosystem/commit/eb1a7b308876f5516494dbedd798f7171825766f)
+
+The integrated supervised-workflow regression exercises an ordinary builder agent and an independent QA agent:
+
+1. The builder creates a deliberately defective quiz product in its private product workspace.
+2. The builder's run-scoped owner-authorized task explicitly names the product and the exact QA recipient and requests a read-only snapshot handoff.
+3. The handoff operation creates an immutable group-repository snapshot with a manifest pinned to the source product revision. Only the builder and named reviewer are members.
+4. The QA agent lists the repositories it is authorized to see, then reads the JavaScript source, behavior test and provenance manifest from that snapshot. It identifies the concrete wrong-answer defect from the actual returned source/test contents.
+5. The tool-free supervisor receives the QA finding plus server-derived inspection evidence, returns REVISE, and resolves the responsible builder's exact agent ID.
+6. The owner decision endpoint queues feedback to that builder only and recomputes the downstream reviewer rather than assigning the reviewer as the direct revision target.
+
+The handoff remains read-only and preserves the original private product. The reviewer is explicitly blocked from directly opening the builder's private product; an unselected workflow member is blocked from reading the group snapshot.
+
+### Evidence integrity and privacy
+
+- Each shared-file read now creates a bounded audit receipt with repository ID, path, offset, byte count, total size, completion flag, file version and SHA-256. File contents are not copied into the read receipt.
+- Before including inspection evidence in supervisor context, the server validates the exact group membership, source owner, selected recipient IDs, read-only handoff manifest, artifact revision digest and every stored snapshot file against its manifest hash.
+- The server recomputes the snapshot digest and validates that a recipient's read was complete from offset zero, matched the exact file version and matched the immutable manifest hash.
+- Only fully read files by the explicitly selected recipient are summarized. Supervisor evidence contains file paths, hashes, counts and agent identities, not private product IDs or source contents.
+- The regression checks that the reviewer read app.js, app.test.js and the manifest; that each audit receipt contains metadata only; that the supervisor sees the matching revision and snapshot digests; and that outsider and direct-private-product access remain blocked.
+
+**Current acceptance boundary:** the integration test verifies that the owner decision queues a revision for the exact builder and recomputes its downstream reviewer. It does not yet execute the resumed builder run or verify a second build/review/approval cycle. That is the next increment, rather than claiming the revision loop is already end-to-end complete. No database migration, broader agent grant, external publication, communication, purchase, payment or deployment was introduced.
 ## Recent UI increment: per-agent connector revocation
 
 The connector permission editor now has a confirmation-protected **Revoke all access** action for each agent/service pair.
@@ -107,14 +138,14 @@ The connector permission editor now has a confirmation-protected **Revoke all ac
 
 ## Verification and release state
 
-- Exact implementation head [f204109](https://github.com/ldc902/AI-ecosystem/commit/f2041090e758ab1335f1a4cd6251a4cc585c4f57) passed pull-request workflow [#51818663562](https://github.com/ldc902/AI-ecosystem/actions/runs/51818663562). All five jobs completed successfully.
-- Backend: **1,492 passed, 6 warnings in 85.06 seconds**. This includes the strengthened cross-domain regression and the existing parallel-specialist and independent-review tests.
+- Exact implementation head [eb1a7b3](https://github.com/ldc902/AI-ecosystem/commit/eb1a7b308876f5516494dbedd798f7171825766f) passed push workflow [#51826358683](https://github.com/ldc902/AI-ecosystem/actions/runs/51826358683) and pull-request workflow [#51826362983](https://github.com/ldc902/AI-ecosystem/actions/runs/51826362983).
+- Backend: **1,493 passed, 6 warnings in 87.77 seconds** on the push workflow; **1,493 passed, 6 warnings in 64.17 seconds** on the pull-request workflow. The newly integrated handoff/review/revision-routing test passed.
 - SQLite migrations, repeated PostgreSQL migrations, partial-migration recovery and legacy Alembic-version upgrade all passed.
-- The isolated sandbox job passed both its worker-policy smoke test and the new real orchestrator-to-worker product integration. The real integration returned a passing result for the JavaScript syntax check and behavior test.
+- The isolated sandbox job passed its worker-policy test and the real orchestrator-to-worker product execution scenario (**1 test passed in 5.84 seconds**).
 - The isolated public-browser DNS-pinning/no-direct-egress smoke test passed.
-- Frontend type-check, production build, runtime/API rewrite smoke test, standalone Docker build and container/API proxy smoke test all passed in the exact-head pull-request workflow.
-- One separate push-workflow attempt stopped after 1,049 passing tests on a timing-sensitive assertion in an existing parallel-specialist concurrency test. The pull-request workflow on the same exact commit then passed the full 1,492-test suite, including that test. A failed-job-only retry is also running on the push workflow; the successful exact-head pull-request run is the recorded complete validation.
-- The owner directive remains unchanged. The docs/ directory contains exactly the owner directive and this single canonical progress record; older progress records remain consolidated.
+- Frontend type-check, production build and runtime/container checks were skipped by changed-component detection on this backend/orchestrator-only increment; they are not counted as checks for this exact head.
+- One superseded intermediate run stopped on a missing pytest fixture in the new test. The fixture was added before the exact-head workflows above; both exact-head runs passed. No production behavior was changed in that correction.
+- The owner directive remains unchanged. The docs/ directory contains exactly the owner directive and this single canonical progress record; earlier progress records remain consolidated.
 - Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against main. It has not been merged or deployed.
 
 CI success demonstrates only the checks actually run. A configured provider is not proof that inference succeeds; a catalogue entry is not proof of authorization; a prototype or interested prospect is not a customer; an agreement or invoice is not received cash. Only trusted, reconciled ledger evidence establishes received income. No production-readiness, live customer, received revenue or deployment claim is made here.
