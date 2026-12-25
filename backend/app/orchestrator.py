@@ -777,8 +777,8 @@ def _native_generation_tool_intent_allowed(tool_name: str, user_task_text: str) 
     terms = _NATIVE_GENERATION_NEGATION_TERMS.get(normalized_tool, ())
     if task and terms:
         negated_media = re.compile(
-            r"\\b(?:not|no|without|instead\\s+of|rather\\s+than|do\\s+not|don't|never|avoid)\\b"
-            r"(?:\\s+[a-z0-9_-]+){0,5}\\s+(?:" + "|".join(terms) + r")\\b",
+            r"\b(?:not|no|without|instead\s+of|rather\s+than|do\s+not|don't|never|avoid)\b"
+            r"(?:\s+[a-z0-9_-]+){0,5}\s+(?:" + "|".join(terms) + r")\b",
             re.IGNORECASE,
         )
         if negated_media.search(task):
