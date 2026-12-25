@@ -15140,17 +15140,7 @@ def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_ro
         def result(calls):
             call_list = calls if isinstance(calls, list) else [calls]
             return {
-                "tool_calls": [
-                    {
-                        "id": call["id"],
-                        "type": "function",
-                        "function": {
-                            "name": call["name"],
-                            "arguments": call["arguments"],
-                        },
-                    }
-                    for call in call_list
-                ],
+                "tool_calls": call_list,
                 "assistant_message": {
                     "role": "assistant",
                     "content": None,
