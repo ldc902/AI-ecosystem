@@ -17,7 +17,7 @@ from app.models import (
     WorkspaceAsset,
     WorkspaceProduct,
 )
-from app.products import BINARY_PRODUCT_FILE_PREFIX
+from app.products import BINARY_PRODUCT_FILE_PREFIX, product_revision_sha256
 
 
 def _database():
@@ -148,6 +148,39 @@ def test_run_deliverables_archive_contains_provenance_trace_products_and_media()
                 assert len(manifest["products"]) == 1
                 assert len(manifest["assets"]) == 1
                 assert manifest["assets"][0]["content_included"] is True
+
+                exported_product = manifest["products"][0]
+                assert exported_product["revision_algorithm"] == "sha256-canonical-json-v1"
+                expected_revision = product_revision_sha256({
+                    "index.html": "<h1>Ready</h1>",
+                    "reports/preview.pdf": (
+                        BINARY_PRODUCT_FILE_PREFIX
+                        + base64.b64encode(pdf_bytes).decode("ascii")
+                    ),
+                })
+                assert exported_product["revision_sha256"] == expected_revision
+                portable_manifest = json.loads(
+                    archive.read(exported_product["manifest_path"])
+                )
+                assert portable_manifest["revision"]["sha256"] == expected_revision
+                assert portable_manifest["revision"]["binary_storage_prefix"] == (
+                    BINARY_PRODUCT_FILE_PREFIX
+                )
+
+                reconstructed_product = {}
+                for entry in portable_manifest["files"]:
+                    raw_file = archive.read(entry["archive_path"])
+                    if entry["storage_encoding"] == "binary-base64-envelope":
+                        reconstructed_product[entry["path"]] = (
+                            BINARY_PRODUCT_FILE_PREFIX
+                            + base64.b64encode(raw_file).decode("ascii")
+                        )
+                    else:
+                        reconstructed_product[entry["path"]] = raw_file.decode("utf-8")
+                    assert len(raw_file) == entry["size_bytes"]
+                    assert hashlib.sha256(raw_file).hexdigest() == entry["sha256"]
+                assert product_revision_sha256(reconstructed_product) == expected_revision
+
                 for entry in manifest["files"]:
                     contents = archive.read(entry["path"])
                     assert len(contents) == entry["size_bytes"]

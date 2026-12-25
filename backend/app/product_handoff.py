@@ -18,6 +18,7 @@ from app.products import (
     MAX_PRODUCT_TOTAL_BYTES,
     decode_binary_product_file,
     is_binary_product_file,
+    product_revision_sha256,
     validate_product_description,
     validate_product_files,
     validate_product_name,
@@ -30,13 +31,7 @@ HANDOFF_SCHEMA = "agent-product-handoff-v1"
 
 
 def _canonical_product_revision(files: dict[str, str]) -> str:
-    canonical = json.dumps(
-        {str(path): str(content) for path, content in files.items()},
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-    )
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return product_revision_sha256(files)
 
 
 def _explicit_owner_authorization(

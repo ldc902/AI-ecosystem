@@ -20,8 +20,10 @@ from sqlalchemy.orm import selectinload
 from app.database import get_session
 from app.models import RunRecord, WorkspaceAsset, WorkspaceProduct
 from app.products import (
+    BINARY_PRODUCT_FILE_PREFIX,
     decode_binary_product_file,
     is_binary_product_file,
+    product_revision_sha256,
     validate_product_files,
 )
 
@@ -144,7 +146,8 @@ def build_run_deliverables_archive(
             "This archive combines the recorded request and result, an execution trace, "
             "and source/media outputs durably associated with this run. A partial or failed "
             "run remains labelled with its recorded status. The manifest contains SHA-256 "
-            "digests for every packaged evidence file.\n\n"
+            "digests for every packaged evidence file. Each product also has a portable "
+            "manifest with a stable source-revision fingerprint and per-file checksums.\n\n"
             "External media URLs are not embedded. Raw connector credentials, tool-action "
             "arguments, and resumable execution checkpoints are not exported.\n"
         ).encode("utf-8")
@@ -187,10 +190,12 @@ def build_run_deliverables_archive(
             product_name = _safe_archive_segment(product.name, "product")
             base_path = f"products/{product_name}-{product_id[:12]}"
             packaged_paths: list[str] = []
+            product_file_entries: list[dict[str, Any]] = []
             for relative_path, stored_content in sorted(files.items()):
+                is_binary = is_binary_product_file(stored_content)
                 content = (
                     decode_binary_product_file(stored_content, path=relative_path)
-                    if is_binary_product_file(stored_content)
+                    if is_binary
                     else stored_content.encode("utf-8")
                 )
                 archive_path = f"{base_path}/{relative_path}"
@@ -203,6 +208,51 @@ def build_run_deliverables_archive(
                     media_type=media_type,
                 )
                 packaged_paths.append(archive_path)
+                product_file_entries.append({
+                    "path": relative_path,
+                    "archive_path": archive_path,
+                    "media_type": media_type,
+                    "size_bytes": len(content),
+                    "sha256": hashlib.sha256(content).hexdigest(),
+                    "storage_encoding": (
+                        "binary-base64-envelope" if is_binary else "utf-8-text"
+                    ),
+                })
+
+            revision_sha256 = product_revision_sha256(files)
+            product_manifest_path = (
+                f"metadata/product-manifests/{product_id}.json"
+            )
+            portable_product_manifest = {
+                "schema_version": 1,
+                "bundle_type": "agent-workspace-product",
+                "name": product.name,
+                "description": product.description or "",
+                "created_at": _isoformat(product.created_at),
+                "updated_at": _isoformat(product.updated_at),
+                "revision": {
+                    "algorithm": "sha256-canonical-json-v1",
+                    "sha256": revision_sha256,
+                    "canonical_json": (
+                        "UTF-8 JSON object with sorted keys, compact separators "
+                        "(',', ':'), and unescaped Unicode."
+                    ),
+                    "file_value_representation": (
+                        "Text files are UTF-8 strings. Binary files are represented "
+                        "by the binary_storage_prefix followed by standard Base64 "
+                        "of the original bytes."
+                    ),
+                    "binary_storage_prefix": BINARY_PRODUCT_FILE_PREFIX,
+                },
+                "files": product_file_entries,
+            }
+            write_entry(
+                archive,
+                product_manifest_path,
+                _json_bytes(portable_product_manifest),
+                kind="product_manifest",
+                media_type="application/json",
+            )
 
             product_manifest.append({
                 "id": product.id,
@@ -212,6 +262,9 @@ def build_run_deliverables_archive(
                 "created_by_agent_name": product.created_by_agent_name,
                 "created_at": _isoformat(product.created_at),
                 "updated_at": _isoformat(product.updated_at),
+                "revision_algorithm": "sha256-canonical-json-v1",
+                "revision_sha256": revision_sha256,
+                "manifest_path": product_manifest_path,
                 "files": packaged_paths,
             })
 

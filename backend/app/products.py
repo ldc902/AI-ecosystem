@@ -1,6 +1,8 @@
 import base64
 import binascii
+import hashlib
 import io
+import json
 import re
 import zipfile
 from typing import Any
@@ -40,6 +42,21 @@ def product_file_size(content: str, *, path: str = "file") -> int:
     if is_binary_product_file(content):
         return len(decode_binary_product_file(content, path=path))
     return len(content.encode("utf-8"))
+
+
+def product_revision_sha256(files: dict[str, str]) -> str:
+    """Fingerprint a validated product tree using the handoff revision contract.
+
+    Binary entries retain their internal prefix-plus-Base64 representation so
+    this digest remains identical before and after a read-only product handoff.
+    """
+    canonical = json.dumps(
+        {str(path): str(content) for path, content in files.items()},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def validate_product_files(
