@@ -15401,7 +15401,7 @@ def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_ro
                         "name": "workspace_group_repository_operation",
                         "arguments": json.dumps({"operation": "list", "limit": 20}),
                     })
-                if turn in {2, 5}:
+                if turn in {2, 4}:
                     listing = self.one_match(
                         outputs,
                         lambda item: isinstance(item.get("repositories"), list),
