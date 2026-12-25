@@ -101,6 +101,30 @@ export type IntegrationConnection = {
   last_health_error: string | null;
 };
 
+export type ConnectorVerificationResult = {
+  status: "verified" | "partial" | "blocked" | "failed";
+  code: string;
+  message: string;
+  integration_id: string;
+  integration_name: string;
+  connector_type: string;
+  agent_id: string;
+  checked_at: string;
+  duration_ms: number;
+  external_writes_executed: false;
+  mcp_tool_calls_executed: number;
+  response_data_returned: false;
+  checked_operations?: string[];
+  http_statuses?: Record<string, number>;
+  http_status?: number;
+  token_refreshed?: boolean;
+  protocol_version?: string;
+  remote_tool_count?: number;
+  granted_read_tool_count?: number;
+  matching_read_tool_count?: number;
+  missing_scopes?: string[];
+};
+
 export type GoogleOAuthStatus = {
   configured: boolean;
   connected: boolean;
@@ -1118,6 +1142,11 @@ export const api = {
   deleteProvider: (id: string) => request<void>("/providers/" + id, { method: "DELETE" }),
 
   integrations: () => request<IntegrationConnection[]>("/integrations"),
+  verifyIntegration: (id: string, body: { agent_id: string; operation_id?: string }) =>
+    request<ConnectorVerificationResult>("/integrations/" + encodeURIComponent(id) + "/verify", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
   toolCatalog: () => request<ToolCatalogEntry[]>("/tools/catalog?limit=500"),
   searchMcpRegistry: (query: string, limit = 8) =>
     request<MCPRegistryServer[]>(
