@@ -260,3 +260,32 @@ Mailbox search and draft listing succeeded. Gmail profile resolution returned no
 ### Current release boundary
 
 The branch contains substantial implementation work, including product artifact revision fingerprints and check history, cross-session private product recovery, privacy-safe shared verification receipts, native-provider configuration readiness, task-scoped media generation authorization, and local Google OAuth scope/token-expiry diagnostics. These checks do not prove remote provider acceptance or production availability. PR #88 is not merged or deployed. The canonical owner directive remains unchanged and is the only mandatory directive document. This remains the single current progress record.
+## 2026-12-25 follow-up: owner-invoked read-only connector verification
+
+Added a protected backend API for an owner to verify one selected agent's already-granted read access against a remote connector. This closes the gap between local saved-configuration diagnostics and an actual, deliberate provider check, without giving the agent any new permission.
+
+- Added `POST /api/v1/integrations/{integration_id}/verify`. The request identifies an existing agent and, for OpenAPI only, one exact operation ID. The endpoint requires a configured workspace application key supplied as a bearer token; it fails closed when no key is configured or the supplied key does not match.
+- Before any remote request, the endpoint confirms that the selected agent and integration are enabled and that the agent already has an integration access record. It derives permitted operations from the current integration catalogue and the agent's saved `allowed_operations`; it never consults or changes `allow_write` to acquire read access.
+- **GitHub:** uses the existing authenticated-user `GET /user` check only when the selected agent has the `check_connection` read grant. The account login and API payload are discarded and not returned.
+- **Google Workspace:** checks only the service(s) already granted to the selected agent. A Gmail read grant checks the limited profile endpoint; a Drive read grant checks the limited About endpoint using a field mask. The matching persisted OAuth scope is required before the call. An access-token refresh can occur only as part of this explicit owner-invoked check; rotated credentials are committed before the API probes, and token material is never returned. An agent granted only Drive does not need a Gmail read grant, and vice versa.
+- **MCP:** performs the stored-protocol initialization/discovery and `tools/list` handshake, then compares remote tool names with the saved, conservatively classified read-only tools the selected agent is permitted to use. It does not execute `tools/call` or any remote tool.
+- **OpenAPI:** requires an explicitly selected, existing, already-granted `GET` operation with no required parameters and no JSON request body. The verifier supplies no arguments and returns only the HTTP status; it discards the remote response body. Other methods and input-dependent operations are rejected before network access.
+- Unsupported connector types and connectors without an eligible read grant are reported as blocked. Remote failures return a bounded failure category rather than raw response content, credentials or provider identity.
+- Every attempted check is recorded in the existing `AgentToolAction` audit trail with the selected agent, connector, verification mode, status and a minimal result code. The connector health-check timestamp/error is updated. Credentials, remote response bodies and account identities are omitted from both the API result and the verification audit summary.
+- Added regression coverage for application-key enforcement, per-agent grant enforcement, GitHub identity redaction, OpenAPI GET-only/no-required-input behavior and response-body suppression, MCP discovery without tool execution, Google scope checking, single-service grant behavior, limited Google endpoints, token-rotation reporting and redaction.
+- No new table or migration was required. The verification API has been added to the backend; no UI action has yet been added. No remote provider check was invoked during this development task: all new provider paths were exercised with mocked responses. No live credentials were refreshed or remotely validated, no external write/email/publication/payment/deployment occurred, and no revenue is claimed.
+
+### Verification
+
+- Exact implementation head [`8a7e5b6`](https://github.com/ldc902/AI-ecosystem/commit/8a7e5b65f43011922b1f3dbb795f785869356348) passed full five-job PR workflow [#51806817787](https://github.com/ldc902/AI-ecosystem/actions/runs/51806817787): **all five jobs passed**. Backend: **1,491 passed, 6 warnings in 56.29 seconds**.
+- The same exact implementation head passed push workflow [#51806811521](https://github.com/ldc902/AI-ecosystem/actions/runs/51806811521): backend **1,491 passed, 6 warnings in 87.54 seconds**. SQLite/PostgreSQL migration, repeatability and recovery steps passed.
+- The full PR workflow also passed Next.js type-check/production/runtime/Docker smoke, isolated sandbox policy smoke and isolated public-browser/no-direct-egress smoke.
+- Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; this work is not merged or deployed. Mocked integration tests establish adapter behavior, not real remote availability or provider credential acceptance.
+
+## Next engineering priorities
+
+1. Add an owner-facing UI action and safe per-connector result display for the new verification endpoint, without introducing auto-checks or widening agent grants.
+2. Add provider-specific verification adapters for any connected service types still unsupported, preserving read grants, bounded responses, secret redaction and explicit owner invocation.
+3. Validate supervised review/revision, durable recovery, private/shared repository boundaries and bounded delegation under realistic multi-agent load.
+4. Complete production infrastructure, observability, secret management, backups and restore drills, retention and load/concurrency validation.
+5. Demonstrate an owner-authorized delivery-to-reconciled-payment path before claiming revenue or enabling unattended external actions.
