@@ -15759,7 +15759,8 @@ def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_ro
             resumed = await AgentOrchestrator(llm).execute(
                 session,
                 revised_request,
-                resume_run_id=run.id,
+                queued_run_id=run.id,
+                queued_run_lease_token="cross-agent-revision-queue-lease",
             )
             assert resumed.status == "awaiting_user_approval", resumed.result
             assert llm.turns_by_agent == {builder.id: 7, reviewer.id: 6}
