@@ -130,9 +130,26 @@ Completed the next handoff lifecycle capability identified in the prior engineer
 - The same exact head passed the full five-job PR workflow [#51786291266](https://github.com/ldc902/AI-ecosystem/actions/runs/51786291266): backend **1,452 passed, 6 warnings in 62.06 seconds**; frontend type-check, production build, API rewrite and Docker runtime smoke, isolated sandbox policy, and DNS-pinned public-browser/no-direct-egress checks all passed.
 - Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; the branch has not been merged or deployed. No real recipient access was changed during implementation, no customer or external account was contacted, and no payment or revenue is claimed.
 
+
+## 2026-12-25 follow-up: resumed membership, concurrent handoff publication and bounded artifacts
+
+Completed the remaining handoff lifecycle verification items from the prior engineering priorities. This increment changes tests only; handoff runtime logic and database schema are unchanged.
+
+- Added a resumed-run membership regression test. After a handoff is created, the saved workflow removes one selected recipient while a stale execution checkpoint still contains the old participant list. The removed recipient no longer sees the handoff in repository listings and is denied by the authorization path. The source owner and another recipient who was explicitly selected retain access.
+- Added a PostgreSQL concurrency integration test using two independent sessions released together. Both requests publish the same product revision to the same recipient set. The source-product row lock serializes the calls: one request creates the snapshot, the second reuses it as `already_shared`, and the database contains exactly one manifest and one shared repository for that publication.
+- Added a maximum-size boundary test. A source product containing `MAX_PRODUCT_FILES - 1` files is accepted with its reserved manifest, resulting in the maximum supported shared-file count. The test verifies every copied file's size and SHA-256 and keeps the complete snapshot within the 3 MB repository bound. A source product at `MAX_PRODUCT_FILES` is rejected because the required manifest would exceed the shared-repository file-count cap.
+- The PostgreSQL concurrency test is skipped when `CI_POSTGRES_TEST_URL` is not configured; the full CI backend job supplies that variable and executed the test successfully.
+- No runtime code, schema migration, new table, provider connection, external account, customer contact, publication, payment or deployment was added or performed.
+
+### Verification
+
+- Exact code head [`492612e`](https://github.com/ldc902/AI-ecosystem/commit/492612ebfe561ea8fa8837ac1a2c63f2049a929d) passed push workflow [#51788761721](https://github.com/ldc902/AI-ecosystem/actions/runs/51788761721): backend **1,455 passed, 6 warnings in 56.54 seconds**. Both PostgreSQL concurrency and the artifact-boundary test passed.
+- The same exact head passed full five-job PR workflow [#51788767010](https://github.com/ldc902/AI-ecosystem/actions/runs/51788767010): backend **1,455 passed, 6 warnings in 68.71 seconds**; frontend type-check/production/Docker/API smoke, sandbox policy, and DNS-pinned public-browser/no-direct-egress checks all passed.
+- Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; this work is not merged or deployed. Passing CI is not evidence of production readiness or received revenue.
+
 ## Next engineering priorities
 
-1. Extend handoff lifecycle testing to membership changes during resumed runs, concurrent publication of the same revision and larger bounded artifacts; owner-authorized recipient revocation is now implemented.
-2. Close provider/OAuth/MCP/OpenAPI setup gaps with real credentials and repeatable owner-authorized end-to-end checks.
-3. Validate supervised review/revision, durable recovery, private/shared repository boundaries and bounded delegation under realistic multi-agent load.
+1. Close provider/OAuth/MCP/OpenAPI setup gaps with real credentials and repeatable owner-authorized end-to-end checks.
+2. Validate supervised review/revision, durable recovery, private/shared repository boundaries and bounded delegation under realistic multi-agent load.
+3. Complete production infrastructure, observability, secret management, backups and restore drills, retention and load/concurrency validation.
 4. Demonstrate an owner-authorized delivery-to-reconciled-payment path before claiming revenue or enabling unattended external actions.
