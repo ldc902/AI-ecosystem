@@ -4,7 +4,7 @@
 **Active branch:** `eco45`  
 **Base branch:** `main`  
 **Base revision:** `d3d126b06947a466c59bb6b853ef632149ad9f75`  
-**Implementation head covered by this status:** `550b4c567a4f5c16b8c617e2b7b7866c761fe0a5`
+**Implementation head covered by this status:** `e46f4b067c5e46efdc91e3dea978e5399207242e`
 
 This is the single current progress record. The mandatory [owner directive](direct-instructions-from-the-owner.md) is preserved unchanged and remains authoritative. Earlier dated progress entries have been consolidated into this current status; the full implementation history remains available in Git. The `docs/` directory contains only the owner directive and this canonical progress record.
 
@@ -167,6 +167,29 @@ The connector permission editor now has a confirmation-protected **Revoke all ac
 - Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against main. It has not been merged or deployed.
 
 CI success demonstrates only the checks actually run. A configured provider is not proof that inference succeeds; a catalogue entry is not proof of authorization; a prototype or interested prospect is not a customer; an agreement or invoice is not received cash. Only trusted, reconciled ledger evidence establishes received income. No production-readiness, live customer, received revenue or deployment claim is made here.
+## Portable product revision manifests for run exports
+
+**Implementation commit:** [e46f4b0](https://github.com/ldc902/AI-ecosystem/commit/e46f4b067c5e46efdc91e3dea978e5399207242e)
+
+Run deliverables now package a separate JSON manifest for every saved digital product under `metadata/product-manifests/`. The export includes:
+
+- A stable SHA-256 fingerprint for the exact stored product revision, using `sha256-canonical-json-v1`.
+- A per-file manifest with the relative source path, ZIP path, media type, uncompressed byte count, SHA-256 checksum and text/binary storage encoding.
+- The canonical representation rules needed to reproduce the same source fingerprint after extracting the ZIP. Binary files are reconstructed using the product store's prefix-plus-standard-Base64 representation; text files are reconstructed as UTF-8.
+- The same revision fingerprint in the root run manifest, linked to the portable product manifest.
+
+The handoff and export paths now call one shared `product_revision_sha256` helper. This prevents the independently reviewed read-only snapshot and the owner-downloaded package from silently using different revision-hash algorithms. The new regression reconstructs the exact mixed text/binary source tree from the ZIP, verifies every file's size and checksum, and confirms that the reconstructed fingerprint matches both product-manifest and run-manifest metadata.
+
+The ZIP continues to exclude connector credentials, raw tool-action arguments, resumable execution checkpoints and external asset URLs. No database migration, new permission, external provider action, publication, purchase, payment or deployment was introduced.
+
+**Exact-head verification for `e46f4b067c5e46efdc91e3dea978e5399207242e`:**
+
+- Push workflow [#51832998954](https://github.com/ldc902/AI-ecosystem/actions/runs/51832998954): completed successfully. Backend **1,493 passed, 6 warnings in 59.11 seconds**. Frontend, browser and sandbox jobs were skipped by the changed-component filter because this commit changed backend files only.
+- Pull-request workflow [#51833003467](https://github.com/ldc902/AI-ecosystem/actions/runs/51833003467): **all five jobs succeeded**. Backend **1,493 passed, 6 warnings in 65.91 seconds**; SQLite/PostgreSQL migrations and recovery passed; the isolated sandbox policy checks passed; the real orchestrator-to-sandbox-worker product round trip passed (**1 test in 5.29 seconds**); restricted-egress public-browser checks passed; and frontend type-check, production build, runtime/API and standalone-container checks passed.
+- The focused product-export regression passed in the backend suite. The independent builder/reviewer/revision regression also remained green.
+
+The owner directive remains unchanged. The `docs/` directory still contains exactly the directive and this single canonical progress record. Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; it is not merged or deployed. These tests verify package construction and integrity, not buyer acceptance, a live product publication or received revenue.
+
 ## Remaining production gates
 
 1. Configure real model providers and required integrations, then explicitly verify live credentials and permission grants against the services actually enabled.
