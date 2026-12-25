@@ -10,6 +10,7 @@ import json
 import re
 import time
 from datetime import datetime, timezone
+from uuid import uuid4
 from types import SimpleNamespace
 from typing import Any
 
@@ -119,8 +120,6 @@ def _mcp_headers(integration: IntegrationConnection) -> dict[str, str]:
 
 async def _verify_google(
     session: AsyncSession,
-    integration: IntegrationConnection,
-    access: AgentIntegrationAccess,
     allowed_reads: set[str],
 ) -> dict[str, Any]:
     required_operations = {"search_gmail", "search_drive"}
@@ -204,7 +203,8 @@ async def verify_agent_connector(
                 operations, allowed_reads = _allowed_read_operations(integration, access)
                 if is_google_workspace_oauth_integration(integration):
                     audit_method = "GET"
-                    result = await _verify_google(session, integration, access, allowed_reads)
+                    audit_operation = "search_gmail_and_drive"
+                    result = await _verify_google(session, allowed_reads)
                 elif is_github_oauth_integration(integration):
                     audit_operation = "check_connection"
                     if audit_operation not in allowed_reads:
@@ -237,6 +237,7 @@ async def verify_agent_connector(
                                 }
                 elif str(integration.connector_type or "").lower() == "mcp":
                     audit_method = "MCP"
+                    audit_operation = "initialize_and_tools_list"
                     audit_path = "/initialize-and-tools-list"
                     saved_tools = {
                         str(item.get("name")): item
@@ -339,7 +340,7 @@ async def verify_agent_connector(
     integration.last_health_check_at = checked_at
     integration.last_health_error = None if status == "verified" else code[:500]
     action = AgentToolAction(
-        id=__import__("uuid").uuid4().__str__(),
+        id=str(uuid4()),
         run_id=None,
         agent_id=agent.id,
         agent_name=agent.name,
