@@ -5,7 +5,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app import agent_tool_preflight
-from app.models import Agent, AgentExecution, AgentToolAction, Base, Provider, RunRecord
+from app.models import (
+    Agent, AgentExecution, AgentIntegrationAccess, AgentToolAction, Base,
+    IntegrationConnection, Provider, RunRecord,
+)
 
 
 def _database():
@@ -343,6 +346,199 @@ def test_all_agent_tool_preflight_isolates_unexpected_agent_errors(monkeypatch):
             assert failed["code"] == "agent_tool_preflight_internal_error"
             assert failed["error_type"] == "RuntimeError"
             assert "private orchestration diagnostic detail" not in str(result)
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_integration_readiness_reports_read_access_without_implicitly_granting_writes():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with sessions() as session:
+            session.add_all([
+                _agent(),
+                IntegrationConnection(
+                    id="mcp-readiness",
+                    name="Project MCP",
+                    base_url="https://mcp.example.com/mcp",
+                    remote_url="https://mcp.example.com/mcp",
+                    connector_type="mcp",
+                    mcp_tools=[
+                        {
+                            "name": "list_projects",
+                            "description": "List projects",
+                            "annotations": {"readOnlyHint": True},
+                            "input_schema": {"type": "object", "properties": {}},
+                        },
+                        {
+                            "name": "create_project",
+                            "description": "Create a project",
+                            "annotations": {},
+                            "input_schema": {"type": "object", "properties": {}},
+                        },
+                    ],
+                    connection_status="connected",
+                    auth_type="none",
+                    enabled=True,
+                ),
+                AgentIntegrationAccess(
+                    id="mcp-readiness-access",
+                    agent_id="tool-preflight-agent",
+                    integration_id="mcp-readiness",
+                    allowed_operations=["list_projects", "create_project"],
+                    allowed_write_operations=[],
+                    allow_write=False,
+                    permissions_initialized=True,
+                ),
+            ])
+            await session.commit()
+
+            result = await agent_tool_preflight.summarize_agent_integration_readiness(
+                session,
+                agent_id="tool-preflight-agent",
+            )
+
+            assert result["status"] == "ready"
+            assert result["integration_count"] == 1
+            item = result["integrations"][0]
+            assert item["readiness_status"] == "ready"
+            assert item["authorized_read_operation_count"] == 1
+            assert item["authorized_write_operation_count"] == 0
+            assert item["write_operations_requiring_owner_grant_count"] == 1
+            assert item["read_operation_ids"] == ["list_projects"]
+            assert item["write_operation_ids"] == []
+            assert result["external_connectivity_tested"] is False
+            assert result["write_actions_executed"] is False
+            assert result["credential_material_returned"] is False
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_integration_readiness_blocks_missing_api_credentials():
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        spec = {
+            "openapi": "3.0.1",
+            "info": {"title": "Catalog", "version": "1.0"},
+            "paths": {
+                "/items": {
+                    "get": {
+                        "operationId": "list_items",
+                        "summary": "List items",
+                        "responses": {"200": {"description": "OK"}},
+                    }
+                }
+            },
+        }
+        async with sessions() as session:
+            session.add_all([
+                _agent(),
+                IntegrationConnection(
+                    id="openapi-readiness",
+                    name="Catalog API",
+                    base_url="https://catalog.example.com",
+                    connector_type="openapi",
+                    openapi_spec=spec,
+                    auth_type="api_key",
+                    credential_encrypted=None,
+                    connection_status="connected",
+                    enabled=True,
+                ),
+                AgentIntegrationAccess(
+                    id="openapi-readiness-access",
+                    agent_id="tool-preflight-agent",
+                    integration_id="openapi-readiness",
+                    allowed_operations=["list_items"],
+                    allowed_write_operations=[],
+                    allow_write=False,
+                    permissions_initialized=True,
+                ),
+            ])
+            await session.commit()
+
+            result = await agent_tool_preflight.summarize_agent_integration_readiness(
+                session,
+                agent_id="tool-preflight-agent",
+            )
+
+            assert result["status"] == "blocked"
+            item = result["integrations"][0]
+            assert item["credential_state"] == "missing"
+            assert "credential_missing" in item["blockers"]
+            assert item["authorized_read_operation_count"] == 1
+            assert item["readiness_status"] == "blocked"
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_integration_readiness_never_exposes_unreadable_credential_details(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        def fail_decrypt(_value):
+            raise ValueError("secret ciphertext internals")
+
+        monkeypatch.setattr(agent_tool_preflight, "decrypt_secret", fail_decrypt)
+        spec = {
+            "openapi": "3.0.1",
+            "info": {"title": "Catalog", "version": "1.0"},
+            "paths": {
+                "/items": {
+                    "get": {
+                        "operationId": "list_items",
+                        "summary": "List items",
+                        "responses": {"200": {"description": "OK"}},
+                    }
+                }
+            },
+        }
+        async with sessions() as session:
+            session.add_all([
+                _agent(),
+                IntegrationConnection(
+                    id="openapi-unreadable",
+                    name="Protected Catalog API",
+                    base_url="https://catalog.example.com",
+                    connector_type="openapi",
+                    openapi_spec=spec,
+                    auth_type="api_key",
+                    credential_encrypted="encrypted-test-value",
+                    connection_status="connected",
+                    enabled=True,
+                ),
+                AgentIntegrationAccess(
+                    id="openapi-unreadable-access",
+                    agent_id="tool-preflight-agent",
+                    integration_id="openapi-unreadable",
+                    allowed_operations=["list_items"],
+                    allowed_write_operations=[],
+                    allow_write=False,
+                    permissions_initialized=True,
+                ),
+            ])
+            await session.commit()
+
+            result = await agent_tool_preflight.summarize_agent_integration_readiness(
+                session,
+                agent_id="tool-preflight-agent",
+            )
+
+            assert result["status"] == "blocked"
+            assert result["integrations"][0]["credential_state"] == "unreadable"
+            assert "credential_unreadable" in result["integrations"][0]["blockers"]
+            assert "secret ciphertext internals" not in str(result)
+            assert "encrypted-test-value" not in str(result)
+
         await engine.dispose()
 
     asyncio.run(scenario())
