@@ -15124,21 +15124,35 @@ def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_ro
 
     class ProductHandoffReviewLLM(StubLLM):
         def __init__(self):
-            review_response = (
+            self.revision_review_response = (
                 "Review decision: REVISE\n"
                 "Strengths: The product source and test file were saved, and the named reviewer inspected a revision-pinned copy.\n"
                 "Acceptance criteria assessment: The task requested a working quiz with correct and incorrect answer feedback. The incorrect-answer path does not meet that requirement.\n"
                 "Evidence reviewed: The independent reviewer read app.js, app.test.js, and the immutable handoff manifest at the recorded SHA-256 revision.\n"
-                "Findings and evidence gaps: app.js line 1 returns 'Correct!' for both correct and incorrect answers. The test file expects 'Try again!' for incorrect answers.\n"
+                "Findings and evidence gaps: app.js line 1 returns 'Correct!' for both correct and incorrect answers. The test file expects 'Try again.' for incorrect answers.\n"
                 "Required changes: Product Builder must correct the incorrect-answer branch and rerun the product behavior test against the revised artifact.\n"
                 "User-facing caveats: The snapshot is read-only. No external publication or user-facing deployment occurred.\n"
                 f"Responsible agent IDs: {builder_id}"
             )
-            super().__init__(review_response=review_response)
+            self.approval_review_response = (
+                "Review decision: APPROVE\n"
+                "Strengths: The builder corrected the wrong-answer branch and reran the behavior test successfully.\n"
+                "Acceptance criteria assessment: Met. The updated implementation returns 'Correct!' for a correct answer and 'Try again.' for a wrong answer.\n"
+                "Evidence reviewed: Independent QA read the updated app.js, app.test.js and the new immutable handoff manifest; server-side evidence confirms each read matches the updated snapshot revision.\n"
+                "Findings and evidence gaps: No outstanding defect was found in the reviewed quiz feedback behavior.\n"
+                "Required changes: None.\n"
+                "User-facing caveats: The revised product remains private; no publication or deployment occurred."
+            )
+            super().__init__(review_response=self.revision_review_response)
             self.turns_by_agent = {}
             self.review_context = None
+            self.review_contexts = []
+            self.review_count = 0
             self.snapshot_evidence = None
+            self.revision_snapshot_evidence = None
             self.handoff_result = None
+            self.second_handoff_result = None
+            self.product_id = None
 
         @staticmethod
         def result(calls):
@@ -15186,14 +15200,12 @@ def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_ro
             if (agent.config or {}).get("ecosystem_system_agent") == "workflow_reviewer":
                 if prompt == "Review the workflow result now. Do not execute tools.":
                     self.review_context = list(context or [])
+                    self.review_contexts.append(self.review_context)
                     candidate = self.one_match(
                         self.review_context,
                         lambda item: item[0] == "Candidate deliverable",
                         "supervisor candidate deliverable",
                     )[1]
-                    assert "Independent QA review: REVISE" in candidate
-                    assert "app.js line 1" in candidate
-                    assert self.handoff_result["artifact_revision_sha256"] in candidate
                     inspection_evidence = self.one_match(
                         self.review_context,
                         lambda item: item[0] == "Server-verified product handoff inspection evidence",
@@ -15204,9 +15216,21 @@ def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_ro
                     assert "app.js" in inspection_evidence
                     assert "app.test.js" in inspection_evidence
                     assert HANDOFF_MANIFEST_PATH in inspection_evidence
+                    self.review_count += 1
+                    if self.review_count == 1:
+                        assert "Independent QA review: REVISE" in candidate
+                        assert "app.js line 1" in candidate
+                        assert self.handoff_result["artifact_revision_sha256"] in candidate
+                        assert self.handoff_result["artifact_revision_sha256"] in inspection_evidence
+                        assert self.handoff_result["snapshot_sha256"] in inspection_evidence
+                        return self.revision_review_response
+                    assert self.review_count == 2
+                    assert "Independent QA review: APPROVE" in candidate
+                    assert self.second_handoff_result["artifact_revision_sha256"] in candidate
+                    assert self.second_handoff_result["artifact_revision_sha256"] in inspection_evidence
+                    assert self.second_handoff_result["snapshot_sha256"] in inspection_evidence
                     assert self.handoff_result["artifact_revision_sha256"] in inspection_evidence
-                    assert self.handoff_result["snapshot_sha256"] in inspection_evidence
-                    return self.review_response
+                    return self.approval_review_response
             return await super().complete(
                 agent=agent,
                 provider=provider,
@@ -15259,34 +15283,110 @@ def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_ro
                         lambda item: item.get("success") is True and item.get("product_id"),
                         "created product tool result",
                     )
+                    self.product_id = product["product_id"]
                     return self.result({
                         "id": "handoff-reviewable-quiz",
                         "name": "workspace_group_repository_operation",
                         "arguments": json.dumps({
                             "operation": "handoff_product_snapshot",
-                            "product_id": product["product_id"],
+                            "product_id": self.product_id,
                             "recipient_agent_ids": [reviewer_id],
                             "name": "Reviewable Quiz MVP review snapshot",
                         }),
                     })
-                handoff = self.one_match(
-                    outputs,
-                    lambda item: item.get("status") == "shared"
-                    and item.get("read_only_snapshot") is True,
-                    "immutable product handoff result",
-                )
-                self.handoff_result = handoff
-                return {
-                    "tool_calls": [],
-                    "content": (
-                        f"Created {product_name} and shared an immutable snapshot with Independent QA. "
-                        f"Snapshot revision: {handoff['artifact_revision_sha256']}."
-                    ),
-                    "assistant_message": {
-                        "role": "assistant",
-                        "content": "The product source was created and the exact revision was handed off for independent review.",
-                    },
-                }
+                if turn == 3:
+                    handoff = self.one_match(
+                        outputs,
+                        lambda item: item.get("status") == "shared"
+                        and item.get("read_only_snapshot") is True,
+                        "initial immutable product handoff result",
+                    )
+                    self.handoff_result = handoff
+                    return {
+                        "tool_calls": [],
+                        "content": (
+                            f"Created {product_name} and shared an immutable snapshot with Independent QA. "
+                            f"Snapshot revision: {handoff['artifact_revision_sha256']}."
+                        ),
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": "The product source was created and the exact revision was handed off for independent review.",
+                        },
+                    }
+                if turn == 4:
+                    assert self.product_id
+                    return self.result({
+                        "id": "revise-the-same-private-product",
+                        "name": "create_or_update_workspace_product",
+                        "arguments": json.dumps({
+                            "product_id": self.product_id,
+                            "name": product_name,
+                            "description": "The corrected quiz product after independent QA feedback.",
+                            "files": {
+                                "app.js": (
+                                    "function feedbackFor(answer){return answer==='correct'?'Correct!':'Try again.';}\n"
+                                    "module.exports={feedbackFor};\n"
+                                ),
+                            },
+                        }),
+                    })
+                if turn == 5:
+                    updated_product = self.one_match(
+                        outputs,
+                        lambda item: item.get("success") is True
+                        and item.get("product_id") == self.product_id,
+                        "updated original private product",
+                    )
+                    assert updated_product["file_count"] == 3
+                    return self.result({
+                        "id": "verify-revised-quiz-behavior",
+                        "name": "run_workspace_product_check",
+                        "arguments": json.dumps({
+                            "product_id": self.product_id,
+                            "action": "node_run",
+                            "path": "app.test.js",
+                        }),
+                    })
+                if turn == 6:
+                    check = self.one_match(
+                        outputs,
+                        lambda item: item.get("action") == "node_run"
+                        and item.get("status") == "passed",
+                        "passing behavior check for revised product",
+                    )
+                    assert "Quiz feedback behavior checks passed." in check.get("stdout", "")
+                    return self.result({
+                        "id": "handoff-corrected-quiz-revision",
+                        "name": "workspace_group_repository_operation",
+                        "arguments": json.dumps({
+                            "operation": "handoff_product_snapshot",
+                            "product_id": self.product_id,
+                            "recipient_agent_ids": [reviewer_id],
+                            "name": "Reviewable Quiz MVP revised review snapshot",
+                        }),
+                    })
+                if turn == 7:
+                    handoff = self.one_match(
+                        outputs,
+                        lambda item: item.get("status") == "shared"
+                        and item.get("read_only_snapshot") is True,
+                        "revised immutable product handoff result",
+                    )
+                    self.second_handoff_result = handoff
+                    assert handoff["artifact_revision_sha256"] != self.handoff_result["artifact_revision_sha256"]
+                    return {
+                        "tool_calls": [],
+                        "content": (
+                            f"Updated the same private product {product_name}, passed the quiz behavior test, "
+                            "and shared a second immutable revision with Independent QA. "
+                            f"Revision: {handoff['artifact_revision_sha256']}."
+                        ),
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": "The corrected private product is ready for a second independent review.",
+                        },
+                    }
+                raise AssertionError(f"Unexpected builder turn: {turn}")
 
             if agent.id == reviewer_id:
                 group_tool = self.one_match(
@@ -15301,18 +15401,27 @@ def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_ro
                         "name": "workspace_group_repository_operation",
                         "arguments": json.dumps({"operation": "list", "limit": 20}),
                     })
-                if turn == 2:
+                if turn in {2, 5}:
                     listing = self.one_match(
                         outputs,
                         lambda item: isinstance(item.get("repositories"), list),
                         "shared repository listing result",
                     )
-                    repository = self.one_match(
-                        listing["repositories"],
-                        lambda item: item.get("name") == "Reviewable Quiz MVP review snapshot",
-                        "named read-only product snapshot",
-                    )
-                    self.snapshot_repository_id = repository["repository_id"]
+                    if turn == 2:
+                        repository = self.one_match(
+                            listing["repositories"],
+                            lambda item: item.get("name") == "Reviewable Quiz MVP review snapshot",
+                            "initial read-only product snapshot",
+                        )
+                        self.snapshot_repository_id = repository["repository_id"]
+                    else:
+                        assert self.second_handoff_result
+                        repository = self.one_match(
+                            listing["repositories"],
+                            lambda item: item.get("repository_id") == self.second_handoff_result["repository_id"],
+                            "revised read-only product snapshot",
+                        )
+                        self.revision_snapshot_repository_id = repository["repository_id"]
                     visible_files = {item["path"] for item in repository["files"]}
                     assert {
                         "README.md",
@@ -15320,36 +15429,39 @@ def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_ro
                         "app.test.js",
                         HANDOFF_MANIFEST_PATH,
                     } <= visible_files
+                    selected_repository_id = repository["repository_id"]
                     return self.result([
                         {
-                            "id": "read-review-app",
+                            "id": f"read-review-app-{turn}",
                             "name": "workspace_group_repository_operation",
                             "arguments": json.dumps({
                                 "operation": "read_file",
-                                "repository_id": self.snapshot_repository_id,
+                                "repository_id": selected_repository_id,
                                 "path": "app.js",
                             }),
                         },
                         {
-                            "id": "read-review-tests",
+                            "id": f"read-review-tests-{turn}",
                             "name": "workspace_group_repository_operation",
                             "arguments": json.dumps({
                                 "operation": "read_file",
-                                "repository_id": self.snapshot_repository_id,
+                                "repository_id": selected_repository_id,
                                 "path": "app.test.js",
                             }),
                         },
                         {
-                            "id": "read-review-manifest",
+                            "id": f"read-review-manifest-{turn}",
                             "name": "workspace_group_repository_operation",
                             "arguments": json.dumps({
                                 "operation": "read_file",
-                                "repository_id": self.snapshot_repository_id,
+                                "repository_id": selected_repository_id,
                                 "path": HANDOFF_MANIFEST_PATH,
                             }),
                         },
                     ])
 
+                if turn not in {3, 6}:
+                    raise AssertionError(f"Unexpected reviewer turn: {turn}")
                 app_source = self.one_match(
                     outputs,
                     lambda item: item.get("status") == "read" and item.get("path") == "app.js",
@@ -15366,28 +15478,52 @@ def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_ro
                     "complete handoff manifest read result",
                 )["content"]
                 manifest = json.loads(manifest_text)
-                self.snapshot_evidence = {
+                if turn == 3:
+                    self.snapshot_evidence = {
+                        "app_source": app_source,
+                        "test_source": test_source,
+                        "manifest": manifest,
+                    }
+                    assert "answer==='correct'?'Correct!':'Correct!'" in app_source
+                    assert "feedbackFor('wrong'),'Try again.'" in test_source
+                    assert manifest["read_only"] is True
+                    assert manifest["artifact_revision_sha256"] == self.handoff_result["artifact_revision_sha256"]
+                    assert manifest["file_count"] == 3
+                    return {
+                        "tool_calls": [],
+                        "content": (
+                            "Independent QA review: REVISE. The immutable handoff copy was inspected directly. "
+                            f"Evidence reviewed: app.js line 1 at revision {manifest['artifact_revision_sha256']} "
+                            "returns 'Correct!' for both answer values, while app.test.js expects 'Try again.' "
+                            "for a wrong answer. Required change: Product Builder must fix the wrong-answer branch "
+                            "and rerun the behavior test against the new revision."
+                        ),
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": "Independent QA found a reproducible source-level defect in the shared revision.",
+                        },
+                    }
+                self.revision_snapshot_evidence = {
                     "app_source": app_source,
                     "test_source": test_source,
                     "manifest": manifest,
                 }
-                assert "answer==='correct'?'Correct!':'Correct!'" in app_source
+                assert "answer==='correct'?'Correct!':'Try again.'" in app_source
                 assert "feedbackFor('wrong'),'Try again.'" in test_source
                 assert manifest["read_only"] is True
-                assert manifest["artifact_revision_sha256"] == self.handoff_result["artifact_revision_sha256"]
+                assert manifest["artifact_revision_sha256"] == self.second_handoff_result["artifact_revision_sha256"]
+                assert manifest["artifact_revision_sha256"] != self.handoff_result["artifact_revision_sha256"]
                 assert manifest["file_count"] == 3
                 return {
                     "tool_calls": [],
                     "content": (
-                        "Independent QA review: REVISE. The immutable handoff copy was inspected directly. "
-                        f"Evidence reviewed: app.js line 1 at revision {manifest['artifact_revision_sha256']} "
-                        "returns 'Correct!' for both answer values, while app.test.js expects 'Try again.' "
-                        "for a wrong answer. Required change: Product Builder must fix the wrong-answer branch "
-                        "and rerun the behavior test against the new revision."
+                        "Independent QA review: APPROVE. The revised immutable handoff copy was inspected directly. "
+                        f"Evidence reviewed: app.js now returns 'Try again.' for a wrong answer at revision {manifest['artifact_revision_sha256']}. "
+                        "The behavior test verifies both correct and incorrect feedback paths. No remaining defect was found."
                     ),
                     "assistant_message": {
                         "role": "assistant",
-                        "content": "Independent QA found a reproducible source-level defect in the shared revision.",
+                        "content": "Independent QA confirms the corrected product revision meets the reviewed criteria.",
                     },
                 }
 
@@ -15438,6 +15574,27 @@ def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_ro
             "Independently inspect the authorized read-only handoff snapshot for Reviewable Quiz MVP. "
             "Read the source files and provenance manifest, compare implementation behavior with its test, "
             "and report any concrete defect with file and line evidence. Do not modify the snapshot."
+        )
+        sandbox_calls = []
+
+        async def fake_product_sandbox(files, action, path):
+            sandbox_calls.append({
+                "files": dict(files),
+                "action": action,
+                "path": path,
+            })
+            return {
+                "status": "passed",
+                "exit_code": 0,
+                "stdout": "Quiz feedback behavior checks passed.",
+                "stderr": "",
+                "duration_ms": 9,
+                "action": action,
+            }
+
+        monkeypatch.setattr(
+            "app.orchestrator.run_product_sandbox",
+            fake_product_sandbox,
         )
         llm = ProductHandoffReviewLLM()
         async with sessions() as session:
@@ -15599,6 +15756,74 @@ def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_ro
             assert builder.id not in queued.execution_state["completed_agent_ids"]
             assert reviewer.id not in queued.execution_state["completed_agent_ids"]
 
+            resumed = await AgentOrchestrator(llm).execute(
+                session,
+                revised_request,
+                resume_run_id=run.id,
+            )
+            assert resumed.status == "awaiting_user_approval", resumed.result
+            assert llm.turns_by_agent == {builder.id: 7, reviewer.id: 6}
+            assert llm.review_count == 2
+            assert llm.second_handoff_result["status"] == "shared"
+            assert llm.second_handoff_result["recipient_agent_ids"] == [reviewer.id]
+            assert llm.second_handoff_result["artifact_revision_sha256"] != (
+                llm.handoff_result["artifact_revision_sha256"]
+            )
+            assert llm.revision_snapshot_evidence["manifest"]["artifact_revision_sha256"] == (
+                llm.second_handoff_result["artifact_revision_sha256"]
+            )
+            assert len(sandbox_calls) == 1
+            assert sandbox_calls[0]["action"] == "node_run"
+            assert "Try again." in sandbox_calls[0]["files"]["app.js"]
+
+            revised_product = await session.get(WorkspaceProduct, llm.product_id)
+            assert revised_product is not None
+            assert revised_product.created_by_agent_id == builder.id
+            assert "answer==='correct'?'Correct!':'Try again.'" in revised_product.files["app.js"]
+            assert _canonical_product_revision(revised_product.files) == (
+                llm.second_handoff_result["artifact_revision_sha256"]
+            )
+            revised_repository = await session.get(
+                WorkspaceRepository,
+                llm.second_handoff_result["repository_id"],
+            )
+            assert revised_repository is not None
+            assert revised_repository.agent_ids == [builder.id, reviewer.id]
+            old_snapshot_app = await session.scalar(
+                select(WorkspaceRepositoryFile).where(
+                    WorkspaceRepositoryFile.repository_id == repository.id,
+                    WorkspaceRepositoryFile.path == "app.js",
+                )
+            )
+            revised_snapshot_app = await session.scalar(
+                select(WorkspaceRepositoryFile).where(
+                    WorkspaceRepositoryFile.repository_id == revised_repository.id,
+                    WorkspaceRepositoryFile.path == "app.js",
+                )
+            )
+            assert old_snapshot_app is not None and revised_snapshot_app is not None
+            assert b"answer==='correct'?'Correct!':'Correct!'" in bytes(old_snapshot_app.data)
+            assert b"answer==='correct'?'Correct!':'Try again.'" in bytes(revised_snapshot_app.data)
+
+            all_actions = list((await session.scalars(
+                select(AgentToolAction).where(AgentToolAction.run_id == run.id)
+            )).all())
+            builder_handoffs = [
+                item for item in all_actions
+                if item.agent_id == builder.id
+                and item.tool_name == "workspace_group_repository_operation"
+                and item.operation_id == "handoff_product_snapshot"
+                and item.status == "executed"
+            ]
+            assert len(builder_handoffs) == 2
+            assert sandbox_calls[0]["files"]["app.js"] == revised_product.files["app.js"]
+            approval = await main_module.decide_run(
+                run.id,
+                RunDecision(approved=True),
+                session,
+            )
+            assert approval.status == "completed"
+            assert approval.execution_state is None
         await engine.dispose()
 
     asyncio.run(scenario())
