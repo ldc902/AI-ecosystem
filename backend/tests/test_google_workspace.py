@@ -447,3 +447,82 @@ def test_google_drive_repository_download_rejects_unsupported_files_before_downl
             None, account, "FILE_12345", max_bytes=300_000
         ))
     assert len(client.requests) == 1
+
+
+
+def test_owner_google_workspace_verification_uses_only_limited_read_gets_and_returns_no_account_data(monkeypatch):
+    account = _account()
+    requests = []
+
+    class ProbeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, **kwargs):
+            requests.append((url, kwargs))
+            return FakeResponse({"emailAddress": "private-owner@example.com"})
+
+    class Session:
+        committed = False
+
+        async def commit(self):
+            self.committed = True
+
+    session = Session()
+
+    async def cached_access_token(_session, _account):
+        return "cached-google-access-token"
+
+    monkeypatch.setattr(google, "get_google_access_token", cached_access_token)
+    monkeypatch.setattr(google.httpx, "AsyncClient", lambda **kwargs: ProbeClient())
+
+    result = asyncio.run(google.verify_google_workspace_connection(session, account))
+
+    assert result == {
+        "status": "verified",
+        "checks": {"gmail_read": 200, "drive_read": 200},
+        "token_refreshed": False,
+    }
+    assert session.committed is True
+    assert len(requests) == 2
+    assert requests[0][0] == google.GOOGLE_GMAIL_API + "/profile"
+    assert requests[1][0] == google.GOOGLE_DRIVE_API + "/about"
+    assert requests[1][1]["params"] == {"fields": "user(permissionId)"}
+    assert all(item[1]["headers"]["Authorization"] == "Bearer cached-google-access-token" for item in requests)
+    assert "private-owner@example.com" not in str(result)
+    assert all("GET" not in item[1] for item in requests)
+
+
+def test_owner_google_workspace_verification_reports_token_rotation_without_exposing_the_new_token(monkeypatch):
+    account = _account()
+    previous_expiry = account.token_expires_at
+
+    class ProbeClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url, **kwargs):
+            return FakeResponse({"private": "payload"})
+
+    class Session:
+        async def commit(self):
+            return None
+
+    async def refreshed_access_token(_session, saved_account):
+        saved_account.token_expires_at = previous_expiry + timedelta(hours=1)
+        return "new-secret-access-token"
+
+    monkeypatch.setattr(google, "get_google_access_token", refreshed_access_token)
+    monkeypatch.setattr(google.httpx, "AsyncClient", lambda **kwargs: ProbeClient())
+
+    result = asyncio.run(google.verify_google_workspace_connection(Session(), account))
+
+    assert result["token_refreshed"] is True
+    assert "new-secret-access-token" not in str(result)
+    assert "private" not in str(result)
