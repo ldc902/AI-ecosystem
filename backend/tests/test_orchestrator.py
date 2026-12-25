@@ -14964,6 +14964,26 @@ def test_completed_product_check_fingerprint_is_bound_to_its_saved_revision():
             "Create a still image, not a video.",
             False,
         ),
+        (
+            "generate_workspace_image",
+            "Create a still image, not a video.",
+            True,
+        ),
+        (
+            "generate_workspace_animation",
+            "Create an image, not an animation.",
+            False,
+        ),
+        (
+            "generate_workspace_animation",
+            "Create an animation, not a video.",
+            True,
+        ),
+        (
+            "generate_workspace_video",
+            "Create a video without an image.",
+            True,
+        ),
     ],
 )
 def test_native_generation_tools_require_matching_explicit_media_intent(
