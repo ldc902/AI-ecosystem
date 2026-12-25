@@ -16,7 +16,7 @@ import json
 import time
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import SessionLocal
@@ -77,7 +77,200 @@ def _failure(
     return result
 
 
-def _stored_credential_state(\n    integration: IntegrationConnection,\n    *,\n    providers_by_type: dict[str, Provider],\n    oauth_accounts_by_provider: dict[str, WorkspaceOAuthAccount],\n) -> str:\n    \"\"\"Check local credential availability without returning credential material.\"\"\"\n    connector_type = str(integration.connector_type or \"\").strip().lower()\n    auth_type = str(integration.auth_type or \"none\").strip().lower()\n\n    if connector_type == \"builtin\":\n        # Native service eligibility is computed from its provider configuration\n        # when the Tools inventory is synchronized.\n        return \"provider_backed\"\n    if is_google_workspace_oauth_integration(integration):\n        account = oauth_accounts_by_provider.get(\"google\")\n        if account is None:\n            return \"missing\"\n        try:\n            document = json.loads(decrypt_secret(account.credential_encrypted) or \"{}\")\n        except (ValueError, TypeError, RuntimeError):\n            return \"unreadable\"\n        return \"available\" if isinstance(document, dict) and document.get(\"refresh_token\") else \"incomplete\"\n    if is_github_oauth_integration(integration):\n        provider = providers_by_type.get(\"github\")\n        if provider is None or not provider.enabled or not provider.api_key_encrypted:\n            return \"missing\"\n        try:\n            return \"available\" if decrypt_secret(provider.api_key_encrypted) else \"incomplete\"\n        except (ValueError, TypeError, RuntimeError):\n            return \"unreadable\"\n    if auth_type in {\"\", \"none\"}:\n        return \"not_required\"\n    if not integration.credential_encrypted:\n        return \"missing\"\n    try:\n        return \"available\" if decrypt_secret(integration.credential_encrypted) else \"incomplete\"\n    except (ValueError, TypeError, RuntimeError):\n        return \"unreadable\"\n\n\nasync def summarize_agent_integration_readiness(\n    session: AsyncSession,\n    *,\n    agent_id: str,\n    max_integrations: int = 100,\n) -> dict[str, Any]:\n    \"\"\"Report saved connector configuration and grants for one agent.\n\n    This is intentionally a local-only inventory check: it performs no network\n    requests, refreshes no tokens, changes no grants, and invokes no tool.\n    \"\"\"\n    if type(max_integrations) is not int or not 1 <= max_integrations <= 500:\n        raise ValueError(\"max_integrations must be an integer from 1 to 500\")\n\n    total_count = int(await session.scalar(\n        select(func.count(IntegrationConnection.id))\n    ) or 0)\n    integrations = list((await session.scalars(\n        select(IntegrationConnection)\n        .order_by(IntegrationConnection.name.asc(), IntegrationConnection.id.asc())\n        .limit(max_integrations)\n    )).all())\n    if not integrations:\n        return {\n            \"status\": \"none_configured\",\n            \"assessment_scope\": \"saved_configuration_and_agent_grants_only\",\n            \"external_connectivity_tested\": False,\n            \"write_actions_executed\": False,\n            \"credential_material_returned\": False,\n            \"integration_count\": 0,\n            \"ready_count\": 0,\n            \"blocked_count\": 0,\n            \"has_more_integrations\": total_count > 0,\n            \"integrations\": [],\n            \"message\": \"No connector records are configured for this agent's workspace.\",\n        }\n\n    access_rows = list((await session.scalars(\n        select(AgentIntegrationAccess).where(\n            AgentIntegrationAccess.agent_id == agent_id,\n            AgentIntegrationAccess.integration_id.in_([item.id for item in integrations]),\n        )\n    )).all())\n    access_by_integration = {item.integration_id: item for item in access_rows}\n    provider_rows = list((await session.scalars(select(Provider))).all())\n    providers_by_type = {\n        str(item.provider_type or \"\").strip().lower(): item\n        for item in provider_rows\n    }\n    oauth_rows = list((await session.scalars(select(WorkspaceOAuthAccount))).all())\n    oauth_accounts_by_provider = {\n        str(item.provider or \"\").strip().lower(): item\n        for item in oauth_rows\n    }\n\n    reports: list[dict[str, Any]] = []\n    for integration in integrations:\n        reasons: list[str] = []\n        try:\n            operations = integration_operation_details(integration)\n        except (TypeError, ValueError, RuntimeError):\n            operations = []\n            reasons.append(\"connector_configuration_invalid\")\n\n        access = access_by_integration.get(integration.id)\n        allowed = set(access.allowed_operations or []) if access is not None else set()\n        allowed_write = set(access.allowed_write_operations or []) if access is not None else set()\n        allow_all_operations = \"*\" in allowed\n        allow_all_writes = \"*\" in allowed_write\n        authorized_reads = [\n            item[\"operation_id\"]\n            for item in operations\n            if item.get(\"permission\") == \"read\"\n            and (allow_all_operations or item[\"operation_id\"] in allowed)\n        ]\n        authorized_writes = [\n            item[\"operation_id\"]\n            for item in operations\n            if item.get(\"permission\") != \"read\"\n            and access is not None\n            and bool(access.allow_write)\n            and (allow_all_operations or item[\"operation_id\"] in allowed)\n            and (allow_all_writes or item[\"operation_id\"] in allowed_write)\n        ]\n        unapproved_writes = [\n            item[\"operation_id\"]\n            for item in operations\n            if item.get(\"permission\") != \"read\"\n            and (allow_all_operations or item[\"operation_id\"] in allowed)\n            and item[\"operation_id\"] not in authorized_writes\n        ]\n\n        credential_state = _stored_credential_state(\n            integration,\n            providers_by_type=providers_by_type,\n            oauth_accounts_by_provider=oauth_accounts_by_provider,\n        )\n        if not integration.enabled:\n            reasons.append(\"integration_disabled\")\n        if str(integration.connection_status or \"\").lower() != \"connected\":\n            reasons.append(\"connection_not_confirmed\")\n        if not operations:\n            reasons.append(\"no_supported_operations_discovered\")\n        if access is None or not allowed:\n            reasons.append(\"agent_operations_not_granted\")\n        if credential_state in {\"missing\", \"incomplete\", \"unreadable\"}:\n            reasons.append(\"credential_\" + credential_state)\n        if not authorized_reads and not authorized_writes:\n            reasons.append(\"no_authorized_operations_available\")\n\n        unique_reasons = list(dict.fromkeys(reasons))\n        reports.append({\n            \"integration_id\": integration.id,\n            \"name\": integration.name,\n            \"connector_type\": integration.connector_type,\n            \"enabled\": bool(integration.enabled),\n            \"connection_status\": integration.connection_status,\n            \"credential_state\": credential_state,\n            \"operation_count\": len(operations),\n            \"authorized_read_operation_count\": len(authorized_reads),\n            \"authorized_write_operation_count\": len(authorized_writes),\n            \"write_operations_requiring_owner_grant_count\": len(unapproved_writes),\n            \"read_operation_ids\": authorized_reads[:50],\n            \"write_operation_ids\": authorized_writes[:50],\n            \"readiness_status\": \"ready\" if not unique_reasons else \"blocked\",\n            \"blockers\": unique_reasons,\n        })\n\n    ready_count = sum(item[\"readiness_status\"] == \"ready\" for item in reports)\n    blocked_count = len(reports) - ready_count\n    status = \"ready\" if blocked_count == 0 else \"partial\" if ready_count else \"blocked\"\n    return {\n        \"status\": status,\n        \"assessment_scope\": \"saved_configuration_and_agent_grants_only\",\n        \"external_connectivity_tested\": False,\n        \"write_actions_executed\": False,\n        \"credential_material_returned\": False,\n        \"integration_count\": len(reports),\n        \"ready_count\": ready_count,\n        \"blocked_count\": blocked_count,\n        \"has_more_integrations\": total_count > len(reports),\n        \"integrations\": reports,\n        \"message\": (\n            \"Every listed connector has saved configuration and at least one authorized operation. \"\n            \"Remote service reachability is not tested.\"\n            if status == \"ready\"\n            else \"Review the per-connector blockers before relying on external tool access. \"\n            \"This local-only report does not test remote service reachability.\"\n        ),\n    }\n\n\nasync def run_agent_tool_preflight(
+def _stored_credential_state(
+    integration: IntegrationConnection,
+    *,
+    providers_by_type: dict[str, Provider],
+    oauth_accounts_by_provider: dict[str, WorkspaceOAuthAccount],
+) -> str:
+    \"\"\"Check local credential availability without returning credential material.\"\"\"
+    connector_type = str(integration.connector_type or \"\").strip().lower()
+    auth_type = str(integration.auth_type or \"none\").strip().lower()
+
+    if connector_type == \"builtin\":
+        # Native service eligibility is computed from its provider configuration
+        # when the Tools inventory is synchronized.
+        return \"provider_backed\"
+    if is_google_workspace_oauth_integration(integration):
+        account = oauth_accounts_by_provider.get(\"google\")
+        if account is None:
+            return \"missing\"
+        try:
+            document = json.loads(decrypt_secret(account.credential_encrypted) or \"{}\")
+        except (ValueError, TypeError, RuntimeError):
+            return \"unreadable\"
+        return \"available\" if isinstance(document, dict) and document.get(\"refresh_token\") else \"incomplete\"
+    if is_github_oauth_integration(integration):
+        provider = providers_by_type.get(\"github\")
+        if provider is None or not provider.enabled or not provider.api_key_encrypted:
+            return \"missing\"
+        try:
+            return \"available\" if decrypt_secret(provider.api_key_encrypted) else \"incomplete\"
+        except (ValueError, TypeError, RuntimeError):
+            return \"unreadable\"
+    if auth_type in {\"\", \"none\"}:
+        return \"not_required\"
+    if not integration.credential_encrypted:
+        return \"missing\"
+    try:
+        return \"available\" if decrypt_secret(integration.credential_encrypted) else \"incomplete\"
+    except (ValueError, TypeError, RuntimeError):
+        return \"unreadable\"
+
+
+async def summarize_agent_integration_readiness(
+    session: AsyncSession,
+    *,
+    agent_id: str,
+    max_integrations: int = 100,
+) -> dict[str, Any]:
+    \"\"\"Report saved connector configuration and grants for one agent.
+
+    This is intentionally a local-only inventory check: it performs no network
+    requests, refreshes no tokens, changes no grants, and invokes no tool.
+    \"\"\"
+    if type(max_integrations) is not int or not 1 <= max_integrations <= 500:
+        raise ValueError(\"max_integrations must be an integer from 1 to 500\")
+
+    total_count = int(await session.scalar(
+        select(func.count(IntegrationConnection.id))
+    ) or 0)
+    integrations = list((await session.scalars(
+        select(IntegrationConnection)
+        .order_by(IntegrationConnection.name.asc(), IntegrationConnection.id.asc())
+        .limit(max_integrations)
+    )).all())
+    if not integrations:
+        return {
+            \"status\": \"none_configured\",
+            \"assessment_scope\": \"saved_configuration_and_agent_grants_only\",
+            \"external_connectivity_tested\": False,
+            \"write_actions_executed\": False,
+            \"credential_material_returned\": False,
+            \"integration_count\": 0,
+            \"ready_count\": 0,
+            \"blocked_count\": 0,
+            \"has_more_integrations\": total_count > 0,
+            \"integrations\": [],
+            \"message\": \"No connector records are configured for this agent's workspace.\",
+        }
+
+    access_rows = list((await session.scalars(
+        select(AgentIntegrationAccess).where(
+            AgentIntegrationAccess.agent_id == agent_id,
+            AgentIntegrationAccess.integration_id.in_([item.id for item in integrations]),
+        )
+    )).all())
+    access_by_integration = {item.integration_id: item for item in access_rows}
+    provider_rows = list((await session.scalars(select(Provider))).all())
+    providers_by_type = {
+        str(item.provider_type or \"\").strip().lower(): item
+        for item in provider_rows
+    }
+    oauth_rows = list((await session.scalars(select(WorkspaceOAuthAccount))).all())
+    oauth_accounts_by_provider = {
+        str(item.provider or \"\").strip().lower(): item
+        for item in oauth_rows
+    }
+
+    reports: list[dict[str, Any]] = []
+    for integration in integrations:
+        reasons: list[str] = []
+        try:
+            operations = integration_operation_details(integration)
+        except (TypeError, ValueError, RuntimeError):
+            operations = []
+            reasons.append(\"connector_configuration_invalid\")
+
+        access = access_by_integration.get(integration.id)
+        allowed = set(access.allowed_operations or []) if access is not None else set()
+        allowed_write = set(access.allowed_write_operations or []) if access is not None else set()
+        allow_all_operations = \"*\" in allowed
+        allow_all_writes = \"*\" in allowed_write
+        authorized_reads = [
+            item[\"operation_id\"]
+            for item in operations
+            if item.get(\"permission\") == \"read\"
+            and (allow_all_operations or item[\"operation_id\"] in allowed)
+        ]
+        authorized_writes = [
+            item[\"operation_id\"]
+            for item in operations
+            if item.get(\"permission\") != \"read\"
+            and access is not None
+            and bool(access.allow_write)
+            and (allow_all_operations or item[\"operation_id\"] in allowed)
+            and (allow_all_writes or item[\"operation_id\"] in allowed_write)
+        ]
+        unapproved_writes = [
+            item[\"operation_id\"]
+            for item in operations
+            if item.get(\"permission\") != \"read\"
+            and (allow_all_operations or item[\"operation_id\"] in allowed)
+            and item[\"operation_id\"] not in authorized_writes
+        ]
+
+        credential_state = _stored_credential_state(
+            integration,
+            providers_by_type=providers_by_type,
+            oauth_accounts_by_provider=oauth_accounts_by_provider,
+        )
+        if not integration.enabled:
+            reasons.append(\"integration_disabled\")
+        if str(integration.connection_status or \"\").lower() != \"connected\":
+            reasons.append(\"connection_not_confirmed\")
+        if not operations:
+            reasons.append(\"no_supported_operations_discovered\")
+        if access is None or not allowed:
+            reasons.append(\"agent_operations_not_granted\")
+        if credential_state in {\"missing\", \"incomplete\", \"unreadable\"}:
+            reasons.append(\"credential_\" + credential_state)
+        if not authorized_reads and not authorized_writes:
+            reasons.append(\"no_authorized_operations_available\")
+
+        unique_reasons = list(dict.fromkeys(reasons))
+        reports.append({
+            \"integration_id\": integration.id,
+            \"name\": integration.name,
+            \"connector_type\": integration.connector_type,
+            \"enabled\": bool(integration.enabled),
+            \"connection_status\": integration.connection_status,
+            \"credential_state\": credential_state,
+            \"operation_count\": len(operations),
+            \"authorized_read_operation_count\": len(authorized_reads),
+            \"authorized_write_operation_count\": len(authorized_writes),
+            \"write_operations_requiring_owner_grant_count\": len(unapproved_writes),
+            \"read_operation_ids\": authorized_reads[:50],
+            \"write_operation_ids\": authorized_writes[:50],
+            \"readiness_status\": \"ready\" if not unique_reasons else \"blocked\",
+            \"blockers\": unique_reasons,
+        })
+
+    ready_count = sum(item[\"readiness_status\"] == \"ready\" for item in reports)
+    blocked_count = len(reports) - ready_count
+    status = \"ready\" if blocked_count == 0 else \"partial\" if ready_count else \"blocked\"
+    return {
+        \"status\": status,
+        \"assessment_scope\": \"saved_configuration_and_agent_grants_only\",
+        \"external_connectivity_tested\": False,
+        \"write_actions_executed\": False,
+        \"credential_material_returned\": False,
+        \"integration_count\": len(reports),
+        \"ready_count\": ready_count,
+        \"blocked_count\": blocked_count,
+        \"has_more_integrations\": total_count > len(reports),
+        \"integrations\": reports,
+        \"message\": (
+            \"Every listed connector has saved configuration and at least one authorized operation. \"
+            \"Remote service reachability is not tested.\"
+            if status == \"ready\"
+            else \"Review the per-connector blockers before relying on external tool access. \"
+            \"This local-only report does not test remote service reachability.\"
+        ),
+    }
+
+
+async def run_agent_tool_preflight(
     session: AsyncSession,
     *,
     agent_id: str | None = None,
