@@ -15395,13 +15395,13 @@ def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_ro
                     "shared repository tool definition",
                 )
                 assert "read-only snapshot" in group_tool["function"]["description"]
-                if turn == 1:
+                if turn in {1, 4}:
                     return self.result({
-                        "id": "list-review-snapshots",
+                        "id": f"list-review-snapshots-{turn}",
                         "name": "workspace_group_repository_operation",
                         "arguments": json.dumps({"operation": "list", "limit": 20}),
                     })
-                if turn in {2, 4}:
+                if turn in {2, 5}:
                     listing = self.one_match(
                         outputs,
                         lambda item: isinstance(item.get("repositories"), list),
