@@ -141,9 +141,10 @@ def test_product_handoff_creates_a_revision_pinned_subset_snapshot_and_keeps_sou
                 ).encode("utf-8")
             ).hexdigest()
             assert manifest["file_count"] == 2
-            assert manifest["files"][0]["sha256"] == hashlib.sha256(
-                by_path[manifest["files"][0]["path"]].data
-            ).hexdigest()
+            for entry in manifest["files"]:
+                assert entry["sha256"] == hashlib.sha256(
+                    by_path[entry["path"]].data
+                ).hexdigest()
             assert product.files == original_files
             assert "private_product_id" not in manifest
 
@@ -186,6 +187,37 @@ def test_product_handoff_creates_a_revision_pinned_subset_snapshot_and_keeps_sou
                 )
             assert blocked.value.status_code == 409
             assert by_path["README.md"].data.decode("utf-8") == original_files["README.md"]
+
+            # Editing the original creates a new immutable snapshot; the first
+            # handoff remains pinned to its exact original bytes and digest.
+            revised_files = {
+                **original_files,
+                "src/app.js": "export const version = 'two';\\n",
+            }
+            product.files = revised_files
+            await session.flush()
+            revised = await create_product_handoff_snapshot(
+                session,
+                **_handoff_args(owner, product, recipient, outsider, query),
+            )
+            assert revised["status"] == "shared"
+            assert revised["repository_id"] != repository.id
+            assert revised["artifact_revision_sha256"] != result["artifact_revision_sha256"]
+
+            old_source_file = await session.scalar(
+                select(WorkspaceRepositoryFile).where(
+                    WorkspaceRepositoryFile.repository_id == repository.id,
+                    WorkspaceRepositoryFile.path == "src/app.js",
+                )
+            )
+            new_source_file = await session.scalar(
+                select(WorkspaceRepositoryFile).where(
+                    WorkspaceRepositoryFile.repository_id == revised["repository_id"],
+                    WorkspaceRepositoryFile.path == "src/app.js",
+                )
+            )
+            assert old_source_file.data.decode("utf-8") == original_files["src/app.js"]
+            assert new_source_file.data.decode("utf-8") == revised_files["src/app.js"]
 
         await engine.dispose()
 
