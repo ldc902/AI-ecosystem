@@ -1084,6 +1084,9 @@ _WORK_UNIT_TOOL_INTENT_PROFILES = {
         "shared repository", "group repository", "share workflow file",
         "shared project data", "share team document", "publish shared artifact",
         "team knowledge base", "shared working files",
+        "revoke shared repository access", "remove group repository member",
+        "revoke handoff recipient", "remove recipient access",
+        "withdraw access to shared artifact", "revoke product handoff access",
     ),
     "search_workflow_memory": (
         "search workflow memory", "previous workflow context",
