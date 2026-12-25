@@ -189,6 +189,7 @@ from app.sandbox import (
 )
 from app.product_handoff import (
     HANDOFF_MANIFEST_PATH,
+    HANDOFF_MANIFEST_SOURCE_TYPE,
     create_product_handoff_snapshot,
     is_product_handoff_snapshot,
     revoke_product_handoff_recipient,
@@ -1707,6 +1708,237 @@ def _parse_workflow_review_target_agent_ids(
     return [
         agent.id for agent in workflow_agents if str(agent.id) in requested
     ]
+
+
+async def _build_product_handoff_review_evidence(
+    session: AsyncSession,
+    *,
+    run_id: str,
+    workflow_agents: list[Agent],
+) -> str:
+    """Build bounded supervisor evidence from verified immutable handoffs and complete file-read receipts.
+
+    Only metadata enters the supervisor context. Source bytes and private product identifiers
+    remain in their existing owner-scoped stores and action history.
+    """
+    agent_by_id = {str(item.id): item for item in workflow_agents}
+    rows = list((await session.scalars(
+        select(AgentToolAction)
+        .where(
+            AgentToolAction.run_id == run_id,
+            AgentToolAction.tool_name == "workspace_group_repository_operation",
+            AgentToolAction.operation_id.in_(["handoff_product_snapshot", "read_file"]),
+        )
+        .order_by(AgentToolAction.created_at.asc(), AgentToolAction.id.asc())
+    )).all())
+    handoff_actions = [
+        item for item in rows
+        if item.operation_id == "handoff_product_snapshot"
+        and item.status in {"executed", "duplicate_suppressed"}
+    ]
+    if not handoff_actions:
+        return ""
+
+    grouped_reads: dict[tuple[str, str], list[AgentToolAction]] = {}
+    for item in rows:
+        if item.operation_id != "read_file" or item.status != "executed":
+            continue
+        arguments = item.arguments if isinstance(item.arguments, dict) else {}
+        repository_id = str(arguments.get("repository_id") or "").strip()
+        reader_id = str(item.agent_id or "").strip()
+        if repository_id and reader_id:
+            grouped_reads.setdefault((repository_id, reader_id), []).append(item)
+
+    evidence_lines = [
+        "Server-verified product handoff inspection evidence (metadata only; no source contents or private product IDs):"
+    ]
+    verified_handoffs = 0
+    for action in handoff_actions[-5:]:
+        arguments = action.arguments if isinstance(action.arguments, dict) else {}
+        try:
+            action_result = json.loads(str(action.result or "{}"))
+        except (TypeError, ValueError, json.JSONDecodeError):
+            action_result = {}
+        if not isinstance(action_result, dict):
+            action_result = {}
+        repository_id = str(
+            arguments.get("repository_id") or action_result.get("repository_id") or ""
+        ).strip()
+        source_id = str(action.agent_id or "").strip()
+        raw_recipients = arguments.get("recipient_agent_ids")
+        recipient_ids = (
+            [str(value).strip() for value in raw_recipients if str(value).strip()]
+            if isinstance(raw_recipients, list) else []
+        )
+        revision_sha256 = str(
+            arguments.get("artifact_revision_sha256")
+            or action_result.get("artifact_revision_sha256")
+            or ""
+        ).lower()
+        snapshot_sha256 = str(
+            arguments.get("snapshot_sha256")
+            or action_result.get("snapshot_sha256")
+            or ""
+        ).lower()
+        if (
+            not repository_id
+            or source_id not in agent_by_id
+            or not recipient_ids
+            or any(value not in agent_by_id for value in recipient_ids)
+            or re.fullmatch(r"[0-9a-f]{64}", revision_sha256) is None
+            or re.fullmatch(r"[0-9a-f]{64}", snapshot_sha256) is None
+            or action_result.get("read_only_snapshot") is not True
+        ):
+            continue
+
+        repository = await session.get(WorkspaceRepository, repository_id)
+        if (
+            repository is None
+            or repository.scope != "group"
+            or set(repository.agent_ids or []) != {source_id, *recipient_ids}
+        ):
+            continue
+        manifest_row = await session.scalar(
+            select(WorkspaceRepositoryFile).where(
+                WorkspaceRepositoryFile.repository_id == repository_id,
+                WorkspaceRepositoryFile.path == HANDOFF_MANIFEST_PATH,
+                WorkspaceRepositoryFile.source_type == HANDOFF_MANIFEST_SOURCE_TYPE,
+            )
+        )
+        if manifest_row is None or str(manifest_row.agent_id or "") != source_id:
+            continue
+        try:
+            manifest = json.loads(bytes(manifest_row.data or b"").decode("utf-8"))
+        except (UnicodeDecodeError, TypeError, ValueError, json.JSONDecodeError):
+            continue
+        if (
+            not isinstance(manifest, dict)
+            or manifest.get("schema") != "agent-product-handoff-v1"
+            or manifest.get("read_only") is not True
+            or manifest.get("artifact_revision_sha256") != revision_sha256
+            or manifest.get("snapshot_sha256") != snapshot_sha256
+            or manifest.get("file_count") != action_result.get("file_count")
+            or isinstance(manifest.get("file_count"), bool)
+            or not isinstance(manifest.get("file_count"), int)
+            or not isinstance(manifest.get("files"), list)
+            or len(manifest["files"]) != manifest.get("file_count")
+        ):
+            continue
+
+        repository_files = list((await session.scalars(
+            select(WorkspaceRepositoryFile).where(
+                WorkspaceRepositoryFile.repository_id == repository_id
+            )
+        )).all())
+        files_by_path = {str(item.path): item for item in repository_files}
+        manifest_entries = manifest["files"]
+        manifest_hashes: dict[str, str] = {}
+        snapshot_is_valid = True
+        for entry in manifest_entries:
+            if not isinstance(entry, dict):
+                snapshot_is_valid = False
+                break
+            file_path = str(entry.get("path") or "")
+            expected_hash = str(entry.get("sha256") or "").lower()
+            file_row = files_by_path.get(file_path)
+            if (
+                not file_path
+                or file_path == HANDOFF_MANIFEST_PATH
+                or re.fullmatch(r"[0-9a-f]{64}", expected_hash) is None
+                or file_row is None
+                or file_row.source_type != HANDOFF_FILE_SOURCE_TYPE
+                or int(file_row.size_bytes or 0) != entry.get("size_bytes")
+                or hashlib.sha256(bytes(file_row.data or b"")).hexdigest() != expected_hash
+            ):
+                snapshot_is_valid = False
+                break
+            manifest_hashes[file_path] = expected_hash
+        expected_paths = set(manifest_hashes) | {HANDOFF_MANIFEST_PATH}
+        if (
+            not snapshot_is_valid
+            or set(files_by_path) != expected_paths
+            or len(manifest_hashes) != manifest.get("file_count")
+        ):
+            continue
+        calculated_snapshot_sha256 = hashlib.sha256(
+            json.dumps(
+                manifest_hashes,
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
+        manifest_file_sha256 = hashlib.sha256(
+            bytes(manifest_row.data or b"")
+        ).hexdigest()
+        if calculated_snapshot_sha256 != snapshot_sha256:
+            continue
+
+        verified_handoffs += 1
+        reader_summaries = []
+        for reader_id in recipient_ids:
+            read_paths: set[str] = set()
+            for receipt_action in grouped_reads.get((repository_id, reader_id), []):
+                receipt_args = (
+                    receipt_action.arguments
+                    if isinstance(receipt_action.arguments, dict) else {}
+                )
+                try:
+                    receipt_result = json.loads(str(receipt_action.result or "{}"))
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    receipt_result = {}
+                if not isinstance(receipt_result, dict):
+                    continue
+                path = str(receipt_args.get("path") or receipt_result.get("path") or "")
+                file_row = files_by_path.get(path)
+                expected_hash = (
+                    manifest_file_sha256
+                    if path == HANDOFF_MANIFEST_PATH
+                    else manifest_hashes.get(path)
+                )
+                receipt_hash = str(
+                    receipt_args.get("file_sha256") or receipt_result.get("file_sha256") or ""
+                ).lower()
+                complete = (
+                    receipt_args.get("complete") is True
+                    and receipt_result.get("complete") is True
+                    and receipt_args.get("offset") == 0
+                    and receipt_result.get("offset") == 0
+                    and receipt_args.get("bytes_returned") == receipt_args.get("size_bytes")
+                    and receipt_result.get("bytes_returned") == receipt_result.get("size_bytes")
+                )
+                if (
+                    file_row is None
+                    or not expected_hash
+                    or receipt_hash != expected_hash
+                    or hashlib.sha256(bytes(file_row.data or b"")).hexdigest() != expected_hash
+                    or receipt_args.get("file_version_number") != int(file_row.version_number or 1)
+                    or not complete
+                ):
+                    continue
+                read_paths.add(path)
+            if read_paths:
+                agent_name = agent_by_id[reader_id].name
+                reader_summaries.append(
+                    f"{agent_name} ({reader_id}) fully read "
+                    + ", ".join(sorted(read_paths)[:20])
+                    + "; each read hash matches the immutable manifest."
+                )
+        reader_text = (
+            " ".join(reader_summaries)
+            if reader_summaries
+            else "No recipient has a complete, manifest-matching file-read receipt."
+        )
+        evidence_lines.append(
+            f"- Valid immutable handoff from {agent_by_id[source_id].name} ({source_id}) to "
+            f"{', '.join(recipient_ids)}: repository {repository.name!r}; "
+            f"artifact revision SHA-256 {revision_sha256}; snapshot SHA-256 {snapshot_sha256}; "
+            f"{manifest.get('file_count')} source file(s); manifest and all snapshot bytes verified. "
+            + reader_text
+        )
+
+    if verified_handoffs == 0:
+        return ""
+    return "\n".join(evidence_lines)[:9000]
 
 
 def _workflow_review_target_resolution(
@@ -9863,6 +10095,44 @@ class AgentOrchestrator:
                                                     )
                                                     tool_result["repository_id"] = repository.id
                                                     tool_result["agent_name"] = file_item.agent_name
+                                                    file_digest = hashlib.sha256(
+                                                        bytes(file_item.data or b"")
+                                                    ).hexdigest()
+                                                    read_receipt = {
+                                                        "status": tool_result.get("status"),
+                                                        "repository_id": repository.id,
+                                                        "path": file_item.path,
+                                                        "offset": tool_result.get("offset"),
+                                                        "bytes_returned": tool_result.get("bytes_returned"),
+                                                        "size_bytes": tool_result.get("size_bytes"),
+                                                        "complete": tool_result.get("complete") is True,
+                                                        "file_version_number": int(file_item.version_number or 1),
+                                                        "file_sha256": file_digest,
+                                                    }
+                                                    await record_product_action(
+                                                        tool_name,
+                                                        "read_file",
+                                                        {
+                                                            "operation": "read_file",
+                                                            "repository_id": repository.id,
+                                                            "path": file_item.path,
+                                                            "offset": read_receipt["offset"],
+                                                            "bytes_returned": read_receipt["bytes_returned"],
+                                                            "size_bytes": read_receipt["size_bytes"],
+                                                            "complete": read_receipt["complete"],
+                                                            "file_version_number": read_receipt["file_version_number"],
+                                                            "file_sha256": file_digest,
+                                                        },
+                                                        "executed" if read_receipt["status"] == "read" else "failed",
+                                                        json.dumps(read_receipt, ensure_ascii=False),
+                                                        (
+                                                            None if read_receipt["status"] == "read"
+                                                            else "The shared file read did not return a readable chunk."
+                                                        ),
+                                                        integration_id="workspace-group-repository",
+                                                        integration_name="Shared workflow repository",
+                                                        path=f"/repositories/{repository.id}/files/{file_item.path}",
+                                                    )
 
                                                 elif operation == "write_file":
                                                     path = str(arguments.get("path") or "").strip()
@@ -15058,6 +15328,16 @@ class AgentOrchestrator:
                         "The runtime independently enforces this execution-integrity gate.",
                     ),
                 ]
+                handoff_review_evidence = await _build_product_handoff_review_evidence(
+                    session,
+                    run_id=run.id,
+                    workflow_agents=agents,
+                )
+                if handoff_review_evidence:
+                    review_context.append((
+                        "Server-verified product handoff inspection evidence",
+                        handoff_review_evidence,
+                    ))
                 reviewer_memory = await load_agent_memory(
                     session,
                     agent_id=reviewer_agent.id,
