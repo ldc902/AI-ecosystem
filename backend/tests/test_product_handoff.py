@@ -885,7 +885,7 @@ def test_removed_workflow_member_cannot_resume_access_to_an_earlier_handoff():
         )
         query = (
             "Create the Membership Recovery Kit and share a read-only snapshot "
-            "with Agent Beta only."
+            "with Agent Beta and Agent Gamma."
         )
 
         async with sessions() as session:
@@ -896,9 +896,13 @@ def test_removed_workflow_member_cannot_resume_access_to_an_earlier_handoff():
             session.add_all([owner, recipient, remaining, product, diagram])
             await session.commit()
 
+            handoff_args = _handoff_args(
+                owner, product, recipient, remaining, query
+            )
+            handoff_args["recipient_agent_ids"] = [recipient.id, remaining.id]
             handoff = await create_product_handoff_snapshot(
                 session,
-                **_handoff_args(owner, product, recipient, remaining, query),
+                **handoff_args,
             )
             repository_id = handoff["repository_id"]
             assert repository_id
