@@ -329,6 +329,121 @@ async def create_product_handoff_snapshot(
     }
 
 
+async def revoke_product_handoff_recipient(
+    session: AsyncSession,
+    *,
+    actor: Agent,
+    repository_id: str,
+    recipient_agent_id: str,
+    current_workflow_agent_ids: set[str],
+    saved_enabled_workflow_agent_ids: set[str],
+    owner_authorization_query: str,
+) -> dict:
+    """Revoke one recipient from a handoff, only when its source agent explicitly asks."""
+    actor_id = str(getattr(actor, "id", "") or "").strip()
+    repository_key = str(repository_id or "").strip()
+    recipient_id = str(recipient_agent_id or "").strip()
+    current_ids = {str(value) for value in current_workflow_agent_ids}
+    enabled_ids = {str(value) for value in saved_enabled_workflow_agent_ids}
+    if not actor_id or actor_id not in current_ids or actor_id not in enabled_ids:
+        raise ValueError("Only an enabled source agent participating in the saved workflow may revoke a handoff recipient.")
+    if not repository_key or len(repository_key) > 36:
+        raise ValueError("Provide the exact handoff repository ID.")
+    if not recipient_id or len(recipient_id) > 36 or recipient_id == actor_id:
+        raise ValueError("Provide one recipient agent ID other than the source agent.")
+
+    # Keep the same workflow -> repository lock order used by shared reads.
+    repository = await session.scalar(
+        select(WorkspaceRepository)
+        .where(WorkspaceRepository.id == repository_key)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if repository is None or repository.scope != "group":
+        raise ValueError("The requested handoff repository does not exist or is not a group repository.")
+    manifest_row = await session.scalar(
+        select(WorkspaceRepositoryFile)
+        .where(
+            WorkspaceRepositoryFile.repository_id == repository.id,
+            WorkspaceRepositoryFile.path == HANDOFF_MANIFEST_PATH,
+            WorkspaceRepositoryFile.source_type == HANDOFF_MANIFEST_SOURCE_TYPE,
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if manifest_row is None:
+        raise ValueError("Recipient revocation is supported only for revision-pinned product handoff snapshots.")
+    try:
+        manifest = json.loads(bytes(manifest_row.data or b"").decode("utf-8"))
+    except (UnicodeDecodeError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise ValueError("The handoff provenance manifest is invalid; membership was not changed.") from exc
+    if manifest.get("schema") != HANDOFF_SCHEMA or manifest.get("read_only") is not True:
+        raise ValueError("The repository does not contain a valid immutable product handoff manifest.")
+
+    source_agent_id = str(manifest_row.agent_id or "").strip()
+    member_ids = [str(value) for value in (repository.agent_ids or [])]
+    if source_agent_id != actor_id or actor_id not in member_ids:
+        raise ValueError("Only the agent that created this handoff may revoke its recipients.")
+
+    recipient = await session.get(Agent, recipient_id)
+    if recipient is None:
+        raise ValueError("The selected recipient agent does not exist.")
+    task = " ".join(str(owner_authorization_query or "").split())
+    if not task or re.search(
+        r"\\b(?:do not|don't|never|must not|should not|without)\\b"
+        r"[\\w\\s,:;./'’()-]{0,100}\\b(?:revoke|remove|withdraw)\\b",
+        task,
+        re.IGNORECASE,
+    ):
+        raise ValueError("The source agent's task does not authorize revoking handoff access.")
+    if not re.search(
+        r"\\b(?:revoke|remove|withdraw)\\b[\\w\\s,:;./'’()-]{0,140}\\b(?:access|membership|recipient)\\b"
+        r"|\\b(?:access|membership|recipient)\\b[\\w\\s,:;./'’()-]{0,140}\\b(?:revoke|remove|withdraw)\\b",
+        task,
+        re.IGNORECASE,
+    ):
+        raise ValueError("The source agent's original task must explicitly request revoking a recipient's access.")
+    folded = task.casefold()
+    if not any(
+        value and value.casefold() in folded
+        for value in (repository.id, repository.name)
+    ):
+        raise ValueError("The source agent's task must identify the exact handoff repository by ID or name.")
+    recipient_refs = [recipient.id, recipient.name]
+    if not any(
+        value and (len(value) >= 3 or value == recipient.id) and value.casefold() in folded
+        for value in recipient_refs
+    ):
+        raise ValueError("The source agent's task must identify the exact recipient by name or ID.")
+
+    if recipient_id not in member_ids:
+        return {
+            "status": "already_revoked",
+            "repository_id": repository.id,
+            "repository_name": repository.name,
+            "recipient_agent_id": recipient_id,
+            "read_only_snapshot": True,
+            "membership_changed": False,
+        }
+
+    repository.agent_ids = [value for value in member_ids if value != recipient_id]
+    repository.updated_at = datetime.now(timezone.utc)
+    await session.flush()
+    return {
+        "status": "revoked",
+        "repository_id": repository.id,
+        "repository_name": repository.name,
+        "recipient_agent_id": recipient_id,
+        "remaining_member_agent_ids": list(repository.agent_ids),
+        "read_only_snapshot": True,
+        "membership_changed": True,
+        "message": (
+            f"Access for {recipient.name} was revoked from this handoff snapshot. "
+            "The snapshot and the source agent's private product were not modified."
+        ),
+    }
+
+
 async def is_product_handoff_snapshot(
     session: AsyncSession,
     *,
