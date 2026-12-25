@@ -91,6 +91,7 @@ import {
   type AgentRunHistoryDeleteResult,
   type IntegrationConnection,
   type IntegrationAccess,
+  type ConnectorVerificationResult,
   type MCPRegistryServer,
   type ToolAction,
   type ToolCatalogEntry,
@@ -1153,6 +1154,7 @@ function App () {
                   providers={providers}
                   agents={agents}
                   pendingActions={pendingToolActions}
+                  ownerKeyReady={authRequired === true && Boolean(appKey.trim())}
                   onSaveProvider={saveProvider}
                   onDeleteProvider={deleteProvider}
                   onRefresh={async () => {
@@ -6893,6 +6895,171 @@ function getNativeServiceKind (integration: IntegrationConnection): 'github' | '
   return null
 }
 
+
+function ConnectorVerificationPanel ({
+  integration,
+  agents,
+  ownerKeyReady
+}: {
+  integration: IntegrationConnection
+  agents: Agent[]
+  ownerKeyReady: boolean
+}) {
+  const isOpenApi = integration.connector_type === 'openapi'
+  const [agentId, setAgentId] = useState('')
+  const [operationId, setOperationId] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [result, setResult] = useState<ConnectorVerificationResult | null>(null)
+
+  const eligibleAgents = useMemo(() => {
+    const readIds = integration.operations
+      .filter(operation => operation.permission === 'read' && (!isOpenApi || operation.method.toUpperCase() === 'GET'))
+      .map(operation => operation.operation_id)
+    return agents.filter(agent => {
+      if (!agent.enabled) return false
+      const access = integration.accesses.find(item => item.agent_id === agent.id)
+      if (!access) return false
+      const grants = new Set(access.allowed_operations || [])
+      return readIds.some(id => grants.has('*') || grants.has(id))
+    })
+  }, [agents, integration, isOpenApi])
+
+  useEffect(() => {
+    if (!eligibleAgents.some(agent => agent.id === agentId)) {
+      setAgentId(eligibleAgents[0]?.id || '')
+      setOperationId('')
+      setResult(null)
+    }
+  }, [eligibleAgents, agentId])
+
+  const selectedAccess = integration.accesses.find(item => item.agent_id === agentId)
+  const grantedIds = new Set(selectedAccess?.allowed_operations || [])
+  const selectableOperations = integration.read_operations.filter(operation =>
+    grantedIds.has('*') || grantedIds.has(operation.operation_id)
+  )
+
+  const verify = async () => {
+    if (!agentId) {
+      setError('Select an enabled agent that already has a read permission for this connector.')
+      return
+    }
+    if (isOpenApi && !operationId) {
+      setError('Select one GET operation to verify. The operation must not require input parameters.')
+      return
+    }
+    setBusy(true)
+    setError('')
+    setResult(null)
+    try {
+      const response = await api.verifyIntegration(integration.id, {
+        agent_id: agentId,
+        ...(isOpenApi ? { operation_id: operationId } : {})
+      })
+      setResult(response)
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Connector verification could not be completed.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className='connector-verification' aria-label={'Verify ' + integration.name + ' connector'}>
+      <div className='connector-verification-heading'>
+        <div>
+          <strong><ShieldCheck size={14} /> Verify live read access</strong>
+          <small>Owner-invoked check · existing agent permissions only</small>
+        </div>
+        <span className='connector-verification-readonly'>Read-only</span>
+      </div>
+      {!integration.enabled ? (
+        <small className='connector-verification-hint'>Enable this connector before verifying it.</small>
+      ) : !ownerKeyReady ? (
+        <small className='connector-verification-hint'>Configure the server application owner key and unlock the workspace before running a remote check.</small>
+      ) : eligibleAgents.length === 0 ? (
+        <small className='connector-verification-hint'>No enabled agent currently has a saved read grant for this connector. Verification will not add permissions.</small>
+      ) : (
+        <>
+          <div className='connector-verification-controls'>
+            <label>
+              <span>AGENT</span>
+              <select
+                value={agentId}
+                onChange={event => {
+                  setAgentId(event.target.value)
+                  setOperationId('')
+                  setResult(null)
+                  setError('')
+                }}
+                disabled={busy}
+              >
+                {eligibleAgents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+              </select>
+            </label>
+            {isOpenApi && (
+              <label>
+                <span>GET OPERATION</span>
+                <select
+                  value={operationId}
+                  onChange={event => {
+                    setOperationId(event.target.value)
+                    setResult(null)
+                    setError('')
+                  }}
+                  disabled={busy}
+                >
+                  <option value=''>Choose a read operation…</option>
+                  {selectableOperations.map(operation => (
+                    <option key={operation.operation_id} value={operation.operation_id}>
+                      {operation.operation_id} · {operation.path}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <button
+              type='button'
+              className='button button-secondary button-small'
+              onClick={() => void verify()}
+              disabled={busy || !integration.enabled || !ownerKeyReady || !agentId || (isOpenApi && !operationId)}
+            >
+              {busy ? <LoaderCircle className='spin' size={14} /> : <ShieldCheck size={14} />}
+              {busy ? 'Checking…' : 'Verify connection'}
+            </button>
+          </div>
+          {isOpenApi && <small className='connector-verification-hint'>The selected GET must not require path/query values or a request body. No arguments or response data are sent to the UI.</small>}
+        </>
+      )}
+      {error && <small className='inline-error' role='alert'>{error}</small>}
+      {result && (
+        <div className={'connector-verification-result ' + result.status} role='status' aria-live='polite'>
+          <div className='connector-verification-result-title'>
+            <strong>{result.status === 'verified' ? 'Remote check passed' : result.status === 'partial' ? 'Partially verified' : result.status === 'blocked' ? 'Verification blocked' : 'Remote check failed'}</strong>
+            <code>{result.code}</code>
+          </div>
+          <p>{result.message}</p>
+          {result.checked_operations && result.checked_operations.length > 0 && (
+            <small>Checked: {result.checked_operations.join(', ')}</small>
+          )}
+          {result.http_status !== undefined && <small>HTTP status: {result.http_status}</small>}
+          {result.http_statuses && (
+            <small>{Object.entries(result.http_statuses).map(([service, status]) => service + ': ' + status).join(' · ')}</small>
+          )}
+          {result.missing_scopes && result.missing_scopes.length > 0 && (
+            <small>Missing OAuth scopes: {result.missing_scopes.join(', ')}</small>
+          )}
+          {result.connector_type === 'mcp' && result.matching_read_tool_count !== undefined && (
+            <small>{result.matching_read_tool_count} of {result.granted_read_tool_count ?? 0} granted read tools matched the remote inventory.</small>
+          )}
+          <small>Checked {new Date(result.checked_at).toLocaleString()} · {result.duration_ms} ms{result.token_refreshed ? ' · access token refreshed' : ''}</small>
+          <small>External writes: none · MCP tool calls: {result.mcp_tool_calls_executed} · response data returned: no</small>
+        </div>
+      )}
+    </section>
+  )
+}
+
 function MCPRegistryConnectCard ({
   server,
   onConnected
@@ -7164,6 +7331,7 @@ function IntegrationsPage ({
   providers,
   agents,
   pendingActions,
+  ownerKeyReady,
   onRefresh,
   onSaveProvider,
   onDeleteProvider
@@ -7172,6 +7340,7 @@ function IntegrationsPage ({
   providers: Provider[]
   agents: Agent[]
   pendingActions: ToolAction[]
+  ownerKeyReady: boolean
   onRefresh: () => Promise<void>
   onSaveProvider: (id: string, body: { api_base: string | null; api_key?: string; enabled: boolean }) => Promise<void>
   onDeleteProvider: (id: string) => Promise<void>
@@ -7428,6 +7597,13 @@ function IntegrationsPage ({
                     <code key={operation}>{operation}</code>
                   ))}</div>
                 </details>
+                {(integration.connector_type === 'mcp' || integration.connector_type === 'openapi' || oauthService === 'github' || oauthService === 'google') && (
+                  <ConnectorVerificationPanel
+                    integration={integration}
+                    agents={agents}
+                    ownerKeyReady={ownerKeyReady}
+                  />
+                )}
                 <details className='autonomous-service-agents tool-agent-access'>
                   <summary><small>Agent access</small></summary>
                   <div>
