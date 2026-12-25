@@ -289,3 +289,28 @@ Added a protected backend API for an owner to verify one selected agent's alread
 3. Validate supervised review/revision, durable recovery, private/shared repository boundaries and bounded delegation under realistic multi-agent load.
 4. Complete production infrastructure, observability, secret management, backups and restore drills, retention and load/concurrency validation.
 5. Demonstrate an owner-authorized delivery-to-reconciled-payment path before claiming revenue or enabling unattended external actions.
+## 2026-12-25 follow-up: owner-facing connector verification controls
+
+Added the frontend controls for the owner-invoked read-only connector verification API introduced in the preceding increment.
+
+- Each supported connected-service card now includes a **Verify live read access** panel. It is available for GitHub OAuth, Google Workspace OAuth, MCP, and OpenAPI integrations; built-in generators and unsupported OAuth connector types are not presented with a verification action.
+- The panel lists only enabled agents with a saved read grant for at least one currently catalogued read operation. It does not edit or expand grants. OpenAPI requires the owner to select one granted GET operation explicitly; the API still rejects operations that require path/query inputs or a request body.
+- Verification is manual only. No background polling, mount-time calls, or automatic remote checks were added. The control is enabled only when the application reports that a workspace owner key is configured and a key is available in the current session.
+- Results show a bounded status, result code, message, selected operations, HTTP status information, missing OAuth scopes, safe MCP inventory counts, and check time/duration. Provider payloads, credentials and account identities are not displayed.
+- Added a typed frontend API client method and responsive UI styles. The existing backend remains the authority for agent grants, connector-specific scope requirements, read-only enforcement and secret redaction.
+- No new backend mutation, database migration, provider call, external write, outreach, publication, payment or deployment was performed in this UI increment. A visible control does not establish that any live provider credentials are valid; an owner must explicitly run the check.
+
+### Verification
+
+- Exact implementation head [`f7f8af0`](https://github.com/ldc902/AI-ecosystem/commit/f7f8af04ceb44ac2b70cc14ffd35d65b12762fe7) passed full five-job PR workflow [#51809979372](https://github.com/ldc902/AI-ecosystem/actions/runs/51809979372): **all five jobs passed**. Backend: **1,491 passed, 6 warnings in 66.48 seconds**.
+- The same implementation head passed push workflow [#51809974460](https://github.com/ldc902/AI-ecosystem/actions/runs/51809974460), including frontend type-check, production build, standalone Docker runtime and API proxy smoke.
+- PR checks passed Next.js type-check/production/runtime/Docker smoke, isolated sandbox policy smoke and isolated public-browser/no-direct-egress smoke; migrations and backend tests also passed.
+- Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; the branch is not merged or deployed.
+
+## Next engineering priorities
+
+1. Add provider-specific verification for connected services still unsupported by the read-only verification API, without allowing generic mutation probes.
+2. Add stronger UI-level regression coverage for manual invocation, unavailable owner key, agent read-grant filtering, OpenAPI selection and safe result rendering.
+3. Validate supervised review/revision, durable recovery, private/shared repository boundaries and bounded delegation under realistic multi-agent load.
+4. Complete production infrastructure, observability, secret management, backups and restore drills, retention and load/concurrency validation.
+5. Demonstrate an owner-authorized delivery-to-reconciled-payment path before claiming revenue or enabling unattended external actions.
