@@ -974,12 +974,16 @@ def test_concurrent_identical_handoffs_publish_one_snapshot():
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
 
-        owner = _agent(str(uuid4()), "Concurrent Source Agent")
-        recipient = _agent(str(uuid4()), "Concurrent Recipient Agent")
-        outsider = _agent(str(uuid4()), "Concurrent Other Agent")
+        owner_id = str(uuid4())
+        recipient_id = str(uuid4())
+        outsider_id = str(uuid4())
+        product_id = str(uuid4())
+        owner = _agent(owner_id, f"Concurrent Source {owner_id[:8]}")
+        recipient = _agent(recipient_id, f"Concurrent Recipient {recipient_id[:8]}")
+        outsider = _agent(outsider_id, f"Concurrent Other {outsider_id[:8]}")
         product = WorkspaceProduct(
-            id=str(uuid4()),
-            name="Concurrent Publication Kit",
+            id=product_id,
+            name=f"Concurrent Publication Kit {product_id[:8]}",
             description="One source revision shared concurrently.",
             files={
                 "README.md": "# Concurrent publication\n",
@@ -989,8 +993,8 @@ def test_concurrent_identical_handoffs_publish_one_snapshot():
             created_by_agent_name=owner.name,
         )
         query = (
-            "Build the Concurrent Publication Kit and share a read-only "
-            "snapshot with Concurrent Recipient Agent only."
+            f"Build the {product.name} and share a read-only "
+            f"snapshot with {recipient.name} only."
         )
         async with sessions() as session:
             session.add_all([owner, recipient, outsider, product])
