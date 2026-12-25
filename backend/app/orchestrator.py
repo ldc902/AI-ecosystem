@@ -188,6 +188,7 @@ from app.sandbox import (
     run_product_git_operation, run_product_powershell, run_product_sandbox,
 )
 from app.product_handoff import (
+    HANDOFF_FILE_SOURCE_TYPE,
     HANDOFF_MANIFEST_PATH,
     HANDOFF_MANIFEST_SOURCE_TYPE,
     create_product_handoff_snapshot,
