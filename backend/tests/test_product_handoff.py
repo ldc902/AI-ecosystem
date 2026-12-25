@@ -784,7 +784,7 @@ def test_product_handoff_recipient_revocation_is_owner_authorized_and_preserves_
             ]
 
             # A selected recipient cannot revoke its own or another handoff member's access.
-            with pytest.raises(ValueError, match="source agent"):
+            with pytest.raises(ValueError, match="created this handoff"):
                 await revoke_product_handoff_recipient(
                     session,
                     actor=recipient,
