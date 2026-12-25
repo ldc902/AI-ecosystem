@@ -238,6 +238,7 @@ async def _api_get(client: httpx.AsyncClient, url: str, token: str, params=None)
 # exported to portable Office formats while ordinary document files are copied
 # without modification. Executables, archives and arbitrary binary formats are
 # deliberately excluded from this import path.
+GOOGLE_GMAIL_READ_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 GOOGLE_DRIVE_READ_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
 _GOOGLE_DRIVE_NATIVE_EXPORTS = {
     "application/vnd.google-apps.document": (
