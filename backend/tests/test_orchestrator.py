@@ -15109,7 +15109,11 @@ def test_native_generation_tools_require_matching_explicit_media_intent(
 def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_routes_revision_to_builder():
     from app import main as main_module
     from app.models import WorkspaceRepository, WorkspaceRepositoryFile
-    from app.product_handoff import HANDOFF_MANIFEST_PATH, HANDOFF_MANIFEST_SOURCE_TYPE
+    from app.product_handoff import (
+        HANDOFF_MANIFEST_PATH,
+        HANDOFF_MANIFEST_SOURCE_TYPE,
+        is_product_handoff_snapshot,
+    )
     from app.orchestrator import _authorize_shared_repository_for_agent, _require_agent_product_ownership
     from app.schemas import RunDecision
 
