@@ -187,6 +187,11 @@ from app.sandbox import (
     powershell_operation_matches_task,
     run_product_git_operation, run_product_powershell, run_product_sandbox,
 )
+from app.product_handoff import (
+    HANDOFF_MANIFEST_PATH,
+    create_product_handoff_snapshot,
+    is_product_handoff_snapshot,
+)
 from app.mcp_registry import (
     call_mcp_tool, get_mcp_registry_server, initialize_mcp_server,
     resolve_remote_configuration, search_mcp_registry,
@@ -5976,6 +5981,9 @@ class AgentOrchestrator:
                                 "Use list_versions to inspect the current version and retained archived versions for a path, read_version to read an archived version, restore_version to recover one as a new current version, and delete_file to archive then remove the current file. History retention is bounded by repository count and byte limits. "
                                 "Use write_file to create or replace shared text, share_product_file to copy a file from your own private workspace product, "
                                 "or share_asset to copy generated media produced by an agent in the repository's permitted workflow. "
+                                "Use handoff_product_snapshot only when the owner's original task explicitly names the private product and every recipient, and explicitly asks to share or hand off a copy with those agents. "
+                                "That operation creates a separate read-only snapshot in a group repository; it never changes the original private product. Recipients can read the snapshot and create their own private derivative. "
+                                "The runtime rejects handoffs without owner intent, exact product identity, selected enabled workflow recipients, or subset access. "
                                 "Only use repositories returned by list or explicitly identified by the user. Never access another agent's private product warehouse."
                             ),
                             "parameters": {
@@ -5983,7 +5991,7 @@ class AgentOrchestrator:
                                 "properties": {
                                     "operation": {
                                         "type": "string",
-                                        "enum": ["list", "create", "search", "read_file", "write_file", "list_versions", "read_version", "restore_version", "delete_file", "share_product_file", "share_asset"],
+                                        "enum": ["list", "create", "search", "read_file", "write_file", "list_versions", "read_version", "restore_version", "delete_file", "share_product_file", "share_asset", "handoff_product_snapshot"],
                                     },
                                     "repository_id": {"type": "string", "maxLength": 36},
                                     "name": {"type": "string", "minLength": 1, "maxLength": 160},
@@ -6023,6 +6031,14 @@ class AgentOrchestrator:
                                         "description": "Complete UTF-8 text contents of a generated file. Use share_product_file for content already stored in your private project.",
                                     },
                                     "product_id": {"type": "string", "maxLength": 36},
+                                    "recipient_agent_ids": {
+                                        "type": "array",
+                                        "minItems": 1,
+                                        "maxItems": 10,
+                                        "uniqueItems": True,
+                                        "items": {"type": "string", "minLength": 1, "maxLength": 36},
+                                        "description": "For handoff_product_snapshot only: exact selected recipient agent IDs, excluding the source agent. Every recipient must be enabled in the saved workflow and this active run.",
+                                    },
                                     "asset_id": {"type": "string", "maxLength": 36},
                                     "limit": {
                                         "type": "integer",
@@ -9430,7 +9446,7 @@ class AgentOrchestrator:
                                             supported = {
                                                 "list", "create", "search", "read_file", "write_file",
                                                 "list_versions", "read_version", "restore_version", "delete_file",
-                                                "share_product_file", "share_asset",
+                                                "share_product_file", "share_asset", "handoff_product_snapshot",
                                             }
                                             if operation not in supported:
                                                 raise ValueError("Unsupported group repository operation.")
@@ -9536,6 +9552,8 @@ class AgentOrchestrator:
                                                 )
                                                 session.add(repository)
                                                 await session.flush()
+                                                if HANDOFF_MANIFEST_PATH in initial_files:
+                                                    raise ValueError("The handoff manifest path is reserved for immutable product snapshots.")
                                                 saved_paths = []
                                                 for path, content in initial_files.items():
                                                     data = (
@@ -9564,6 +9582,28 @@ class AgentOrchestrator:
                                                     "file_paths": sorted(saved_paths),
                                                 }
 
+                                            elif operation == "handoff_product_snapshot":
+                                                product_id = str(arguments.get("product_id") or "").strip()
+                                                if not product_id:
+                                                    raise ValueError("Provide the exact ID of your private product to hand off.")
+                                                product = await session.get(WorkspaceProduct, product_id)
+                                                if product is None:
+                                                    raise ValueError("Private workspace product not found.")
+                                                _require_agent_product_ownership(product, agent)
+                                                saved_enabled_ids = await _current_saved_enabled_workflow_agent_ids(
+                                                    session
+                                                )
+                                                tool_result = await create_product_handoff_snapshot(
+                                                    session,
+                                                    agent=agent,
+                                                    product=product,
+                                                    recipient_agent_ids=arguments.get("recipient_agent_ids") or [],
+                                                    current_workflow_agent_ids=set(request.agent_ids or []),
+                                                    saved_enabled_workflow_agent_ids=saved_enabled_ids,
+                                                    owner_authorization_query=request.agent_queries.get(agent.id, ""),
+                                                    repository_name=arguments.get("name"),
+                                                )
+
                                             else:
                                                 repository_id = str(arguments.get("repository_id") or "").strip()
                                                 repository = await _authorize_shared_repository_for_agent(
@@ -9572,6 +9612,16 @@ class AgentOrchestrator:
                                                     agent_id=agent.id,
                                                     current_workflow_agent_ids=set(request.agent_ids or []),
                                                 )
+                                                if operation in {
+                                                    "write_file", "restore_version", "delete_file",
+                                                    "share_product_file", "share_asset",
+                                                } and await is_product_handoff_snapshot(
+                                                    session, repository_id=repository.id
+                                                ):
+                                                    raise ValueError(
+                                                        "This product handoff is a read-only revision-pinned snapshot. "
+                                                        "Create a new private product derivative instead of editing the shared copy."
+                                                    )
 
                                                 if operation == "list_versions":
                                                     path = str(arguments.get("path") or "").strip()
@@ -9679,6 +9729,8 @@ class AgentOrchestrator:
                                                         raise ValueError("Provide a file path and UTF-8 text content.")
                                                     safe_files = validate_product_files({path: content})
                                                     path, content = next(iter(safe_files.items()))
+                                                    if path == HANDOFF_MANIFEST_PATH:
+                                                        raise ValueError("The handoff manifest path is reserved for immutable product snapshots.")
                                                     file_size = product_file_size(content, path=path)
                                                     rows = list((await session.scalars(
                                                         select(WorkspaceRepositoryFile).where(
@@ -9744,6 +9796,8 @@ class AgentOrchestrator:
                                                     if product is None:
                                                         raise ValueError("Private workspace product not found.")
                                                     _require_agent_product_ownership(product, agent)
+                                                    if path == HANDOFF_MANIFEST_PATH:
+                                                        raise ValueError("The handoff manifest path is reserved for immutable product snapshots.")
                                                     product_files = validate_product_files(
                                                         product.files or {},
                                                         enforce_file_count_limit=False,
