@@ -8145,11 +8145,28 @@ class AgentOrchestrator:
                             value=inventory,
                         )
 
+                upstream_tool_failure_handoff = any(
+                    isinstance(item, (list, tuple))
+                    and len(item) >= 2
+                    and (
+                        "PARTIAL / FAILED" in str(item[1] or "").upper()
+                        or "TOOL EXECUTION STATUS: FAILED" in str(item[1] or "").upper()
+                    )
+                    for item in (context or [])
+                )
                 requires_tool_execution = (
                     task_requires_tool_execution(actual_prompt)
                     or bool(tool_history)
                     or bool(pending_tool_calls)
+                    or upstream_tool_failure_handoff
                 )
+                if upstream_tool_failure_handoff:
+                    research_notes.append(
+                        "An upstream workflow step reported an incomplete tool execution. "
+                        "Kept this successor on the tool-capable execution path so it can inspect "
+                        "available capabilities and continue safe independent work rather than "
+                        "reducing the failed handoff to a text-only reply."
+                    )
                 if requires_tool_execution:
                     refresh_agent_capability_context()
                 else:
