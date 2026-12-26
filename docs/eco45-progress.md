@@ -199,3 +199,33 @@ The owner directive remains unchanged. The `docs/` directory still contains exac
 5. Complete a fully owner-authorized product-delivery-to-invoice-to-provider-reconciled-payment path before claiming production revenue or enabling unattended external commercial actions.
 
 CI success demonstrates only the checks actually run. A configured provider is not proof that inference succeeds; a catalogue entry is not proof of authorization; a prototype or interested prospect is not a customer; an agreement or invoice is not received cash. Only trusted, reconciled ledger evidence establishes received income. No production-readiness, live customer, received revenue or deployment claim is made here.
+
+
+## Scheduled execution audit — 2026-12-26
+
+**Owner directive review:** Re-read `docs/direct-instructions-from-the-owner.md` unchanged (blob `1164d257c9d5863977121f2f2809a189baaa44fb`). Its mandatory requirements remain controlling: universal agents, plan-before-action, independent and connected workflows, context/memory continuity, bounded child delegation, supervised and unsupervised modes, private/group/shared repositories, versatile tools, and distinct per-tool authorization.
+
+**Branch and base audit:**
+- Confirmed `eco45` exists.
+- Canonical base remains `main` at `d3d126b06947a466c59bb6b853ef632149ad9f75`.
+- Latest implementation head recorded in this status remains `e46f4b067c5e46efdc91e3dea978e5399207242e`.
+- The prior record identifies PR #88 as open, draft and unmerged. A fresh PR-state response was not available in this audit; no merge or deployment was attempted.
+
+**Exact-head CI recheck (2026-12-26):**
+- Pull-request workflow [#51833003467](https://github.com/ldc902/AI-ecosystem/actions/runs/51833003467): completed successfully, conclusion `success`, for exact head `e46f4b067c5e46efdc91e3dea978e5399207242e`.
+- Push workflow [#51832998954](https://github.com/ldc902/AI-ecosystem/actions/runs/51832998954): completed successfully, conclusion `success`, for the same exact head.
+- The PR workflow's five-job verification and 1,493 backend tests, database migration/recovery, frontend production/runtime, isolated sandbox worker and restricted-egress browser checks are documented in the preceding exact-head section above. This is CI evidence, not a production deployment or a live-provider/payment proof.
+
+**Current paid-work lead checked against primary sources:**
+- OpenTrain lists [SWE-Bench Task Engineer and Trainer](https://www.opentrain.ai/jobs/swe-bench-task-engineer-and-evaluator--cmxzz46jb001907i7jf161fno/) at **USD 20/hour**, part-time 20 hours/week, remote worldwide, posted 2026-12-23. It requires advanced Python, production software experience, Git/CI/testing, professional English, a related bachelor's or master's degree, and four hours of daily availability with four hours of Pacific-time overlap. The employer makes the final hiring decision and runs its own application form.
+- OpenTrain's [official payout guide](https://www.opentrain.ai/docs/trainers/payments-payouts/) says milestones are funded in advance, payout follows completed work and employer approval, and transfers are made through Stripe-hosted setup to a bank account. Its [payout-country list](https://www.opentrain.ai/docs/payments/payout-country-availability/) says bank and profile country must match and payouts are supported in 120 countries/territories. The list appears to include the owner's intended bank destination, but account eligibility and identity/bank setup remain owner-controlled and unverified.
+- The listing does not state that AI-generated applicant submissions are permitted. No application, account creation, identity attestation or task submission was made. The role remains a lead, not a funded assignment or income.
+- A higher advertised rate on a third-party aggregator was not preferred: its listing is not the hiring company's primary source and would require personal application data. The official OpenTrain role is the more verifiable lead.
+
+**Execution and evidence boundary:**
+- No new code commit was made in this run. The repository connector available for this session provided file reads and file updates but did not provide a safe, complete source-tree editing/test environment. No source changes or test results are fabricated.
+- No external email was sent. The owner’s qualifications, daily availability, and explicit permission for AI assistance on the hiring task are not established.
+- No assignment, accepted deliverable, approved milestone, or reconciled bank receipt is verified. Revenue remains unverified.
+- Next implementation target remains a provider-neutral, evidence-preserving commercial execution contract: source/terms and AI-use policy; eligibility; funded milestone; exact artifact revision; test receipts; client acceptance; invoice; payout status; and reconciled receipt. It must reuse the existing universal kernel and authorization model, not create a role-specific agent or grant permissions.
+
+This audit updates evidence only; it does not assert production readiness, an active customer, an awarded contract, or received revenue.
