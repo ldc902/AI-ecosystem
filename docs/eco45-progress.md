@@ -4,7 +4,7 @@
 **Active branch:** `eco45`  
 **Base branch:** `main`  
 **Base revision:** `d3d126b06947a466c59bb6b853ef632149ad9f75`  
-**Implementation head covered by this status:** `34e1dd53dec15693848bcce9a4fb5fca3aa4ec0d`
+**Implementation head covered by this status:** `802178070ff61ccd3897b514fd056b409b71143c`
 
 This is the single current progress record. The mandatory [owner directive](direct-instructions-from-the-owner.md) is preserved unchanged and remains authoritative. Earlier dated progress entries have been consolidated into this current status; the full implementation history remains available in Git. The `docs/` directory contains only the owner directive and this canonical progress record.
 
@@ -365,3 +365,26 @@ The workspace product-creation tool description was strengthened to explicitly r
 - No new external permissions, credentials, email sending, publishing, spending, purchase, payment or deployment behavior was introduced or executed.
 
 The owner directive remains unchanged. Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against main; it has not been merged or deployed.
+
+
+## Universal agent recovery: verification-guided candidate repair
+
+**Implementation commit:** [`8021780`](https://github.com/ldc902/AI-ecosystem/commit/802178070ff61ccd3897b514fd056b409b71143c)
+
+The shared agent kernel now supports one bounded repair attempt when a text-only candidate fails verification for specific, evidence-grounded reasons.
+
+- The repair is eligible only when the run made no tool calls and has no tool history, the task is not a product/service build or external connection request, and the task text does not request an external state change.
+- The verifier must identify concrete `NOT_VERIFIED` acceptance checks with explanatory evidence. Missing verifier rows, contradictory statuses, malformed assessments, and non-specific gaps do not trigger a candidate repair.
+- The agent receives the original task, original candidate and verifier findings, and may return one complete revised candidate using only supplied context and existing research evidence. No tools are available in this repair pass.
+- The revised candidate is independently verified again through the existing verifier and deterministic acceptance-coverage gate. The kernel adopts it only when the evidence-backed verification quality strictly improves; otherwise it retains the original candidate.
+- This does not simulate or retry repository writes, product creation, service connections, deployment, publishing, messages, purchases, payments, or other external effects. Those require the normal tool execution path, task-intent checks, permissions and evidence.
+
+Regression coverage verifies successful repair of an incomplete text answer and verifies that a missing repository commit is not replaced by a text-only claim.
+
+### Exact-head CI verification (2026-12-26)
+
+- Push workflow [#51933029823](https://github.com/ldc902/AI-ecosystem/actions/runs/51933029823) completed successfully for this exact implementation head. Backend: **1,516 passed, 6 warnings in 88.58 seconds**. The isolated sandbox policy and real general-purpose-agent-to-sandbox-worker integration passed; the DNS-pinned public-browser/no-direct-egress check passed. The frontend job was skipped by the push workflow because this was a backend-only change.
+- Pull-request workflow [#51933035136](https://github.com/ldc902/AI-ecosystem/actions/runs/51933035136) completed successfully for this exact implementation head; **all five jobs passed**. Backend: **1,516 passed, 6 warnings**. Frontend type-check, production build, container/API runtime smoke tests, isolated sandbox policy, real agent-to-sandbox-worker integration, and public-browser egress checks passed.
+- The warnings were non-failing. These runs verify the committed code and isolated CI scenarios, not a production deployment, guaranteed fulfillment of arbitrary requests, live customer use, commercial acceptance or received revenue.
+
+**Capability boundary:** This increment improves recovery for evidence-backed text-only deliverables. It does not yet provide automatic tool-backed remediation for failed software builds, missing external integrations or other multi-step actions. Every agent's practical ability to fulfill a request still depends on the configured model/provider, available tools, task-specific permissions and approvals, required owner credentials, and the resources available to the run. The kernel must complete all feasible and authorized work and report any remaining blockers precisely.
