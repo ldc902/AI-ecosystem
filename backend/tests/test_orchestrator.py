@@ -5148,7 +5148,7 @@ def test_github_page_limit_accepts_100_from_provider_but_clamps_execution_to_50(
 
             assert run.status == "completed", (
                 f"status={run.status}; result={run.result!r}; "
-                f"steps={[(step.agent_id, step.status, step.result) for step in run.steps]!r}"
+                f"steps={[(step.agent_id, step.phase, step.status, step.output, step.error) for step in run.steps]!r}"
             )
             assert "history was inspected" in run.result
             github_tool = next(
