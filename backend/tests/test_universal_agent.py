@@ -244,6 +244,26 @@ def test_workspace_inventory_reads_route_to_tools_but_ordinary_lists_do_not():
         assert task_requires_tool_execution(task) is False, task
 
 
+def test_external_repository_reads_route_to_tools_but_ordinary_lists_remain_text_only():
+    resource_tasks = (
+        "List recent commits from the public GitHub repository acme/widget.",
+        "Show the branches in the GitHub repository acme/widget.",
+        "List open pull requests in acme/widget.",
+        "Could you inspect the repository files in acme/widget?",
+    )
+    for task in resource_tasks:
+        assert task_requires_tool_execution(task) is True, task
+        assert task_requires_model_planning(task) is True, task
+
+    explanatory_tasks = (
+        "List three reasons why testing matters.",
+        "Explain how to list recent commits.",
+        "Write a list of useful software design principles.",
+    )
+    for task in explanatory_tasks:
+        assert task_requires_tool_execution(task) is False, task
+
+
 def test_film_assembly_and_subtitle_requests_use_tool_execution_but_explanations_do_not():
     assert task_requires_tool_execution("Assemble a feature film from these video scenes.") is True
     assert task_requires_model_planning("Assemble a feature film from these video scenes.") is True
