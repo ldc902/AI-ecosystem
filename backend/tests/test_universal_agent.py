@@ -176,6 +176,8 @@ def test_real_execution_research_and_artifact_requests_keep_tool_capabilities():
         "Could you commit the changes to the named repository?",
         "Review the PR and merge it only after CI passes.",
         "Could you search the web for three independent reviews?",
+        "Click the Documentation link on the website and read the page.",
+        "Use the browser to fill the public search field and inspect results.",
         "Maintain private working files for this agent.",
         "Create a short film with animated sequences.",
         "Produce a movie trailer from this concept.",
@@ -207,6 +209,13 @@ def test_real_execution_research_and_artifact_requests_keep_tool_capabilities():
     for task in tool_tasks:
         assert task_requires_tool_execution(task) is True, task
         assert task_requires_model_planning(task) is True, task
+
+
+def test_computer_use_is_a_capability_domain_not_a_role_restriction():
+    domains = classify_capability_domains(
+        "Use browser automation to navigate a web interface and inspect a public service."
+    )
+    assert "computer_use" in domains
 
 
 def test_complex_text_tasks_still_receive_model_authored_plans():

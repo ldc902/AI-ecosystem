@@ -11,6 +11,7 @@ import re
 
 CAPABILITY_DOMAINS = (
     ("research", ("research", "market", "competitor", "customer", "documentation", "search")),
+    ("computer_use", ("computer use", "browser automation", "browser interaction", "web interface", "screen navigation", "user interface automation", "click links", "fill fields")),
     ("analysis", ("analy", "evaluate", "evaluation", "assess", "assessment", "feasibility", "due diligence", "planning", "forecast", "compare", "model", "strateg")),
     ("engineering", ("code", "source code", "programming", "software", "software development", "website", "app", "apps", "application", "web app", "mobile app", "app development", "api", "apis", "debug", "build", "construct", "construction", "architecture", "deploy", "deployment")),
     ("games", ("game", "gameplay", "game engine", "multiplayer", "level design", "game mechanic", "sprite", "unity", "unreal", "godot")),
@@ -205,7 +206,7 @@ _TOOL_ACTION_REQUEST = re.compile(
     r"^(?:please\s+|kindly\s+|now\s+)?(?:research|search|browse|look\s+up|look\s+into|find|fetch|"
     r"retrieve|scrape|crawl|inspect|check|verify|download|upload|open|read|run|execute|compile|"
     r"build|implement|modify|edit|update|fix|debug|test|deploy|publish|connect|integrate|install|"
-    r"configure|send|submit|post|purchase|pay|transfer|book|reserve|delete|remove|maintain|manage|"
+    r"configure|send|submit|post|purchase|pay|transfer|book|reserve|delete|remove|maintain|manage|click|scroll|fill|interact|"
     r"merge|rebase|commit|push|pull|clone|checkout|branch|stage|tag|revert|cherry-pick)\b|"
     r"\b(?:i\s+want\s+you\s+to|i\s+need\s+you\s+to|please|help\s+me(?:\s+to)?|go\s+ahead\s+and|"
     r"can\s+you|could\s+you|would\s+you|will\s+you)\s+(?:please\s+)?(?:research|search|browse|look\s+up|look\s+into|find|fetch|retrieve|"
@@ -311,6 +312,12 @@ def task_requires_tool_execution(task: str) -> bool:
     has_url = bool(re.search(r"https?://|\bwww\.", normalized, re.IGNORECASE))
     has_file_output = bool(_FILE_OUTPUT_REQUEST.search(normalized))
     has_chained_artifact_action = bool(_CHAINED_ARTIFACT_ACTION.search(normalized))
+    has_browser_interaction_request = bool(re.search(
+        r"\\b(?:use|operate|control)\\s+(?:the\\s+)?(?:computer|browser)\\b|"
+        r"\\b(?:click|scroll|fill|interact)\\b.{0,100}\\b(?:browser|computer|website|webpage|interface|field)\\b",
+        normalized,
+        re.IGNORECASE,
+    ))
     has_structured_financial_model = bool(
         _STRUCTURED_FINANCIAL_MODEL_REQUEST.search(normalized)
         and _QUANTITATIVE_INPUT.search(normalized)
@@ -353,6 +360,7 @@ def task_requires_tool_execution(task: str) -> bool:
         or has_product_launch_tool_request
         or has_external_record_action
         or has_stateful_workflow_outcome
+        or has_browser_interaction_request
     )
 
 

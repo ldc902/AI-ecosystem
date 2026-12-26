@@ -177,7 +177,8 @@ def browser_operation_matches_task(query: str) -> bool:
     )
     target = (
         "website", "web site", "webpage", "web page", "url", "site",
-        "documentation", "docs", "article", "online page", "public page",
+        "documentation", "docs", "article", "online page", "public page", "browser",
+        "computer", "interface", "field", "form",
     )
     return any(item in task for item in action) and any(item in task for item in target)
 
