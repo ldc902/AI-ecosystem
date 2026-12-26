@@ -300,6 +300,19 @@ _WORKSPACE_RESOURCE_READ_REQUEST = re.compile(
     r"assets?|files?|folders?|repositories?|agents?|integrations?|tools?|services?|workflows?|documents?|artifacts?)\b",
     re.IGNORECASE,
 )
+_EXTERNAL_RESOURCE_READ_REQUEST = re.compile(
+    r"^(?:(?:please|kindly)\\s+)?(?:list|show|view|browse|inspect|enumerate|display|open|read|check|find|search|retrieve|fetch)\\b"
+    r".{0,180}\\b(?:commits?|commit history|branches?|tags?|pull requests?|issues?|releases?|"
+    r"workflow runs?|repositories?|repos?|repository tree|repository files?|repo files?|code files?|"
+    r"repository contents?|directory contents?|git history|git log|project files?)\\b|"
+    r"^(?:can|could|would|will)\\s+you\\s+(?:please\\s+)?(?:list|show|view|browse|inspect|enumerate|display|open|read|check|find|search|retrieve|fetch)\\b"
+    r".{0,180}\\b(?:commits?|commit history|branches?|tags?|pull requests?|issues?|releases?|"
+    r"workflow runs?|repositories?|repos?|repository tree|repository files?|repo files?|code files?|"
+    r"repository contents?|directory contents?|git history|git log|project files?)\\b",
+    re.IGNORECASE,
+)
+
+
 _CHAINED_ARTIFACT_ACTION = re.compile(
     r"\b(?:and|then)\b.{0,80}\b(?:create|generate|render|produce|design|draw|make|build|implement|develop)\b"
     r".{0,120}\b(?:images?|pictures?|illustrations?|logos?|videos?|animations?|audio|graphics?|"
@@ -327,6 +340,7 @@ def task_requires_tool_execution(task: str) -> bool:
     has_file_output = bool(_FILE_OUTPUT_REQUEST.search(normalized))
     has_chained_artifact_action = bool(_CHAINED_ARTIFACT_ACTION.search(normalized))
     has_workspace_resource_read = bool(_WORKSPACE_RESOURCE_READ_REQUEST.search(normalized))
+    has_external_resource_read = bool(_EXTERNAL_RESOURCE_READ_REQUEST.search(normalized))
     has_browser_interaction_request = bool(re.search(
         r"\b(?:use|operate|control)\s+(?:the\s+)?(?:computer|browser)\b|"
         r"\b(?:click|scroll|fill|interact)\b.{0,100}\b(?:browser|computer|website|webpage|interface|field)\b",
@@ -368,6 +382,7 @@ def task_requires_tool_execution(task: str) -> bool:
             or has_product_launch_tool_request
             or has_external_record_action
             or has_workspace_resource_read
+            or has_external_resource_read
         )
     return bool(
         has_explicit_action
@@ -383,6 +398,7 @@ def task_requires_tool_execution(task: str) -> bool:
         or has_browser_interaction_request
         or has_media_assembly
         or has_workspace_resource_read
+        or has_external_resource_read
         or is_media_production_task(normalized)
     )
 
