@@ -5510,7 +5510,29 @@ def test_repeated_completed_tool_call_is_suppressed_and_agent_finalizes_without_
                 RunCreate(agent_ids=[agent.id]),
             )
 
-            assert run.status == "completed"
+            executions = list((await session.scalars(
+                select(AgentExecution)
+                .where(AgentExecution.run_id == run.id)
+                .order_by(AgentExecution.created_at.asc())
+            )).all())
+            diagnostic = {
+                "run_status": run.status,
+                "run_result": str(run.result or "")[:2000],
+                "tool_turns": llm.tool_turns,
+                "finalizer_calls": llm.finalizer_calls,
+                "connection_checks": len(connection_checks),
+                "executions": [
+                    {
+                        "status": item.status,
+                        "error": item.error,
+                        "output": str(item.output or "")[:2000],
+                        "verification": (item.execution_plan or {}).get("verification"),
+                        "input_summary": str(item.input_summary or "")[-2200:],
+                    }
+                    for item in executions
+                ],
+            }
+            assert run.status == "completed", json.dumps(diagnostic, ensure_ascii=False, default=str)
             assert "already connected" in run.result.lower()
             assert llm.tool_turns == 2
             assert llm.finalizer_calls == 1
