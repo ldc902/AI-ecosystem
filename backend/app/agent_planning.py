@@ -6,6 +6,11 @@ analysis contract can be tested without running workflow side effects.
 
 import re
 
+from app.products import (
+    PRODUCT_CHECK_ACTIONS,
+    PRODUCT_CHECK_FINGERPRINT_ALGORITHM,
+    classify_product_check_evidence,
+)
 from app.universal_agent import classify_capability_domains
 from app.income_opportunities import is_income_related_task
 
@@ -2090,6 +2095,154 @@ def _normalize_work_unit_delegation_review(value: object) -> dict | None:
     }
 
 
+_WORK_UNIT_PRODUCT_CHECK_STATES = {
+    "passed_for_revision",
+    "failed_for_revision",
+    "unverified_for_revision",
+    "legacy_unknown",
+    "invalid_evidence",
+    "superseded",
+}
+
+
+def _work_unit_product_check_receipt(
+    tool_name: str,
+    result: object,
+    *,
+    failed: bool,
+    tool_call_id: str,
+) -> dict | None:
+    """Build a metadata-only check receipt bound to the sandbox-tested revision."""
+    if tool_name != "run_workspace_product_check" or not isinstance(result, dict):
+        return None
+
+    product_id = " ".join(str(result.get("product_id") or "").split())[:36]
+    if not product_id:
+        return None
+
+    action = " ".join(str(result.get("action") or "").split())[:64]
+    fingerprint = str(result.get("artifact_revision_sha256") or "").strip().lower()
+    algorithm = str(result.get("artifact_fingerprint_algorithm") or "").strip()[:80]
+    raw_file_count = result.get("artifact_file_count")
+    file_count = (
+        max(0, min(100, raw_file_count))
+        if type(raw_file_count) is int else 0
+    )
+    audit_arguments = {
+        "product_id": product_id,
+        "action": action,
+        "artifact_revision_sha256": fingerprint,
+        "artifact_fingerprint_algorithm": algorithm,
+        "artifact_file_count": file_count,
+    }
+    classification = classify_product_check_evidence(
+        product_id=product_id,
+        current_revision_sha256=fingerprint,
+        audit_status="failed" if failed else "executed",
+        arguments=audit_arguments,
+        result=result,
+    )
+    state_map = {
+        "current_passed": "passed_for_revision",
+        "current_failed": "failed_for_revision",
+        "current_unverified": "unverified_for_revision",
+        "legacy_unknown": "legacy_unknown",
+        "invalid_evidence": "invalid_evidence",
+        "stale": "superseded",
+    }
+    state = state_map.get(
+        str(classification.get("verification_state") or ""),
+        "invalid_evidence",
+    )
+    if action not in PRODUCT_CHECK_ACTIONS and state == "passed_for_revision":
+        state = "invalid_evidence"
+    return {
+        "product_id": product_id,
+        "action": action,
+        "artifact_revision_sha256": (
+            fingerprint if re.fullmatch(r"[0-9a-f]{64}", fingerprint) else ""
+        ),
+        "artifact_fingerprint_algorithm": algorithm,
+        "artifact_file_count": file_count,
+        "status": state,
+        "verified_for_revision": state == "passed_for_revision",
+        "tool_call_id": " ".join(str(tool_call_id or "").split())[:120],
+    }
+
+
+def _restore_work_unit_product_check_receipts(value: object) -> list[dict]:
+    """Restore only bounded check metadata; never resume raw sandbox output."""
+    if not isinstance(value, list):
+        return []
+    restored: list[dict] = []
+    for item in value[-8:]:
+        if not isinstance(item, dict):
+            continue
+        product_id = " ".join(str(item.get("product_id") or "").split())[:36]
+        if not product_id:
+            continue
+        action = " ".join(str(item.get("action") or "").split())[:64]
+        fingerprint = str(item.get("artifact_revision_sha256") or "").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+            fingerprint = ""
+        algorithm = str(item.get("artifact_fingerprint_algorithm") or "").strip()[:80]
+        raw_count = item.get("artifact_file_count")
+        file_count = (
+            max(0, min(100, raw_count))
+            if type(raw_count) is int else 0
+        )
+        status = str(item.get("status") or "").casefold()
+        if status not in _WORK_UNIT_PRODUCT_CHECK_STATES:
+            status = "invalid_evidence"
+        if status == "passed_for_revision" and not (
+            action in PRODUCT_CHECK_ACTIONS
+            and fingerprint
+            and algorithm == PRODUCT_CHECK_FINGERPRINT_ALGORITHM
+            and file_count >= 1
+        ):
+            status = "invalid_evidence"
+        receipt = {
+            "product_id": product_id,
+            "action": action,
+            "artifact_revision_sha256": fingerprint,
+            "artifact_fingerprint_algorithm": algorithm,
+            "artifact_file_count": file_count,
+            "status": status,
+            "verified_for_revision": status == "passed_for_revision",
+            "tool_call_id": " ".join(str(item.get("tool_call_id") or "").split())[:120],
+        }
+        superseded_by_tool = " ".join(
+            str(item.get("superseded_by_tool") or "").split()
+        )[:120]
+        superseded_by_call = " ".join(
+            str(item.get("superseded_by_tool_call_id") or "").split()
+        )[:120]
+        prior_status = str(item.get("prior_status") or "").casefold()
+        if status == "superseded":
+            if superseded_by_tool:
+                receipt["superseded_by_tool"] = superseded_by_tool
+            if superseded_by_call:
+                receipt["superseded_by_tool_call_id"] = superseded_by_call
+            if prior_status in _WORK_UNIT_PRODUCT_CHECK_STATES - {"superseded"}:
+                receipt["prior_status"] = prior_status
+        restored.append(receipt)
+    return restored
+
+
+def _product_mutation_revision(result: dict) -> tuple[str, str] | None:
+    """Read a product's post-operation revision digest without retaining tool data."""
+    product_id = " ".join(str(result.get("product_id") or "").split())[:36]
+    fingerprint = str(result.get("artifact_revision_sha256") or "").strip().lower()
+    algorithm = str(result.get("artifact_fingerprint_algorithm") or "").strip()[:80]
+    if not product_id:
+        return None
+    if not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+        return product_id, ""
+    if algorithm != PRODUCT_CHECK_FINGERPRINT_ALGORITHM:
+        return product_id, ""
+    return product_id, fingerprint
+
+
 def build_work_unit_progress(
     execution_plan: dict | None,
     existing_progress: dict | None = None,
@@ -2214,6 +2367,11 @@ def build_work_unit_progress(
                     "criteria_count": criteria_count,
                     "verified_criteria_count": verified_count,
                 }
+        product_check_evidence = _restore_work_unit_product_check_receipts(
+            saved.get("product_check_evidence")
+        )
+        if product_check_evidence:
+            unit_state["product_check_evidence"] = product_check_evidence
         if saved.get("delegated_agent_id"):
             unit_state["delegated_agent_id"] = str(saved["delegated_agent_id"])[:64]
         saved_delegation_review = _normalize_work_unit_delegation_review(
@@ -2387,6 +2545,61 @@ def record_work_unit_tool_result(
         payload.get("duplicate") is True and payload.get("executed") is False
     )
     result_failed = bool(failed)
+
+    if not duplicate_suppressed:
+        mutation_tools = {
+            "create_or_update_workspace_product",
+            "build_product_go_to_market_pack",
+        }
+        product_mutation = normalized_tool in mutation_tools
+        if normalized_tool == "run_workspace_powershell":
+            changes = payload.get("workspace_changes")
+            product_mutation = bool(
+                isinstance(changes, dict)
+                and any(
+                    isinstance(changes.get(key), list) and changes.get(key)
+                    for key in ("added", "modified", "removed")
+                )
+            )
+        if product_mutation:
+            mutation_revision = _product_mutation_revision(payload)
+            if mutation_revision is not None:
+                changed_product_id, new_fingerprint = mutation_revision
+                for unit in current["units"]:
+                    receipts = unit.get("product_check_evidence")
+                    if not isinstance(receipts, list):
+                        continue
+                    for receipt in receipts:
+                        if (
+                            not isinstance(receipt, dict)
+                            or receipt.get("product_id") != changed_product_id
+                            or receipt.get("status") in {
+                                "superseded", "legacy_unknown", "invalid_evidence"
+                            }
+                        ):
+                            continue
+                        same_revision = bool(
+                            new_fingerprint
+                            and receipt.get("artifact_revision_sha256") == new_fingerprint
+                            and receipt.get("artifact_fingerprint_algorithm")
+                            == PRODUCT_CHECK_FINGERPRINT_ALGORITHM
+                        )
+                        if same_revision:
+                            continue
+                        receipt["prior_status"] = str(receipt.get("status") or "")[:40]
+                        receipt["status"] = "superseded"
+                        receipt["verified_for_revision"] = False
+                        receipt["superseded_by_tool"] = normalized_tool
+                        receipt["superseded_by_tool_call_id"] = (
+                            " ".join(str(tool_call_id or "").split())[:120]
+                        )
+
+    result_receipt = _work_unit_product_check_receipt(
+        normalized_tool,
+        payload,
+        failed=result_failed,
+        tool_call_id=tool_call_id,
+    ) if not duplicate_suppressed else None
     if duplicate_suppressed:
         outcome = "duplicate_suppressed"
         next_status = target["status"]
@@ -2419,6 +2632,11 @@ def record_work_unit_tool_result(
         # evidence for the affected deliverable; it must be checked again.
         current["verification_status"] = "pending"
         target.pop("acceptance_verification", None)
+
+    if result_receipt is not None:
+        receipts = list(target.get("product_check_evidence") or [])
+        receipts.append(result_receipt)
+        target["product_check_evidence"] = receipts[-8:]
 
     target["last_tool"] = normalized_tool
     target["last_tool_call_id"] = " ".join(str(tool_call_id or "").split())[:120]
@@ -2747,6 +2965,29 @@ def render_work_unit_progress(progress: dict | None) -> str:
         objective = " ".join(str(unit.get("objective") or "").split())[:500]
         attempts = max(0, int(unit.get("attempt_count") or 0))
         lines.append(f"- {unit_id} [{status}; {attempts} tool attempt(s)]: {objective}")
+        product_check_evidence = unit.get("product_check_evidence")
+        if isinstance(product_check_evidence, list):
+            for receipt in product_check_evidence[-3:]:
+                if not isinstance(receipt, dict):
+                    continue
+                check_status = str(receipt.get("status") or "invalid_evidence").replace("_", " ")
+                check_action = str(receipt.get("action") or "unknown")[:64]
+                product_ref = str(receipt.get("product_id") or "")[:8]
+                revision = str(receipt.get("artifact_revision_sha256") or "")
+                revision_hint = revision[:12] if revision else "unavailable"
+                check_line = (
+                    f"  Product check: {check_status} ({check_action}; "
+                    f"product {product_ref or 'unknown'}; revision sha256:{revision_hint})."
+                )
+                if receipt.get("status") == "superseded":
+                    check_line += (
+                        " A later product edit superseded this check; it does not validate the latest revision."
+                    )
+                elif receipt.get("status") == "passed_for_revision":
+                    check_line += (
+                        " This pass applies only to the recorded revision; later edits require a new check."
+                    )
+                lines.append(check_line)
         acceptance_verification = unit.get("acceptance_verification")
         if isinstance(acceptance_verification, dict):
             acceptance_status = str(

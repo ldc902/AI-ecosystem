@@ -1306,6 +1306,229 @@ Verification and completion criteria: Independently verify the final brief and s
     assert "DO_NOT_RETAIN" not in str(revised)
 
 
+
+def test_work_unit_product_check_receipts_are_revision_bound_resumable_and_private():
+    from app.agent_planning import (
+        build_work_unit_progress,
+        record_work_unit_tool_result,
+        render_work_unit_progress,
+    )
+
+    plan = {
+        "work_units": [
+            {"unit_id": "work-01", "objective": "Build and verify the service."},
+            {"unit_id": "work-02", "objective": "Revise the service artifact."},
+        ],
+        "capability_routing": {
+            "work_units": [
+                {"work_unit_id": "work-01", "recommended_tools": [
+                    {"tool_name": "run_workspace_product_check", "rank": 1},
+                ]},
+                {"work_unit_id": "work-02", "recommended_tools": [
+                    {"tool_name": "create_or_update_workspace_product", "rank": 1},
+                ]},
+            ],
+        },
+    }
+    progress = record_work_unit_tool_result(
+        plan,
+        build_work_unit_progress(plan),
+        tool_name="run_workspace_product_check",
+        tool_call_id="check-current-revision",
+        result={
+            "product_id": "private-product-001",
+            "action": "node_check",
+            "status": "passed",
+            "exit_code": 0,
+            "artifact_revision_sha256": "a" * 64,
+            "artifact_fingerprint_algorithm": "sha256-canonical-json-v1",
+            "artifact_file_count": 2,
+            "stdout": "DO_NOT_RETAIN_STDOUT",
+            "stderr": "DO_NOT_RETAIN_STDERR",
+            "private_token": "DO_NOT_RETAIN_TOKEN",
+        },
+        failed=False,
+    )
+    by_id = {unit["work_unit_id"]: unit for unit in progress["units"]}
+    receipt = by_id["work-01"]["product_check_evidence"][0]
+    assert receipt["status"] == "passed_for_revision"
+    assert receipt["verified_for_revision"] is True
+    assert receipt["artifact_revision_sha256"] == "a" * 64
+    assert receipt["artifact_file_count"] == 2
+    assert "DO_NOT_RETAIN" not in str(progress)
+    assert "Product check: passed for revision" in render_work_unit_progress(progress)
+
+    resumed = build_work_unit_progress(plan, progress)
+    resumed_receipt = resumed["units"][0]["product_check_evidence"][0]
+    assert resumed_receipt == receipt
+
+    no_op_update = record_work_unit_tool_result(
+        plan,
+        resumed,
+        tool_name="create_or_update_workspace_product",
+        tool_call_id="same-revision-update",
+        result={
+            "product_id": "private-product-001",
+            "status": "updated",
+            "artifact_revision_sha256": "a" * 64,
+            "artifact_fingerprint_algorithm": "sha256-canonical-json-v1",
+        },
+        failed=False,
+    )
+    no_op_receipt = no_op_update["units"][0]["product_check_evidence"][0]
+    assert no_op_receipt["status"] == "passed_for_revision"
+    assert no_op_receipt["verified_for_revision"] is True
+
+    revised_product = record_work_unit_tool_result(
+        plan,
+        no_op_update,
+        tool_name="create_or_update_workspace_product",
+        tool_call_id="different-revision-update",
+        result={
+            "product_id": "private-product-001",
+            "status": "updated",
+            "artifact_revision_sha256": "b" * 64,
+            "artifact_fingerprint_algorithm": "sha256-canonical-json-v1",
+            "private_token": "DO_NOT_RETAIN_MUTATION_TOKEN",
+        },
+        failed=False,
+    )
+    revised_receipt = revised_product["units"][0]["product_check_evidence"][0]
+    assert revised_receipt["status"] == "superseded"
+    assert revised_receipt["verified_for_revision"] is False
+    assert revised_receipt["prior_status"] == "passed_for_revision"
+    assert revised_receipt["superseded_by_tool_call_id"] == "different-revision-update"
+    assert "superseded this check" in render_work_unit_progress(revised_product)
+    assert "DO_NOT_RETAIN" not in str(revised_product)
+
+    resumed_revised = build_work_unit_progress(plan, revised_product)
+    assert resumed_revised["units"][0]["product_check_evidence"][0]["status"] == "superseded"
+
+
+def test_work_unit_product_check_receipts_fail_closed_on_failed_or_inconsistent_results():
+    from app.agent_planning import build_work_unit_progress, record_work_unit_tool_result
+
+    plan = {
+        "work_units": [{"unit_id": "work-01", "objective": "Run the saved product check."}],
+        "capability_routing": {"work_units": [{
+            "work_unit_id": "work-01",
+            "recommended_tools": [{"tool_name": "run_workspace_product_check", "rank": 1}],
+        }]},
+    }
+    base = {
+        "product_id": "private-product-002",
+        "action": "node_check",
+        "artifact_revision_sha256": "c" * 64,
+        "artifact_fingerprint_algorithm": "sha256-canonical-json-v1",
+        "artifact_file_count": 1,
+    }
+
+    failed = record_work_unit_tool_result(
+        plan,
+        build_work_unit_progress(plan),
+        tool_name="run_workspace_product_check",
+        tool_call_id="failed-check",
+        result={**base, "status": "failed", "exit_code": 1},
+        failed=True,
+    )
+    failed_receipt = failed["units"][0]["product_check_evidence"][0]
+    assert failed_receipt["status"] == "failed_for_revision"
+    assert failed_receipt["verified_for_revision"] is False
+
+    inconsistent = record_work_unit_tool_result(
+        plan,
+        build_work_unit_progress(plan),
+        tool_name="run_workspace_product_check",
+        tool_call_id="inconsistent-check",
+        result={**base, "action": "arbitrary_action", "status": "passed", "exit_code": 0},
+        failed=False,
+    )
+    inconsistent_receipt = inconsistent["units"][0]["product_check_evidence"][0]
+    assert inconsistent_receipt["status"] == "invalid_evidence"
+    assert inconsistent_receipt["verified_for_revision"] is False
+
+    unavailable = record_work_unit_tool_result(
+        plan,
+        build_work_unit_progress(plan),
+        tool_name="run_workspace_product_check",
+        tool_call_id="unavailable-check",
+        result={**base, "status": "unavailable", "exit_code": None},
+        failed=False,
+    )
+    unavailable_receipt = unavailable["units"][0]["product_check_evidence"][0]
+    assert unavailable_receipt["status"] == "unverified_for_revision"
+    assert unavailable_receipt["verified_for_revision"] is False
+
+
+def test_work_unit_product_check_is_superseded_only_by_a_real_power_shell_product_change():
+    from app.agent_planning import build_work_unit_progress, record_work_unit_tool_result
+
+    plan = {
+        "work_units": [
+            {"unit_id": "work-01", "objective": "Check the product."},
+            {"unit_id": "work-02", "objective": "Edit product files through the isolated shell."},
+        ],
+        "capability_routing": {"work_units": [
+            {"work_unit_id": "work-01", "recommended_tools": [
+                {"tool_name": "run_workspace_product_check", "rank": 1},
+            ]},
+            {"work_unit_id": "work-02", "recommended_tools": [
+                {"tool_name": "run_workspace_powershell", "rank": 1},
+            ]},
+        ]},
+    }
+    checked = record_work_unit_tool_result(
+        plan,
+        build_work_unit_progress(plan),
+        tool_name="run_workspace_product_check",
+        tool_call_id="check-before-powershell",
+        result={
+            "product_id": "private-product-003",
+            "action": "python_tests",
+            "status": "passed",
+            "exit_code": 0,
+            "artifact_revision_sha256": "d" * 64,
+            "artifact_fingerprint_algorithm": "sha256-canonical-json-v1",
+            "artifact_file_count": 1,
+        },
+        failed=False,
+    )
+    unchanged = record_work_unit_tool_result(
+        plan,
+        checked,
+        tool_name="run_workspace_powershell",
+        tool_call_id="powershell-no-change",
+        result={
+            "product_id": "private-product-003",
+            "status": "passed",
+            "workspace_changes": {"added": [], "modified": [], "removed": []},
+            "artifact_revision_sha256": "d" * 64,
+            "artifact_fingerprint_algorithm": "sha256-canonical-json-v1",
+        },
+        failed=False,
+    )
+    assert unchanged["units"][0]["product_check_evidence"][0]["status"] == "passed_for_revision"
+
+    changed = record_work_unit_tool_result(
+        plan,
+        unchanged,
+        tool_name="run_workspace_powershell",
+        tool_call_id="powershell-changed-product",
+        result={
+            "product_id": "private-product-003",
+            "status": "passed",
+            "workspace_changes": {"added": [], "modified": ["src/index.js"], "removed": []},
+            "artifact_revision_sha256": "e" * 64,
+            "artifact_fingerprint_algorithm": "sha256-canonical-json-v1",
+        },
+        failed=False,
+    )
+    changed_receipt = changed["units"][0]["product_check_evidence"][0]
+    assert changed_receipt["status"] == "superseded"
+    assert changed_receipt["superseded_by_tool"] == "run_workspace_powershell"
+
+
+
 def test_work_unit_contracts_capture_inputs_outputs_and_acceptance_checks():
     from app.agent_planning import build_task_plan_record, render_execution_work_breakdown
 

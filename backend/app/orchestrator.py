@@ -12382,6 +12382,9 @@ class AgentOrchestrator:
                                                     ],
                                                     "validation_evidence": generated["plan"]["validation_evidence"],
                                                     "file_count": len(generated["files"]),
+                                                    "artifact_revision_sha256": _workspace_product_revision_sha256(safe_files),
+                                                    "artifact_fingerprint_algorithm": "sha256-canonical-json-v1",
+                                                    "artifact_file_count": len(safe_files),
                                                     "file_paths": generated["file_paths"],
                                                     "measurement_status": "template_created_no_actual_results",
                                                     "market_demand_verified": False,
@@ -12821,9 +12824,15 @@ class AgentOrchestrator:
                                                         product.updated_at = datetime.now(timezone.utc)
                                                         await session.flush()
                                                 script_hash = hashlib.sha256(script.encode("utf-8")).hexdigest()
+                                                current_product_files = validate_product_files(product.files or {})
                                                 tool_result = {
                                                     "product_id": product.id,
                                                     "product_name": product.name,
+                                                    "artifact_revision_sha256": _workspace_product_revision_sha256(
+                                                        current_product_files
+                                                    ),
+                                                    "artifact_fingerprint_algorithm": "sha256-canonical-json-v1",
+                                                    "artifact_file_count": len(current_product_files),
                                                     **powershell_result,
                                                     "workspace_changes": workspace_changes,
                                                     "execution_environment": (
@@ -13065,6 +13074,9 @@ class AgentOrchestrator:
                                                     "name": product.name,
                                                     "description": product.description,
                                                     "file_count": len(safe_files),
+                                                    "artifact_revision_sha256": _workspace_product_revision_sha256(safe_files),
+                                                    "artifact_fingerprint_algorithm": "sha256-canonical-json-v1",
+                                                    "artifact_file_count": len(safe_files),
                                                     "file_paths": sorted(safe_files),
                                                     "detail_endpoint": f"/api/v1/products/{product.id}",
                                                     "download_endpoint": f"/api/v1/products/{product.id}/archive",
