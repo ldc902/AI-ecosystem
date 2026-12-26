@@ -2878,6 +2878,62 @@ def test_explicitly_empty_arrows_run_each_box_as_an_independent_source():
 
     asyncio.run(scenario())
 
+def test_simple_text_request_uses_one_model_call_without_a_second_verification_roundtrip():
+    class CountingTextLLM:
+        def __init__(self):
+            self.completion_calls = []
+            self.verification_calls = 0
+
+        async def complete(self, **kwargs):
+            self.completion_calls.append(kwargs)
+            return "Hello. I am ready to help."
+
+        async def verify_task_result(self, **kwargs):
+            self.verification_calls += 1
+            return {
+                "verified": True,
+                "decision": "VERIFIED",
+                "summary": "The response meets every criterion.",
+                "checks": [],
+                "blockers": [],
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        llm = CountingTextLLM()
+        async with sessions() as session:
+            session.add(agent)
+            session.add(_test_stub_model_provider())
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[agent.id],
+                    connections=[],
+                    agent_queries={agent.id: "Say hello in one sentence."},
+                    operating_mode="unsupervised",
+                ),
+            )
+
+            assert run.status == "completed"
+            assert len(llm.completion_calls) == 1
+            assert llm.verification_calls == 0
+            assert "Hello." in run.result
+            verification = run.steps[0].execution_plan["verification"]
+            assert verification["status"] == "unavailable"
+            assert verification["decision"] == "NOT_RUN"
+            assert "second model call" in verification["summary"]
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_any_agent_box_can_receive_an_incoming_arrow():
     async def scenario():
         engine, sessions = _database()

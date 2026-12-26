@@ -13978,7 +13978,40 @@ class AgentOrchestrator:
                 verification_error_type = None
                 verifier = getattr(self.llm, "verify_task_result", None)
                 verification_provider = provider_for(agent)
-                if callable(verifier) and verification_provider is not None:
+                simple_text_only_task = bool(
+                    resume_state is None
+                    and not task_requires_model_planning(actual_prompt)
+                    and not task_requires_tool_execution(actual_prompt)
+                    and not locals().get("tool_history", [])
+                    and not tool_call_count
+                    and not web_evidence
+                    and not context
+                    and not feedback_applies_to_agent
+                    and assignment is None
+                )
+                if simple_text_only_task:
+                    # A one-sentence text response should not require a second
+                    # model round-trip solely to re-evaluate a non-empty answer.
+                    # Record this as verification unavailable, not as an
+                    # independently verified semantic or factual assessment.
+                    verification = {
+                        "verified": False,
+                        "decision": "NOT_RUN",
+                        "summary": (
+                            "The kernel received a non-empty text-only candidate. "
+                            "Independent semantic verification was skipped for this "
+                            "straightforward request to avoid an unnecessary second model call."
+                        ),
+                        "checks": [],
+                        "blockers": [],
+                    }
+                    verification_status = "unavailable"
+                    research_notes.append(
+                        "Skipped a second model verification call for this simple, text-only task. "
+                        "The response is recorded as completed, while independent semantic/factual "
+                        "verification remains explicitly unavailable."
+                    )
+                elif callable(verifier) and verification_provider is not None:
                     try:
                         async with self._llm_semaphore:
                             verification = await verifier(
