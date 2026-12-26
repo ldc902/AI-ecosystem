@@ -168,7 +168,7 @@ The connector permission editor now has a confirmation-protected **Revoke all ac
 
 ## Verification and release state
 
-- Previous verified implementation head [e46f4b0](https://github.com/ldc902/AI-ecosystem/commit/e46f4b067c5e46efdc91e3dea978e5399207242e) passed push workflow [#51830050239](https://github.com/ldc902/AI-ecosystem/actions/runs/51830050239) and pull-request workflow [#51830055918](https://github.com/ldc902/AI-ecosystem/actions/runs/51830055918). All five PR jobs completed successfully.
+- Earlier verified implementation head [550b4c5](https://github.com/ldc902/AI-ecosystem/commit/550b4c567a4f5c16b8c617e2b7b7866c761fe0a5) passed push workflow [#51830050239](https://github.com/ldc902/AI-ecosystem/actions/runs/51830050239) and pull-request workflow [#51830055918](https://github.com/ldc902/AI-ecosystem/actions/runs/51830055918). All five PR jobs completed successfully.
 - Backend: **1,493 passed, 6 warnings in 84.61 seconds** on push and **1,493 passed, 6 warnings in 58.66 seconds** on the pull-request workflow. This includes the complete resumed builder/re-review/approval integration regression.
 - SQLite migrations, repeated PostgreSQL migrations, partial-migration recovery and legacy Alembic-version upgrade passed.
 - The isolated sandbox job passed its worker-policy test and the real orchestrator-to-worker product execution scenario (**1 test passed in 4.68 seconds**).
@@ -221,7 +221,7 @@ CI success demonstrates only the checks actually run. A configured provider is n
 - Confirmed `eco45` exists.
 - Canonical base remains `main` at `d3d126b06947a466c59bb6b853ef632149ad9f75`.
 - Current implementation head recorded in this status is `760bcb23e784efb953c553c8b42bdc2e6a889bdf`.
-- The prior record identifies PR #88 as open, draft and unmerged. A fresh PR-state response was not available in this audit; no merge or deployment was attempted.
+- PR #88 is confirmed open, draft and unmerged against `main`; its current head is this `eco45` branch. No merge or deployment was attempted.
 
 **Baseline CI before the latest kernel separation change:**
 - Pull-request workflow [#51833003467](https://github.com/ldc902/AI-ecosystem/actions/runs/51833003467) and push workflow [#51832998954](https://github.com/ldc902/AI-ecosystem/actions/runs/51832998954) both completed successfully for the previous code head `e46f4b067c5e46efdc91e3dea978e5399207242e`.
