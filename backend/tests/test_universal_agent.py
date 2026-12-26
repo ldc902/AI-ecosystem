@@ -152,6 +152,8 @@ def test_simple_text_tasks_bypass_tool_selection_and_use_kernel_planning():
         "Write a short thank-you note.",
         "Explain how to build a website.",
         "Calculate 17 multiplied by 23.",
+        "Explain how net present value is calculated.",
+
         "Translate this sentence into French: Good morning.",
         "Draft a concise email asking to reschedule a meeting.",
         "Explain how to save a PDF document.",
@@ -167,6 +169,8 @@ def test_simple_text_tasks_bypass_tool_selection_and_use_kernel_planning():
 def test_real_execution_research_and_artifact_requests_keep_tool_capabilities():
     tool_tasks = (
         "Research the latest pricing for this API.",
+        "Model this project case: initial investment 100 USD, future net cash flows 60 USD and 60 USD, discount rate 10% per period.",
+        "Analyze business unit economics for a $50 price, $20 variable cost, and $900 monthly fixed costs.",
         "Merge this pull request after checking its status.",
         "Rebase the feature branch onto main.",
         "Could you commit the changes to the named repository?",

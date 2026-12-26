@@ -239,6 +239,24 @@ _CURRENT_INFORMATION_REQUEST = re.compile(
     r"recent|this\s+week|this\s+month|real[ -]?time|live)\b",
     re.IGNORECASE,
 )
+_STRUCTURED_FINANCIAL_MODEL_REQUEST = re.compile(
+    r"\b(?:model|calculate|compute|analy[sz]e|evaluate|compare|forecast|assess)\b"
+    r".{0,180}\b(?:investment|cash flows?|npv|irr|discount rate|net present value|"
+    r"unit economics|contribution margin|break[ -]?even|fixed costs?|variable costs?|"
+    r"customer acquisition cost|lifetime value|cac|ltv|portfolio|valuation)\b|"
+    r"\b(?:investment|cash flows?|npv|irr|discount rate|net present value|"
+    r"unit economics|contribution margin|break[ -]?even|fixed costs?|variable costs?|"
+    r"customer acquisition cost|lifetime value|cac|ltv|portfolio|valuation)\b"
+    r".{0,180}\b(?:model|calculate|compute|analy[sz]e|evaluate|compare|forecast|assess)\b",
+    re.IGNORECASE,
+)
+_QUANTITATIVE_INPUT = re.compile(
+    r"(?:[$€£]\s*\d|\b\d+(?:[.,]\d+)?\s*(?:%|usd|eur|gbp|dollars?|euros?|"
+    r"per\s+(?:month|year|unit|period)|units?|shares?|years?|months?)\b|"
+    r"\b(?:initial investment|cash flows?|discount rate|fixed costs?|variable costs?|"
+    r"price per unit|units sold|customer acquisition cost|lifetime value)\b)",
+    re.IGNORECASE,
+)
 _FILE_OUTPUT_REQUEST = re.compile(
     r"\b(?:as|into|to)\s+(?:a\s+|an\s+)?(?:pdf|file|spreadsheet|workbook|presentation|document|csv)\b",
     re.IGNORECASE,
@@ -269,6 +287,10 @@ def task_requires_tool_execution(task: str) -> bool:
     has_url = bool(re.search(r"https?://|\bwww\.", normalized, re.IGNORECASE))
     has_file_output = bool(_FILE_OUTPUT_REQUEST.search(normalized))
     has_chained_artifact_action = bool(_CHAINED_ARTIFACT_ACTION.search(normalized))
+    has_structured_financial_model = bool(
+        _STRUCTURED_FINANCIAL_MODEL_REQUEST.search(normalized)
+        and _QUANTITATIVE_INPUT.search(normalized)
+    )
     if _EXPLANATORY_TEXT_REQUEST.match(normalized):
         has_chained_side_effect = bool(re.search(
             r"\b(?:and|then)\s+(?:send|submit|post|purchase|pay|transfer|book|reserve|"
@@ -283,6 +305,7 @@ def task_requires_tool_execution(task: str) -> bool:
             or is_product_or_service_build_task(normalized)
             or has_chained_side_effect
             or has_chained_artifact_action
+            or has_structured_financial_model
         )
     return bool(
         has_explicit_action
@@ -291,6 +314,7 @@ def task_requires_tool_execution(task: str) -> bool:
         or has_url
         or is_product_or_service_build_task(normalized)
         or is_external_connection_task(normalized)
+        or has_structured_financial_model
     )
 
 
