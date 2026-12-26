@@ -84,10 +84,10 @@ _PRODUCT_BUILD_INTENT = re.compile(
     re.IGNORECASE,
 )
 _PRODUCT_BUILD_ARTIFACT = re.compile(
-    r"\b(?:products?|services?|software|websites?|web apps?|mobile apps?|applications?|"
-    r"apis?|saas|dashboards?|games?|plugins?|platforms?|digital tools?|storefronts?|"
-    r"e-commerce|client portals?|microservices?|browser extensions?|courses?|"
-    r"training programs?|workflows?|integrations?)\b",
+    r"\b(?:products?|services?|software|source\s+code|tools?|agents?|websites?|web apps?|"
+    r"mobile apps?|applications?|apis?|saas|dashboards?|games?|plugins?|platforms?|"
+    r"digital tools?|storefronts?|e-commerce|client portals?|microservices?|browser extensions?|"
+    r"extensions?|modules?|components?|courses?|training programs?|workflows?|integrations?)\b",
     re.IGNORECASE,
 )
 _EXTERNAL_CONNECTION_INTENT = re.compile(
@@ -117,6 +117,38 @@ def is_product_or_service_build_task(task: str) -> bool:
     ):
         return False
     return True
+
+
+MEDIA_PRODUCTION_PRINCIPLES = (
+    "Media production: classify the requested output precisely as a still image, animated image/GIF, short MP4 clip, edited video, or long-form film. These are different deliverables; never substitute one format or production stage for another.",
+    "For narrative films and multi-scene videos, create a coherent treatment and script, define scenes and shots, plan visual continuity and sound, then generate or source the required scene assets. Keep character, setting, wardrobe, lighting, framing, and style consistent across shots.",
+    "Use the image generator for still artwork, the animation generator for GIF loops, and the video generator for MP4 clips. A single generated clip is not a completed long-form film. Discover and connect a suitable editing/assembly capability when a final multi-scene film is requested; assemble and render the final timeline when an executable tool is available.",
+    "Video generation and video editing are separate capabilities. Do not claim to have trimmed, composited, subtitled, mixed, color-graded, or transformed user-supplied footage unless an actual editing operation and output confirm it.",
+    "Include narration, dialogue, captions, sound design, and music when requested and supported. Use original or properly licensed material; do not invent rights or claim that a soundtrack was mixed when no such operation occurred.",
+    "Verify that each requested asset was saved, that the final media file exists, and that its actual format, duration, and dimensions match the requested deliverable where those properties can be inspected. Report missing editing, assembly, or rendering capabilities as precise blockers while preserving completed scenes and production materials.",
+)
+
+
+def is_media_production_task(task: str) -> bool:
+    """Identify a request to create, edit, or assemble visual/audio media."""
+    normalized = re.sub(r"\s+", " ", str(task or "")).strip()
+    if not normalized:
+        return False
+    has_media = bool(re.search(
+        r"\b(?:images?|pictures?|photos?|illustrations?|logos?|visuals?|graphics?|"
+        r"animations?|gifs?|videos?|movies?|films?|clips?|trailers?|documentaries?|"
+        r"reels?|shorts?|audio|soundtracks?|voiceovers?|motion\s+graphics?)\b",
+        normalized,
+        re.IGNORECASE,
+    ))
+    has_production_intent = bool(re.search(
+        r"\b(?:create|make|produce|generate|render|draw|design|edit|assemble|cut|"
+        r"animate|film|shoot|record|compose|develop|build|deliver|export|add|remove|"
+        r"convert|transform|enhance|upscale|subtitle|caption|mix)\b",
+        normalized,
+        re.IGNORECASE,
+    ))
+    return has_media and has_production_intent
 
 
 def is_external_connection_task(task: str) -> bool:
@@ -331,5 +363,10 @@ def build_universal_agent_contract(
         lines.extend((
             "External integration and connection contract",
             *[f"- {principle}" for principle in EXTERNAL_CONNECTION_PRINCIPLES],
+        ))
+    if is_media_production_task(normalized_task):
+        lines.extend((
+            "Media creation, filmmaking and video-production contract",
+            *[f"- {principle}" for principle in MEDIA_PRODUCTION_PRINCIPLES],
         ))
     return "\n".join(lines)[:11000]

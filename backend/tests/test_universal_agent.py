@@ -5,6 +5,7 @@ from app.universal_agent import (
     classify_capability_domains,
     is_external_connection_task,
     is_product_or_service_build_task,
+    is_media_production_task,
     task_requires_model_planning,
     task_requires_tool_execution,
 )
@@ -64,6 +65,40 @@ def test_capability_classification_is_stable_and_not_a_role_allowlist():
     )
     assert domains == ["research", "engineering", "business", "sales", "finance"]
     assert [name for name, _ in CAPABILITY_DOMAINS] != domains
+
+
+def test_building_tools_agents_and_source_code_is_product_delivery_work():
+    for task in (
+        "Build a tool that generates videos.",
+        "Develop an autonomous agent for software creation.",
+        "Create a plugin that connects two applications.",
+        "Implement a source-code utility for researching documentation.",
+    ):
+        assert is_product_or_service_build_task(task), task
+        contract = build_universal_agent_contract(task, allow_auto_spawn=False)
+        assert "Create a complete working vertical slice" in contract
+        assert "tests" in contract
+
+
+def test_media_production_contract_distinguishes_clips_from_full_films():
+    contract = build_universal_agent_contract(
+        "Create a short film with a script, storyboard, dialogue and several scenes.",
+        allow_auto_spawn=False,
+    )
+    assert "still image, animated image/GIF, short MP4 clip, edited video, or long-form film" in contract
+    assert "A single generated clip is not a completed long-form film." in contract
+    assert "editing/assembly capability" in contract
+    assert "Verify that each requested asset was saved" in contract
+
+
+def test_media_production_contract_is_not_added_to_explanatory_text_requests():
+    contract = build_universal_agent_contract(
+        "Explain how short films are usually edited.",
+        allow_auto_spawn=False,
+    )
+    assert is_media_production_task("Create a documentary with multiple scenes.") is True
+    assert is_media_production_task("Explain how documentaries are edited.") is False
+    assert "Media creation, filmmaking and video-production contract" not in contract
 
 
 def test_product_deliverable_does_not_implicitly_mean_business_monetization():
