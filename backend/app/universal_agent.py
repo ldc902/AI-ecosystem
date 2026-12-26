@@ -250,6 +250,13 @@ _STRUCTURED_FINANCIAL_MODEL_REQUEST = re.compile(
     r".{0,180}\b(?:model|calculate|compute|analy[sz]e|evaluate|compare|forecast|assess)\b",
     re.IGNORECASE,
 )
+_STATEFUL_WORKFLOW_OUTCOME_REQUEST = re.compile(
+    r"\b(?:customer|contact|lead|account|record|database entry|row|invoice|subscription|"
+    r"calendar event|event|ticket|task|order|booking|reservation|crm item|user profile)\b"
+    r".{0,100}\b(?:must|needs? to|has to|should|is required to)\b"
+    r".{0,100}\b(?:be\s+)?(?:ready|available|created|updated|saved|stored|prepared|complete|completed)\b",
+    re.IGNORECASE,
+)
 _EXTERNAL_RECORD_ACTION_REQUEST = re.compile(
     r"\b(?:create|add|update|modify|edit|delete|remove|archive|restore)\b"
     r".{0,100}\b(?:customer|contact|lead|account|record|database entry|row|invoice|"
@@ -314,6 +321,9 @@ def task_requires_tool_execution(task: str) -> bool:
     has_external_record_action = bool(
         _EXTERNAL_RECORD_ACTION_REQUEST.search(normalized)
     )
+    has_stateful_workflow_outcome = bool(
+        _STATEFUL_WORKFLOW_OUTCOME_REQUEST.search(normalized)
+    )
     if _EXPLANATORY_TEXT_REQUEST.match(normalized):
         has_chained_side_effect = bool(re.search(
             r"\b(?:and|then)\s+(?:send|submit|post|purchase|pay|transfer|book|reserve|"
@@ -342,6 +352,7 @@ def task_requires_tool_execution(task: str) -> bool:
         or has_structured_financial_model
         or has_product_launch_tool_request
         or has_external_record_action
+        or has_stateful_workflow_outcome
     )
 
 

@@ -191,6 +191,8 @@ def test_real_execution_research_and_artifact_requests_keep_tool_capabilities():
         "Draw a simple flowchart for this process.",
         "Draft the update and then send it to the team.",
         "Create a customer record now with name 'Approval pause test'.",
+        "The customer record must be ready for the next workflow stage.",
+
         "Update the customer record with the supplied details.",
         "Delete the duplicate contact from the CRM.",
         "Prepare a practical product launch plan and identify useful deliverables.",
