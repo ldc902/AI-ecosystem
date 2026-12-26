@@ -167,6 +167,10 @@ def test_simple_text_tasks_bypass_tool_selection_and_use_kernel_planning():
 def test_real_execution_research_and_artifact_requests_keep_tool_capabilities():
     tool_tasks = (
         "Research the latest pricing for this API.",
+        "Merge this pull request after checking its status.",
+        "Rebase the feature branch onto main.",
+        "Could you commit the changes to the named repository?",
+        "Review the PR and merge it only after CI passes.",
         "Could you search the web for three independent reviews?",
         "Maintain private working files for this agent.",
         "Create a short film with animated sequences.",
