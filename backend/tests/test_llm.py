@@ -12,6 +12,7 @@ from app.llm import (
     _safe_error,
     _provider_usage_snapshot,
     _compact_system_content,
+    _compact_tool_definitions,
     TPM_RETRY_SYSTEM_PROMPT_CHARS,
     _system_content,
     _user_content,
@@ -541,6 +542,70 @@ def test_agent_research_planner_falls_back_to_task_when_gap_has_no_query(monkeyp
     assert decision.query == "What is an AI agent?"
     assert decision.stop is False
     assert "fallback search query" in decision.rationale
+
+
+def test_qwen3_retains_universal_bootstrap_tools_for_uncatalogued_action_requests():
+    def tool(name, description):
+        return {
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": description,
+                "parameters": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                    "required": ["query"],
+                    "additionalProperties": False,
+                },
+            },
+        }
+
+    tools = [
+        tool("unrelated_inventory_mutation", "Update a stockroom quantity."),
+        tool("run_workspace_powershell", "Execute local scripts in an isolated saved product."),
+        tool("discover_public_apis", "Discover public API operations for missing capabilities."),
+        tool("browser_open_public_page", "Read a public page for research and evidence."),
+        tool("discover_mcp_servers", "Discover external MCP services for missing capabilities."),
+        tool("create_or_update_workspace_product", "Create and revise a durable software or service artifact."),
+        tool("run_workspace_product_check", "Build and test an existing saved product."),
+    ]
+
+    selected = _compact_tool_definitions(
+        tools,
+        "Please solve this unfamiliar task: optimize orbital supply routing.",
+        None,
+        max_chars=6_000,
+        relevance_only=True,
+    )
+    selected_names = [item["function"]["name"] for item in selected]
+
+    assert selected_names == [
+        "discover_mcp_servers",
+        "discover_public_apis",
+        "browser_open_public_page",
+        "create_or_update_workspace_product",
+        "run_workspace_product_check",
+        "run_workspace_powershell",
+    ]
+    assert "unrelated_inventory_mutation" not in selected_names
+
+
+def test_qwen3_does_not_offer_bootstrap_tools_for_text_only_questions():
+    tools = [{
+        "type": "function",
+        "function": {
+            "name": "discover_mcp_servers",
+            "description": "Discover services for missing capabilities.",
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        },
+    }]
+    assert _compact_tool_definitions(
+        tools,
+        "What is an AI agent?",
+        None,
+        max_chars=6_000,
+        relevance_only=True,
+    ) == []
 
 
 def test_qwen3_does_not_receive_irrelevant_tools_for_plain_questions(monkeypatch):

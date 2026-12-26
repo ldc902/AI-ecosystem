@@ -367,6 +367,31 @@ def _tool_history_names(tool_history: list[dict] | None) -> set[str]:
     return names
 
 
+_TOOL_ACTION_INTENT_RE = re.compile(
+    r"\\b(?:solve|complete|execute|perform|build|create|make|develop|implement|design|produce|"
+    r"generate|research|investigate|find|search|discover|connect|integrate|automate|fix|debug|"
+    r"deploy|publish|configure|run|launch|improve|optimi[sz]e|handle|organize|organise)\\b",
+    re.IGNORECASE,
+)
+
+# These are cross-domain bootstrap capabilities, not a specialist allowlist.
+# They let a small tool-calling model discover or construct the capability it
+# needs when literal task/tool wording does not overlap at all.
+_UNIVERSAL_BOOTSTRAP_TOOL_PRIORITY = (
+    "discover_mcp_servers",
+    "discover_public_apis",
+    "browser_open_public_page",
+    "create_or_update_workspace_product",
+    "run_workspace_product_check",
+    "run_workspace_powershell",
+)
+
+
+def _task_requires_execution_capability(prompt: str) -> bool:
+    """Distinguish action-oriented requests from ordinary text-only questions."""
+    return bool(_TOOL_ACTION_INTENT_RE.search(str(prompt or "")))
+
+
 def _compact_tool_definitions(
     tools: list[dict],
     prompt: str,
@@ -431,9 +456,22 @@ def _compact_tool_definitions(
             or str((item[2].get("function") or {}).get("name") or "") in used_names
             or str((item[2].get("function") or {}).get("name") or "") == recent_used_name
         ]
+        if not relevant and not used_names and _task_requires_execution_capability(prompt):
+            # A lexical miss is not proof that the agent lacks a suitable tool.
+            # Keep a small, ordered set of general discovery/build/check operations
+            # so the model can create or discover a route for unfamiliar tasks.
+            bootstrap = {
+                str((item[2].get("function") or {}).get("name") or ""): item
+                for item in scored
+            }
+            relevant = [
+                bootstrap[name]
+                for name in _UNIVERSAL_BOOTSTRAP_TOOL_PRIORITY
+                if name in bootstrap
+            ]
         # Never offer an arbitrary tool list when no capability matches the task.
-        # This prevents small tool-calling models from selecting unrelated operations
-        # merely because those schemas happened to fit the context budget.
+        # For action-oriented lexical misses, only the universal capability
+        # bootstrap set is retained; unrelated operations remain excluded.
         scored = relevant
 
     selected_indices: set[int] = set()

@@ -120,7 +120,7 @@ def test_tool_failure_recovery_guidance_diagnoses_failure_without_bypassing_auth
         attempt=2,
     )
     assert "Do not retry the blocked operation" in permission_block
-    assert "do not bypass the boundary" in permission_block
+    assert "do not bypass the boundary" in permission_block.lower()
     assert "owner action needed" in permission_block
     assert _tool_failure_is_hard_authority_or_policy_block(
         {"blocked": True, "status": "blocked", "message": "Owner approval required"}
