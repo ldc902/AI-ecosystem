@@ -6663,7 +6663,7 @@ class AgentOrchestrator:
                                 "Edit one existing MP4 clip or assemble a finished MP4 film from 2 to 12 MP4 scene assets already saved in the shared workspace. "
                                 "First use list_workspace_assets to identify exact scene asset IDs; scene_asset_ids order is the final timeline order. "
                                 "Use one clip for trimming or burning in timed subtitles; use 2 to 12 clips for a multi-scene film with clean cuts. "
-                                "Optionally supply scene_ranges with one entry per scene to trim source footage by in/out times in seconds; use null for an untrimmed clip. For a single-clip edit, the original audio is retained unless soundtrack_asset_id supplies replacement audio. For multi-scene assembly, original clip audio is not retained; an optional saved soundtrack can be supplied. The editor stores the verified H.264 MP4 as a new WorkspaceAsset. "
+                                "Optionally supply scene_ranges with one entry per scene to trim source footage by in/out times in seconds; use null for an untrimmed clip. For a single-clip edit, the original audio is retained unless soundtrack_asset_id supplies replacement audio. For multi-scene assembly, set preserve_source_audio=true to retain and concatenate existing scene audio; clips without an audio track contribute silence. If soundtrack_asset_id is also supplied, it is mixed underneath the original scene audio at a lower level and output peaks are limited. Without preserve_source_audio, multi-scene source audio is omitted and a supplied soundtrack replaces it. The editor stores the verified H.264 MP4 as a new WorkspaceAsset. "
                                 "Optional subtitles are burned into the rendered video using timed cue text on the final timeline. "
                                 "It does not invent scenes, add transitions, add graphic overlays, automatically transcribe speech, or publish the film. "
                                 "The editor runs in a network-disabled container and rejects missing, non-MP4, invalid, oversized, or overlong inputs. "
@@ -6682,7 +6682,12 @@ class AgentOrchestrator:
                                     "soundtrack_asset_id": {
                                         "type": ["string", "null"],
                                         "format": "uuid",
-                                        "description": "Optional saved audio asset UUID for the film soundtrack.",
+                                        "description": "Optional saved audio asset UUID. Replaces source audio by default; when preserve_source_audio=true it is mixed underneath the original scene audio at a lower level.",
+                                    },
+                                    "preserve_source_audio": {
+                                        "type": "boolean",
+                                        "default": false,
+                                        "description": "For multi-scene edits, retain each scene's original audio, trim it with the scene, concatenate it in timeline order, and fill clips without audio with silence. If a soundtrack_asset_id is also supplied, mix it underneath the original scene sound. Defaults to false for multi-scene assembly; single-clip edits retain original sound by default when no soundtrack is supplied.",
                                     },
                                     "scene_ranges": {
                                         "type": "array",
@@ -13298,6 +13303,7 @@ class AgentOrchestrator:
                                                     "soundtrack_asset_id": arguments.get("soundtrack_asset_id"),
                                                     "scene_ranges": arguments.get("scene_ranges"),
                                                     "subtitles": arguments.get("subtitles"),
+                                                    "preserve_source_audio": arguments.get("preserve_source_audio", False),
                                                     "title": str(
                                                         arguments.get("title")
                                                         or (
@@ -13344,12 +13350,16 @@ class AgentOrchestrator:
                                                         + str(tool_result.get("subtitle_count") or 0)
                                                         + " subtitle cue(s) burned in; "
                                                         + (
-                                                            "original source audio preserved."
-                                                            if tool_result.get("source_audio_preserved")
+                                                            "original scene audio mixed with the soundtrack."
+                                                            if tool_result.get("source_audio_mixed_with_soundtrack")
                                                             else (
-                                                                "replacement soundtrack included."
-                                                                if tool_result.get("soundtrack_included")
-                                                                else "no audio stream preserved."
+                                                                "original source audio preserved."
+                                                                if tool_result.get("source_audio_preserved")
+                                                                else (
+                                                                    "replacement soundtrack included."
+                                                                    if tool_result.get("soundtrack_included")
+                                                                    else "no audio stream preserved."
+                                                                )
                                                             )
                                                         )
                                                     )

@@ -129,13 +129,20 @@ async def _handle_job(job_path: Path) -> None:
             "id", "action", "scene_count", "scene_ranges",
             "soundtrack_extension", "resolution", "fps", "timeout_seconds",
         }
+        allowed_fields = (
+            required_fields,
+            required_fields | {"subtitle_count"},
+            required_fields | {"preserve_source_audio"},
+            required_fields | {"subtitle_count", "preserve_source_audio"},
+        )
         if (
             not isinstance(job, dict)
-            or set(job) not in (required_fields, required_fields | {"subtitle_count"})
+            or set(job) not in allowed_fields
             or job.get("action") != "assemble_film"
         ):
             raise ValueError("Unsupported media editor job.")
         job.setdefault("subtitle_count", 0)
+        job.setdefault("preserve_source_audio", False)
         job_id = str(job.get("id") or "")
         uuid.UUID(job_id)
         result = await _execute_unprivileged(job)

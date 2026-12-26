@@ -196,6 +196,7 @@ async def assemble_workspace_film(
     soundtrack_asset_id: str | None = None,
     scene_ranges: list[dict | None] | None = None,
     subtitles: list[dict] | None = None,
+    preserve_source_audio: bool = False,
     title: str = "Assembled film",
     resolution: str = "1080p",
     fps: int = 24,
@@ -222,6 +223,8 @@ async def assemble_workspace_film(
         raise ValueError("Film resolution must be 720p or 1080p.")
     if type(fps) is not int or fps not in ALLOWED_FPS:
         raise ValueError("Film frame rate must be 24, 25, or 30 FPS.")
+    if type(preserve_source_audio) is not bool:
+        raise ValueError("preserve_source_audio must be a boolean.")
     normalized_scene_ranges = normalize_scene_ranges(scene_ranges, len(normalized_ids))
     normalized_subtitles = normalize_subtitle_cues(subtitles)
     subtitle_document = build_srt_document(normalized_subtitles)
@@ -278,6 +281,7 @@ async def assemble_workspace_film(
         "scene_count": len(scene_bytes),
         "scene_ranges": normalized_scene_ranges,
         "subtitle_count": len(normalized_subtitles),
+        "preserve_source_audio": preserve_source_audio,
         "soundtrack_extension": soundtrack_extension,
         "resolution": resolution,
         "fps": fps,
@@ -330,6 +334,12 @@ async def assemble_workspace_film(
                     raise RuntimeError("The media editor did not verify source-audio preservation.")
                 if type(result.get("audio_stream_present")) is not bool:
                     raise RuntimeError("The media editor did not verify the output audio stream.")
+                if type(result.get("source_audio_mixed_with_soundtrack")) is not bool:
+                    raise RuntimeError("The media editor did not verify source-audio mix metadata.")
+                if result["source_audio_mixed_with_soundtrack"] and (
+                    not result["source_audio_preserved"] or soundtrack is None
+                ):
+                    raise RuntimeError("The media editor reported an invalid source-audio mix.")
                 if (soundtrack is not None or result["source_audio_preserved"]) and not result["audio_stream_present"]:
                     raise RuntimeError("The completed MP4 is missing its requested audio stream.")
                 if output_path.stat().st_size > MAX_FILM_OUTPUT_BYTES:
@@ -369,6 +379,7 @@ async def assemble_workspace_film(
                     "subtitles_burned_in": bool(result.get("subtitles_burned_in")),
                     "soundtrack_included": soundtrack is not None,
                     "source_audio_preserved": bool(result.get("source_audio_preserved")),
+                    "source_audio_mixed_with_soundtrack": bool(result.get("source_audio_mixed_with_soundtrack")),
                     "audio_stream_present": bool(result.get("audio_stream_present")),
                     "duration_seconds": duration,
                     "width": int(result.get("width") or width),
@@ -380,6 +391,7 @@ async def assemble_workspace_film(
                         "video_stream": True,
                         "audio_stream": bool(result.get("audio_stream_present")),
                         "source_audio_preserved": bool(result.get("source_audio_preserved")),
+                        "source_audio_mixed_with_soundtrack": bool(result.get("source_audio_mixed_with_soundtrack")),
                         "output_size_bytes": len(output_data),
                         "duration_seconds": duration,
                     },

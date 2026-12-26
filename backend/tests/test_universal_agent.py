@@ -89,6 +89,8 @@ def test_media_production_contract_distinguishes_clips_from_full_films():
     assert "A single generated clip is not a completed long-form film." in contract
     assert "editing/assembly capability" in contract
     assert "Verify that each requested asset was saved" in contract
+    assert "set preserve_source_audio=true" in contract
+    assert "mixes underneath the original scene audio at a lower level" in contract
 
 
 def test_media_production_contract_is_not_added_to_explanatory_text_requests():

@@ -29,6 +29,7 @@ def _job(scene_ranges):
         "scene_count": 2,
         "scene_ranges": scene_ranges,
         "subtitle_count": 0,
+        "preserve_source_audio": False,
         "soundtrack_extension": None,
         "resolution": "1080p",
         "fps": 24,
@@ -93,6 +94,49 @@ def test_single_clip_edit_has_a_trimmed_source_audio_filter():
         "[0:a:0]atrim=start=1.250000:end=4.500000,"
         "aresample=48000,asetpts=PTS-STARTPTS[aout]"
     )
+
+
+def test_scene_audio_filters_preserve_trimmed_audio_and_fill_missing_audio_with_silence():
+    source_filter = WORKER["_scene_audio_filter"](
+        1,
+        (1.25, 4.5),
+        duration=3.25,
+        has_audio=True,
+    )
+    assert source_filter.startswith(
+        "[1:a:0]atrim=start=1.250000:end=4.500000,"
+        "asetpts=PTS-STARTPTS,aresample=48000"
+    )
+    assert "atrim=duration=3.250000[a1]" in source_filter
+
+    silence_filter = WORKER["_scene_audio_filter"](
+        2,
+        (0.0, 2.0),
+        duration=2.0,
+        has_audio=False,
+    )
+    assert silence_filter == (
+        "anullsrc=r=48000:cl=stereo,"
+        "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+        "atrim=duration=2.000000[a2]"
+    )
+
+
+def test_source_audio_policy_is_opt_in_for_films_and_default_on_for_single_clip_edits():
+    should_preserve = WORKER["_should_preserve_source_audio"]
+    assert should_preserve([True], requested=False, soundtrack_attached=False) is True
+    assert should_preserve([True, False], requested=False, soundtrack_attached=False) is False
+    assert should_preserve([True, False], requested=True, soundtrack_attached=False) is True
+    assert should_preserve([True, False], requested=False, soundtrack_attached=True) is False
+    assert should_preserve([False, False], requested=True, soundtrack_attached=False) is False
+
+
+def test_source_audio_can_be_mixed_with_a_quieter_background_soundtrack():
+    built = WORKER["_soundtrack_mix_filter"](2, 6.5)
+    assert "[2:a:0]aresample=48000" in built
+    assert "volume=0.1584893192" in built
+    assert "amix=inputs=2:duration=first" in built
+    assert "alimiter=limit=0.95[aout]" in built
 
 
 def test_worker_rejects_ranges_outside_source_duration_and_builds_trim_filter():
@@ -162,10 +206,28 @@ def test_subtitle_cues_reject_unordered_out_of_range_and_oversized_values():
 def test_worker_validates_subtitle_count_and_final_film_duration():
     legacy_job = _job([None, None])
     legacy_job.pop("subtitle_count")
-    assert _validate_job(legacy_job)["subtitle_count"] == 0
+    legacy_job.pop("preserve_source_audio")
+    legacy_validated = _validate_job(legacy_job)
+    assert legacy_validated["subtitle_count"] == 0
+    assert legacy_validated["preserve_source_audio"] is False
+
+    subtitle_only_job = _job([None, None])
+    subtitle_only_job.pop("preserve_source_audio")
+    assert _validate_job(subtitle_only_job)["preserve_source_audio"] is False
+
+    audio_only_job = _job([None, None])
+    audio_only_job.pop("subtitle_count")
+    audio_only_job["preserve_source_audio"] = True
+    assert _validate_job(audio_only_job)["preserve_source_audio"] is True
     job = _job([None, None])
     job["subtitle_count"] = 1
-    assert _validate_job(job)["subtitle_count"] == 1
+    job["preserve_source_audio"] = True
+    validated = _validate_job(job)
+    assert validated["subtitle_count"] == 1
+    assert validated["preserve_source_audio"] is True
+    invalid_audio_flag = dict(job, preserve_source_audio="yes")
+    with pytest.raises(ValueError, match="must be a boolean"):
+        _validate_job(invalid_audio_flag)
     bad_count = dict(job, subtitle_count=201)
     with pytest.raises(ValueError, match="between 0 and 200"):
         _validate_job(bad_count)

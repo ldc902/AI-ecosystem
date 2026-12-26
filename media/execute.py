@@ -147,6 +147,53 @@ def _source_audio_filter(selected_range: tuple[float, float]) -> str:
     )
 
 
+def _should_preserve_source_audio(
+    scene_has_audio: list[bool],
+    *,
+    requested: bool,
+    soundtrack_attached: bool,
+) -> bool:
+    """Keep source audio when explicitly requested, or by default for a silent-music-free single clip."""
+    if not scene_has_audio or not any(scene_has_audio):
+        return False
+    return bool(requested or (len(scene_has_audio) == 1 and scene_has_audio[0] and not soundtrack_attached))
+
+
+def _scene_audio_filter(
+    index: int,
+    selected_range: tuple[float, float],
+    *,
+    duration: float,
+    has_audio: bool,
+) -> str:
+    """Build a time-aligned stereo segment, filling silent clips with silence."""
+    duration = max(0.001, float(duration))
+    if not has_audio:
+        return (
+            "anullsrc=r=48000:cl=stereo,"
+            "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+            f"atrim=duration={duration:.6f}[a{index}]"
+        )
+    start, end = selected_range
+    return (
+        f"[{index}:a:0]atrim=start={start:.6f}:end={end:.6f},"
+        "asetpts=PTS-STARTPTS,aresample=48000,"
+        "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+        f"apad,atrim=duration={duration:.6f}[a{index}]"
+    )
+
+
+def _soundtrack_mix_filter(index: int, duration: float) -> str:
+    """Mix a low-level background soundtrack with the concatenated scene audio."""
+    return (
+        f"[{index}:a:0]aresample=48000,"
+        "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+        f"volume=0.1584893192,apad,atrim=duration={duration:.6f}[bgm];"
+        "[aorig][bgm]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,"
+        "alimiter=limit=0.95[aout]"
+    )
+
+
 def _srt_time_seconds(value: str) -> float:
     match = re.fullmatch(r"(\d{2,}):(\d{2}):(\d{2}),(\d{3})", value)
     if match is None:
@@ -206,9 +253,11 @@ def _validate_job(job: object) -> dict[str, Any]:
         "soundtrack_extension", "resolution", "fps", "timeout_seconds",
     }
     subtitle_aware = required | {"subtitle_count"}
+    audio_aware = required | {"preserve_source_audio"}
+    subtitle_audio_aware = required | {"subtitle_count", "preserve_source_audio"}
     if (
         not isinstance(job, dict)
-        or set(job) not in (required, subtitle_aware)
+        or set(job) not in (required, subtitle_aware, audio_aware, subtitle_audio_aware)
         or job.get("action") != "assemble_film"
     ):
         raise ValueError("Unsupported media assembly job.")
@@ -221,6 +270,9 @@ def _validate_job(job: object) -> dict[str, Any]:
     subtitle_count = job.get("subtitle_count", 0)
     if type(subtitle_count) is not int or not 0 <= subtitle_count <= MAX_SUBTITLE_CUES:
         raise ValueError("Subtitle count must be between 0 and 200.")
+    preserve_source_audio = job.get("preserve_source_audio", False)
+    if type(preserve_source_audio) is not bool:
+        raise ValueError("preserve_source_audio must be a boolean.")
     resolution = str(job.get("resolution") or "")
     if resolution not in RESOLUTIONS:
         raise ValueError("Unsupported output resolution.")
@@ -238,6 +290,7 @@ def _validate_job(job: object) -> dict[str, Any]:
         "scene_count": scene_count,
         "scene_ranges": scene_ranges,
         "subtitle_count": subtitle_count,
+        "preserve_source_audio": preserve_source_audio,
         "resolution": resolution,
         "fps": fps,
         "timeout_seconds": timeout,
@@ -337,14 +390,41 @@ def assemble(job: dict[str, Any]) -> dict[str, Any]:
         filters.append(f"[outv]{_subtitle_filter(job_id)}[captionedv]")
         video_output_label = "[captionedv]"
     output_map = ["-map", video_output_label]
-    source_audio_preserved = bool(
-        job["scene_count"] == 1 and scene_has_audio[0] and soundtrack_path is None
+    source_audio_preserved = _should_preserve_source_audio(
+        scene_has_audio,
+        requested=job["preserve_source_audio"],
+        soundtrack_attached=soundtrack_path is not None,
     )
-    if soundtrack_path is not None:
-        filters.append(f"[{job['scene_count']}:a:0]aresample=48000,apad[aout]")
+    if source_audio_preserved:
+        audio_labels = []
+        for index, selected_range in enumerate(scene_ranges):
+            label = f"[a{index}]"
+            filters.append(
+                _scene_audio_filter(
+                    index,
+                    selected_range,
+                    duration=scene_durations[index],
+                    has_audio=scene_has_audio[index],
+                )
+            )
+            audio_labels.append(label)
+        filters.append(
+            "".join(audio_labels)
+            + f"concat=n={job['scene_count']}:v=0:a=1[aorig]"
+        )
+        if soundtrack_path is not None:
+            soundtrack_index = job["scene_count"]
+            filters.append(_soundtrack_mix_filter(soundtrack_index, total_duration))
+        else:
+            filters.append("[aorig]anull[aout]")
         output_map.extend(["-map", "[aout]"])
-    elif source_audio_preserved:
-        filters.append(_source_audio_filter(scene_ranges[0]))
+    elif soundtrack_path is not None:
+        soundtrack_index = job["scene_count"]
+        filters.append(
+            f"[{soundtrack_index}:a:0]aresample=48000,"
+            "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+            f"apad,atrim=duration={total_duration:.6f}[aout]"
+        )
         output_map.extend(["-map", "[aout]"])
     else:
         output_map.extend(["-an"])
@@ -405,6 +485,7 @@ def assemble(job: dict[str, Any]) -> dict[str, Any]:
         "subtitles_burned_in": subtitle_path is not None,
         "subtitle_count": job["subtitle_count"],
         "source_audio_preserved": source_audio_preserved,
+        "source_audio_mixed_with_soundtrack": bool(source_audio_preserved and soundtrack_path is not None),
         "audio_stream_present": audio_present,
         "trimmed_scene_count": sum(
             start > 0 or end < source_duration

@@ -344,7 +344,7 @@ jobs:
         run: timeout --signal=TERM --kill-after=30s 5m python -m pytest -x -vv -o faulthandler_timeout=90
 
   media:
-    name: Single-clip editing, subtitle rendering and source-audio smoke test
+    name: Single and multi-scene editing with source-audio mixing smoke test
     needs: changes
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.media == 'true'
     runs-on: ubuntu-latest
@@ -353,7 +353,7 @@ jobs:
         uses: actions/checkout@v4
       - name: Build isolated FFmpeg media editor image
         run: docker build -t ai-ecosystem-media:ci ./media
-      - name: Run the real unprivileged media worker with captions and source audio
+      - name: Run the real unprivileged worker for clip captions and film audio mixing
         run: |
           docker run --rm --network none --entrypoint /bin/sh ai-ecosystem-media:ci -c '
             set -eu
@@ -393,6 +393,39 @@ jobs:
             ffprobe -v error -select_streams a:0 -show_entries stream=codec_name \
               -of default=noprint_wrappers=1:nokey=1 "/jobs/outbox/$job_id.mp4" | grep -qx aac
             sha256sum -c /tmp/source.sha256
+
+            multi_id=f5710d6b-7ab9-4e78-8a77-620b7422e86d
+            multi_dir="/jobs/assets/$multi_id"
+            mkdir -p "$multi_dir"
+            cp "$asset_dir/scene-000.mp4" "$multi_dir/scene-000.mp4"
+            ffmpeg -hide_banner -loglevel error \
+              -f lavfi -i "color=c=blue:s=320x240:d=1.5" \
+              -c:v libx264 -pix_fmt yuv420p -an -y "$multi_dir/scene-001.mp4"
+            ffmpeg -hide_banner -loglevel error \
+              -f lavfi -i "sine=frequency=220:duration=3" \
+              -c:a pcm_s16le -y "$multi_dir/soundtrack.wav"
+            sha256sum "$multi_dir/scene-000.mp4" "$multi_dir/scene-001.mp4" > /tmp/multi-source.sha256
+            cat > "/jobs/inbox/$multi_id.json" <<EOF
+            {"id":"$multi_id","action":"assemble_film","scene_count":2,"scene_ranges":[null,null],"subtitle_count":0,"preserve_source_audio":true,"soundtrack_extension":".wav","resolution":"720p","fps":24,"timeout_seconds":60}
+          EOF
+            for attempt in $(seq 1 120); do
+              [ -f "/jobs/outbox/$multi_id.json" ] && break
+              sleep 0.25
+            done
+            if [ ! -f "/jobs/outbox/$multi_id.json" ]; then
+              cat /tmp/media-worker.log
+              exit 1
+            fi
+            multi_result=$(cat "/jobs/outbox/$multi_id.json")
+            printf "%s\n" "$multi_result"
+            printf "%s" "$multi_result" | grep -q "status.*passed"
+            printf "%s" "$multi_result" | grep -q "source_audio_preserved.*true"
+            printf "%s" "$multi_result" | grep -q "source_audio_mixed_with_soundtrack.*true"
+            ffprobe -v error -select_streams v:0 -show_entries stream=codec_name \
+              -of default=noprint_wrappers=1:nokey=1 "/jobs/outbox/$multi_id.mp4" | grep -qx h264
+            ffprobe -v error -select_streams a:0 -show_entries stream=codec_name \
+              -of default=noprint_wrappers=1:nokey=1 "/jobs/outbox/$multi_id.mp4" | grep -qx aac
+            sha256sum -c /tmp/multi-source.sha256
           '
 
   frontend:
