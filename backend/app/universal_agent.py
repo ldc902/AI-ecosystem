@@ -346,8 +346,8 @@ _EVIDENCE_REVIEW_REQUEST = re.compile(
 
 
 _MARKET_ASSESSMENT_REQUEST = re.compile(
-    r"\\b(?:assess(?:ing)?|analy[sz](?:e|ing)|evaluat(?:e|ing)|estimate(?:d|s|ing)?|"
-    r"quantify|size|forecast|profile|map|compare|benchmark|study)\\b"
+    r"\b(?:assess(?:ing)?|analy[sz](?:e|ing)|evaluat(?:e|ing)|estimate(?:d|s|ing)?|"
+    r"quantify|size|forecast|profile|map|compare|benchmark|study)\b"
     r".{0,140}\b(?:markets?|industr(?:y|ies)|sectors?|competitive\s+landscape|market\s+conditions|"
     r"market\s+trends|market\s+size|market\s+structure)\b|"
     r"\b(?:markets?|industr(?:y|ies)|sectors?|competitive\s+landscape)\b"
