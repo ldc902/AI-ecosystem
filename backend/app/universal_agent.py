@@ -411,9 +411,9 @@ def task_requires_tool_execution(task: str) -> bool:
     has_direct_evidence_review_action = bool(
         has_evidence_review_request
         and re.match(
-            r"^(?:(?:please|kindly)\\s+)?(?:review|critique|audit|evaluate|validate)\\b|"
-            r"^(?:can|could|would|will)\\s+you\\s+(?:please\\s+)?"
-            r"(?:review|critique|audit|evaluate|validate)\\b",
+            r"^(?:(?:please|kindly)\s+)?(?:review|critique|audit|evaluate|validate)\b|"
+            r"^(?:can|could|would|will)\s+you\s+(?:please\s+)?"
+            r"(?:review|critique|audit|evaluate|validate)\b",
             normalized,
             re.IGNORECASE,
         )
