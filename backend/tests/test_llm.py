@@ -2029,7 +2029,7 @@ def test_verifier_fails_closed_on_overlong_acceptance_criteria(monkeypatch):
         api_key="test-key",
         enabled=True,
     )
-    long_criterion = "Verify every required item and supporting evidence. " + ("Preserve detail. " * 40)
+    long_criterion = "Verify every required item and supporting evidence. " + ("Preserve detail. " * 50)
     plan = """Goal: Verify the assigned task.
 Acceptance criteria:
 - """ + long_criterion + """
@@ -2053,7 +2053,7 @@ Verification and completion criteria: Confirm every required result.
     )
     assert result["verified"] is False
     assert result["decision"] == "INCOMPLETE"
-    assert "500 characters" in result["blockers"][0]
+    assert "700 characters" in result["blockers"][0]
 
 
 

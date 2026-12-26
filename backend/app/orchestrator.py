@@ -53,6 +53,7 @@ from app.schemas import (
 )
 from app.agent_planning import (
     MAX_TASK_PLAN_WORK_UNITS,
+    MAX_EXECUTION_ACCEPTANCE_CRITERIA,
     TASK_PLAN_REQUIRED_SECTIONS,
     apply_delegation_acceptance_to_work_unit_progress,
     _task_plan_has_required_sections,
@@ -262,10 +263,10 @@ def _build_execution_verification_record(
     checks: list[dict[str, str]] = []
     raw_checks = payload.get("checks")
     if isinstance(raw_checks, list):
-        for item in raw_checks[:24]:
+        for item in raw_checks[:MAX_EXECUTION_ACCEPTANCE_CRITERIA]:
             if not isinstance(item, dict):
                 continue
-            criterion = _redact_text(" ".join(str(item.get("criterion") or "").split()))[:500]
+            criterion = _redact_text(" ".join(str(item.get("criterion") or "").split()))[:700]
             if not criterion:
                 continue
             check_status = str(item.get("status") or "").strip().upper()
@@ -13700,7 +13701,7 @@ class AgentOrchestrator:
                                 candidate_output=output,
                                 tool_history=locals().get("tool_history", []),
                                 web_evidence=web_evidence or None,
-                                max_tokens=min(768, max(256, int(agent.max_tokens or 512))),
+                                max_tokens=min(1024, max(256, int(agent.max_tokens or 512))),
                                 usage_callback=usage_events.append,
                             )
                         verification = enforce_verification_coverage(
@@ -13724,7 +13725,7 @@ class AgentOrchestrator:
                             if isinstance(verification, dict) else []
                         )
                         if isinstance(raw_checks, list):
-                            for check in raw_checks[:24]:
+                            for check in raw_checks[:MAX_EXECUTION_ACCEPTANCE_CRITERIA]:
                                 if not isinstance(check, dict):
                                     continue
                                 verification_lines.append(
@@ -13815,6 +13816,8 @@ class AgentOrchestrator:
                 work_unit_progress = finalize_work_unit_progress(
                     work_unit_progress,
                     verification_status=progress_verification_status,
+                    execution_plan=execution_plan,
+                    verification=verification,
                 )
                 execution_plan["execution_progress"] = work_unit_progress
                 await persist_usage_events()

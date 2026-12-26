@@ -9,7 +9,10 @@ from typing import Callable
 from litellm import acompletion
 
 from app.config import settings
-from app.agent_planning import extract_acceptance_criteria
+from app.agent_planning import (
+    MAX_EXECUTION_ACCEPTANCE_CRITERIA,
+    extract_execution_acceptance_criteria,
+)
 from app.income_opportunities import build_income_discovery_contract, is_income_related_task
 from app.models import Agent
 from app.web_research import WebSource
@@ -1357,22 +1360,25 @@ class LLMService:
         usage_callback: Callable[[dict], None] | None = None,
     ) -> dict:
         """Verify a candidate against its plan using a bounded no-tools model pass."""
-        required_criteria = extract_acceptance_criteria(task_plan, max_items=25)
-        if len(required_criteria) > 24:
+        required_criteria = extract_execution_acceptance_criteria(
+            task_plan,
+            max_items=MAX_EXECUTION_ACCEPTANCE_CRITERIA + 1,
+        )
+        if len(required_criteria) > MAX_EXECUTION_ACCEPTANCE_CRITERIA:
             return {
                 "verified": False,
                 "decision": "INCOMPLETE",
                 "summary": "The plan exceeds the kernel's bounded acceptance-criteria verification capacity.",
                 "checks": [],
-                "blockers": ["More than 24 acceptance criteria require verification; split the task into bounded deliverables."],
+                "blockers": ["More than 32 execution acceptance criteria require verification; split the task into bounded deliverables."],
             }
-        if any(len(criterion) > 500 for criterion in required_criteria):
+        if any(len(criterion) > 700 for criterion in required_criteria):
             return {
                 "verified": False,
                 "decision": "INCOMPLETE",
                 "summary": "At least one acceptance criterion exceeds the exact-match verification bound.",
                 "checks": [],
-                "blockers": ["Split acceptance criteria longer than 500 characters into concise, independently verifiable items."],
+                "blockers": ["Split acceptance criteria longer than 700 characters into concise, independently verifiable items."],
             }
         if not required_criteria:
             return {
@@ -1442,7 +1448,7 @@ class LLMService:
             agent=agent,
             provider=provider,
             user_content=user_content,
-            max_tokens=max(256, min(int(max_tokens or 512), 768)),
+            max_tokens=max(256, min(int(max_tokens or 512), 1024)),
             system_prompt_override=agent.system_prompt,
             usage_callback=usage_callback,
             usage_operation="task_verification",
@@ -1563,10 +1569,10 @@ class LLMService:
         checks = []
         raw_checks = payload.get("checks")
         if isinstance(raw_checks, list):
-            for item in raw_checks[:24]:
+            for item in raw_checks[:MAX_EXECUTION_ACCEPTANCE_CRITERIA]:
                 if not isinstance(item, dict):
                     continue
-                criterion = " ".join(str(item.get("criterion") or "").split())[:500]
+                criterion = " ".join(str(item.get("criterion") or "").split())[:700]
                 status = str(item.get("status") or "").strip().upper()
                 evidence = " ".join(str(item.get("evidence") or "").split())[:1000]
                 if not criterion:
@@ -1602,7 +1608,7 @@ class LLMService:
         )
         blockers.extend(
             "Verifier omitted required acceptance criterion: " + criterion[:400]
-            for criterion in missing_criteria[:24]
+            for criterion in missing_criteria[:MAX_EXECUTION_ACCEPTANCE_CRITERIA]
         )
         verified = bool(
             decision == "VERIFIED"

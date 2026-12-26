@@ -1111,6 +1111,154 @@ def test_capability_routes_preserve_work_unit_dependency_metadata():
 
 
 
+
+
+def test_execution_acceptance_criteria_include_valid_work_unit_contracts_only():
+    from app.agent_planning import (
+        extract_acceptance_criteria,
+        extract_execution_acceptance_criteria,
+    )
+
+    plan = """Goal: Deliver a decision-ready brief and runnable service.
+Acceptance criteria:
+- The final brief addresses the requested decision.
+- The service artifact is saved and its behavior is validated.
+Known constraints and context: Use the supplied brief and only available capabilities.
+Unknowns and prerequisites: Confirm source evidence and execution environment.
+Ordered strategy:
+1. Research customer needs and verify current evidence.
+2. Build the service from the accepted requirements.
+Work-unit dependencies:
+1: none
+2: work-01
+Work-unit contracts:
+1: inputs=Owner brief and public sources | outputs=Research brief | checks=At least three dated sources; distinguish facts from assumptions
+2: inputs=work-01 research brief | outputs=Runnable service artifact | checks=Required source files are present and the behavior test passes
+Risks, permissions and approval gates: External publication and spending require authorization.
+Verification and completion criteria: Independently verify the final brief and service behavior.
+"""
+
+    criteria = extract_execution_acceptance_criteria(plan)
+    assert criteria[:2] == extract_acceptance_criteria(plan)
+    assert "work-01: At least three dated sources; distinguish facts from assumptions" in criteria
+    assert (
+        "work-02: Required source files are present and the behavior test passes"
+        in criteria
+    )
+
+    incomplete_contracts = plan.replace(
+        "2: inputs=work-01 research brief | outputs=Runnable service artifact | checks=Required source files are present and the behavior test passes\n",
+        "",
+    )
+    assert extract_execution_acceptance_criteria(incomplete_contracts) == (
+        extract_acceptance_criteria(incomplete_contracts)
+    )
+
+
+def test_kernel_verification_gates_each_work_unit_and_records_only_evidence_status():
+    from app.agent_planning import (
+        build_task_plan_record,
+        build_work_unit_progress,
+        enforce_verification_coverage,
+        extract_execution_acceptance_criteria,
+        finalize_work_unit_progress,
+        record_work_unit_tool_result,
+        render_work_unit_progress,
+    )
+
+    plan = """Goal: Deliver a decision-ready brief and runnable service.
+Acceptance criteria:
+- The final brief addresses the requested decision.
+- The service artifact is saved and its behavior is validated.
+Known constraints and context: Use the supplied brief and only available capabilities.
+Unknowns and prerequisites: Confirm source evidence and execution environment.
+Ordered strategy:
+1. Research customer needs and verify current evidence.
+2. Build the service from the accepted requirements.
+Work-unit dependencies:
+1: none
+2: work-01
+Work-unit contracts:
+1: inputs=Owner brief and public sources | outputs=Research brief | checks=At least three dated sources; distinguish facts from assumptions
+2: inputs=work-01 research brief | outputs=Runnable service artifact | checks=Required source files are present and the behavior test passes
+Risks, permissions and approval gates: External publication and spending require authorization.
+Verification and completion criteria: Independently verify the final brief and service behavior.
+"""
+
+    criteria = extract_execution_acceptance_criteria(plan)
+    second_unit_criterion = (
+        "work-02: Required source files are present and the behavior test passes"
+    )
+    partial_payload = {
+        "verified": True,
+        "decision": "VERIFIED",
+        "summary": "The global checks and first stage passed, but the second stage has no check.",
+        "checks": [
+            {"criterion": item, "status": "VERIFIED", "evidence": "Evidence confirms this criterion."}
+            for item in criteria if item != second_unit_criterion
+        ],
+        "blockers": [],
+    }
+    partial = enforce_verification_coverage(plan, partial_payload)
+    assert partial["verified"] is False
+    assert any(
+        check["criterion"] == second_unit_criterion
+        and check["status"] == "NOT_VERIFIED"
+        for check in partial["checks"]
+    )
+
+    complete_payload = {
+        "verified": True,
+        "decision": "VERIFIED",
+        "summary": "Every task-wide and stage-specific acceptance check has evidence.",
+        "checks": [
+            {"criterion": item, "status": "VERIFIED", "evidence": "PRIVATE_EVIDENCE_VALUE"}
+            for item in criteria
+        ],
+        "blockers": [],
+    }
+    complete = enforce_verification_coverage(plan, complete_payload)
+    assert complete["verified"] is True
+
+    execution_plan = build_task_plan_record(plan)
+    assert execution_plan is not None
+    execution_plan["capability_routing"] = {"work_units": [{
+        "work_unit_id": "work-01",
+        "recommended_tools": [{"tool_name": "build_research_brief", "rank": 1}],
+    }]}
+    progress = build_work_unit_progress(execution_plan)
+    progress["units"][1]["status"] = "delegated"
+    finalized = finalize_work_unit_progress(
+        progress,
+        verification_status="verified",
+        execution_plan=execution_plan,
+        verification=complete,
+    )
+    by_id = {item["work_unit_id"]: item for item in finalized["units"]}
+    assert by_id["work-01"]["status"] == "verified"
+    assert by_id["work-02"]["status"] == "delegated"
+    assert by_id["work-01"]["acceptance_verification"]["status"] == "verified"
+    assert by_id["work-02"]["acceptance_verification"]["status"] == "verified"
+    assert "PRIVATE_EVIDENCE_VALUE" not in str(finalized)
+    assert "Unit acceptance evidence: verified (1/1 criterion(s) verified)." in (
+        render_work_unit_progress(finalized)
+    )
+
+    revised = record_work_unit_tool_result(
+        execution_plan,
+        finalized,
+        tool_name="build_research_brief",
+        tool_call_id="call-revised-stage",
+        result={"status": "saved", "private_token": "DO_NOT_RETAIN"},
+        failed=False,
+    )
+    revised_by_id = {item["work_unit_id"]: item for item in revised["units"]}
+    assert "acceptance_verification" not in revised_by_id["work-01"]
+    assert revised_by_id["work-02"]["acceptance_verification"]["status"] == "verified"
+    assert revised["verification_status"] == "pending"
+    assert "DO_NOT_RETAIN" not in str(revised)
+
+
 def test_work_unit_contracts_capture_inputs_outputs_and_acceptance_checks():
     from app.agent_planning import build_task_plan_record, render_execution_work_breakdown
 

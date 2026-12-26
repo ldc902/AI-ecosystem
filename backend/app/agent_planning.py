@@ -25,6 +25,7 @@ TASK_PLAN_OPTIONAL_SECTIONS = (
     "Work-unit contracts",
 )
 MAX_TASK_PLAN_WORK_UNITS = 8
+MAX_EXECUTION_ACCEPTANCE_CRITERIA = 32
 _TASK_PLAN_SECTIONS = TASK_PLAN_REQUIRED_SECTIONS + TASK_PLAN_OPTIONAL_SECTIONS
 
 def task_plan_token_budget(task: str, configured_max_tokens: int = 1024) -> int:
@@ -352,7 +353,10 @@ def enforce_verification_coverage(
     adapter's self-reported `verified` flag. Every extracted required
     criterion needs an exact, evidence-backed check before a work step can pass.
     """
-    required = extract_acceptance_criteria(task_plan, max_items=25)
+    required = extract_execution_acceptance_criteria(
+        task_plan,
+        max_items=MAX_EXECUTION_ACCEPTANCE_CRITERIA + 1,
+    )
 
     def incomplete(summary: str, blocker: str) -> dict:
         return {
@@ -363,15 +367,15 @@ def enforce_verification_coverage(
             "blockers": [blocker],
         }
 
-    if len(required) > 24:
+    if len(required) > MAX_EXECUTION_ACCEPTANCE_CRITERIA:
         return incomplete(
             "The plan exceeds the kernel's bounded acceptance-criteria verification capacity.",
-            "More than 24 acceptance criteria require verification; split the task into bounded deliverables.",
+            "More than 32 execution acceptance criteria require verification; split the task into bounded deliverables.",
         )
-    if any(len(criterion) > 500 for criterion in required):
+    if any(len(criterion) > 700 for criterion in required):
         return incomplete(
             "At least one acceptance criterion exceeds the kernel's exact-match verification bound.",
-            "Split acceptance criteria longer than 500 characters into concise, independently verifiable items.",
+            "Split acceptance criteria longer than 700 characters into concise, independently verifiable items.",
         )
     if not required:
         return incomplete(
@@ -383,7 +387,7 @@ def enforce_verification_coverage(
     raw_checks = payload.get("checks")
     parsed_checks: list[dict] = []
     if isinstance(raw_checks, list):
-        for item in raw_checks[:24]:
+        for item in raw_checks[:MAX_EXECUTION_ACCEPTANCE_CRITERIA]:
             if not isinstance(item, dict):
                 continue
             criterion = " ".join(str(item.get("criterion") or "").split())
@@ -455,7 +459,7 @@ def enforce_verification_coverage(
         raw_blockers = [raw_blockers] if raw_blockers.strip() else []
     blockers = []
     if isinstance(raw_blockers, list):
-        for item in raw_blockers[:24]:
+        for item in raw_blockers[:MAX_EXECUTION_ACCEPTANCE_CRITERIA]:
             blocker = " ".join(str(item).split())[:500]
             if not blocker:
                 continue
@@ -505,8 +509,8 @@ def enforce_verification_coverage(
         "verified": verified,
         "decision": "VERIFIED" if verified else "INCOMPLETE",
         "summary": summary,
-        "checks": ordered_checks[:24],
-        "blockers": blockers[:24],
+        "checks": ordered_checks[:MAX_EXECUTION_ACCEPTANCE_CRITERIA],
+        "blockers": blockers[:MAX_EXECUTION_ACCEPTANCE_CRITERIA],
     }
 
 
@@ -944,6 +948,45 @@ def build_task_plan_record(
     }
 
 
+
+
+def extract_execution_acceptance_criteria(
+    plan: str | None,
+    *,
+    max_items: int = MAX_EXECUTION_ACCEPTANCE_CRITERIA + 1,
+) -> list[str]:
+    """Combine task-wide criteria with every valid work-unit acceptance contract.
+
+    Unit checks are namespaced by their stable work-unit IDs so a verifier
+    cannot satisfy one stage's requirement using evidence from a different
+    deliverable. Incomplete contract sets are ignored as a whole, preserving
+    the planner's all-or-none contract validation.
+    """
+    if type(max_items) is not int or not 1 <= max_items <= 100:
+        raise ValueError("max_items must be an integer from 1 to 100.")
+
+    criteria = extract_acceptance_criteria(plan, max_items=max_items)
+    seen = {" ".join(item.split()).casefold() for item in criteria}
+    record = build_task_plan_record(plan)
+    work_units = record.get("work_units") if isinstance(record, dict) else []
+    if isinstance(work_units, list):
+        for unit in work_units[:MAX_TASK_PLAN_WORK_UNITS]:
+            if not isinstance(unit, dict):
+                continue
+            unit_id = " ".join(str(unit.get("unit_id") or "").split())[:48]
+            acceptance_checks = " ".join(
+                str(unit.get("acceptance_checks") or "").split()
+            )
+            if not unit_id or not acceptance_checks:
+                continue
+            criterion = f"{unit_id}: {acceptance_checks}"
+            key = " ".join(criterion.split()).casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            criteria.append(criterion)
+
+    return criteria[:max_items]
 
 
 _WORK_UNIT_TOOL_INTENT_PROFILES = {
@@ -1916,7 +1959,7 @@ def enforce_income_task_acceptance_criteria(task: str, plan: str | None) -> str:
     if (
         len(enriched) > 7000
         or not _task_plan_has_required_sections(enriched)
-        or len(extract_acceptance_criteria(enriched, max_items=25)) > 24
+        or len(extract_execution_acceptance_criteria(enriched, max_items=MAX_EXECUTION_ACCEPTANCE_CRITERIA + 1)) > MAX_EXECUTION_ACCEPTANCE_CRITERIA
     ):
         return build_fallback_task_plan(task)
     return enriched
@@ -2115,6 +2158,31 @@ def build_work_unit_progress(
             ),
             "events": events,
         }
+        current_acceptance_checks = " ".join(
+            str(raw_unit.get("acceptance_checks") or "").split()
+        )
+        saved_acceptance = saved.get("acceptance_verification")
+        if (
+            current_acceptance_checks
+            and isinstance(saved_acceptance, dict)
+            and " ".join(str(saved_acceptance.get("criterion") or "").split())
+            == f"{unit_id}: {current_acceptance_checks}"
+        ):
+            acceptance_status = str(saved_acceptance.get("status") or "").casefold()
+            if acceptance_status in {"verified", "incomplete", "unavailable"}:
+                raw_count = saved_acceptance.get("criteria_count", 1)
+                raw_verified = saved_acceptance.get("verified_criteria_count", 0)
+                criteria_count = max(0, min(1, raw_count)) if type(raw_count) is int else 1
+                verified_count = (
+                    max(0, min(criteria_count, raw_verified))
+                    if type(raw_verified) is int else 0
+                )
+                unit_state["acceptance_verification"] = {
+                    "criterion": f"{unit_id}: {current_acceptance_checks}",
+                    "status": acceptance_status,
+                    "criteria_count": criteria_count,
+                    "verified_criteria_count": verified_count,
+                }
         if saved.get("delegated_agent_id"):
             unit_state["delegated_agent_id"] = str(saved["delegated_agent_id"])[:64]
         saved_delegation_review = _normalize_work_unit_delegation_review(
@@ -2316,9 +2384,10 @@ def record_work_unit_tool_result(
         failure_category, ""
     )
     if not duplicate_suppressed:
-        # Any new confirmed action invalidates a previously finalized task-level
-        # verification marker; the next finalizer must verify the updated state.
+        # Any new confirmed action invalidates prior task and unit acceptance
+        # evidence for the affected deliverable; it must be checked again.
         current["verification_status"] = "pending"
+        target.pop("acceptance_verification", None)
 
     target["last_tool"] = normalized_tool
     target["last_tool_call_id"] = " ".join(str(tool_call_id or "").split())[:120]
@@ -2346,17 +2415,86 @@ def finalize_work_unit_progress(
     progress: dict | None,
     *,
     verification_status: str,
+    execution_plan: dict | None = None,
+    verification: object = None,
 ) -> dict:
-    """Attach the independent task-verification outcome without overstating unit completion."""
-    current = dict(progress) if isinstance(progress, dict) else {
-        "version": 1,
-        "unit_count": 0,
-        "units": [],
-    }
+    """Attach task and per-unit acceptance outcomes without persisting raw evidence."""
+    current = (
+        build_work_unit_progress(execution_plan, progress)
+        if isinstance(execution_plan, dict)
+        else dict(progress) if isinstance(progress, dict)
+        else {"version": 1, "unit_count": 0, "units": []}
+    )
     normalized = str(verification_status or "unavailable").strip().casefold()
     if normalized not in {"verified", "incomplete", "unavailable"}:
         normalized = "unavailable"
     current["verification_status"] = normalized
+
+    if not isinstance(execution_plan, dict):
+        return current
+
+    raw_checks = verification.get("checks") if isinstance(verification, dict) else None
+    checks_by_criterion: dict[str, list[dict]] = {}
+    if isinstance(raw_checks, list):
+        for item in raw_checks[:MAX_EXECUTION_ACCEPTANCE_CRITERIA]:
+            if not isinstance(item, dict):
+                continue
+            criterion = " ".join(str(item.get("criterion") or "").split())
+            if criterion:
+                checks_by_criterion.setdefault(criterion.casefold(), []).append(item)
+
+    progress_by_id = {
+        str(item.get("work_unit_id") or "").strip(): item
+        for item in current.get("units", [])
+        if isinstance(item, dict) and str(item.get("work_unit_id") or "").strip()
+    }
+    plan_units = execution_plan.get("work_units")
+    if not isinstance(plan_units, list):
+        return current
+
+    for raw_unit in plan_units[:MAX_TASK_PLAN_WORK_UNITS]:
+        if not isinstance(raw_unit, dict):
+            continue
+        unit_id = " ".join(str(raw_unit.get("unit_id") or "").split())[:48]
+        target = progress_by_id.get(unit_id)
+        acceptance_checks = " ".join(
+            str(raw_unit.get("acceptance_checks") or "").split()
+        )
+        if target is None or not acceptance_checks:
+            continue
+
+        criterion = f"{unit_id}: {acceptance_checks}"
+        matches = checks_by_criterion.get(criterion.casefold(), [])
+        verified = bool(
+            len(matches) == 1
+            and str(matches[0].get("status") or "").strip().upper()
+            in {"VERIFIED", "NOT_APPLICABLE"}
+            and bool(" ".join(str(matches[0].get("evidence") or "").split()))
+        )
+        status = "verified" if verified else "incomplete" if matches else "unavailable"
+        target["acceptance_verification"] = {
+            "criterion": criterion,
+            "status": status,
+            "criteria_count": 1,
+            "verified_criteria_count": 1 if verified else 0,
+        }
+
+        delegation_review = _normalize_work_unit_delegation_review(
+            target.get("delegation_review")
+        )
+        # A parent-level check cannot replace the explicit child completion
+        # and review record for a delegated unit. Preserve an actual tool failure
+        # even if a separate candidate-output check appears to pass.
+        if (
+            verified
+            and target.get("status") not in {"delegated", "needs_attention"}
+            and (
+                delegation_review is None
+                or delegation_review.get("status") == "verified"
+            )
+        ):
+            target["status"] = "verified"
+
     return current
 
 
@@ -2568,6 +2706,19 @@ def render_work_unit_progress(progress: dict | None) -> str:
         objective = " ".join(str(unit.get("objective") or "").split())[:500]
         attempts = max(0, int(unit.get("attempt_count") or 0))
         lines.append(f"- {unit_id} [{status}; {attempts} tool attempt(s)]: {objective}")
+        acceptance_verification = unit.get("acceptance_verification")
+        if isinstance(acceptance_verification, dict):
+            acceptance_status = str(
+                acceptance_verification.get("status") or "unavailable"
+            ).replace("_", " ")
+            criteria_count = max(0, int(acceptance_verification.get("criteria_count") or 0))
+            verified_count = max(0, min(criteria_count, int(
+                acceptance_verification.get("verified_criteria_count") or 0
+            )))
+            lines.append(
+                f"  Unit acceptance evidence: {acceptance_status} "
+                f"({verified_count}/{criteria_count} criterion(s) verified)."
+            )
         last_tool = str(unit.get("last_tool") or "").strip()
         if last_tool:
             lines.append(

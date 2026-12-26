@@ -1491,9 +1491,9 @@ class VerifiedTestLLMMixin:
     """Give provider-backed orchestrator test doubles an explicit verifier."""
 
     async def verify_task_result(self, **kwargs):
-        from app.agent_planning import extract_acceptance_criteria
+        from app.agent_planning import extract_execution_acceptance_criteria
 
-        criteria = extract_acceptance_criteria(kwargs.get("task_plan"))
+        criteria = extract_execution_acceptance_criteria(kwargs.get("task_plan"))
         candidate = str(kwargs.get("candidate_output") or "").strip()
         if not criteria or not candidate:
             return {
