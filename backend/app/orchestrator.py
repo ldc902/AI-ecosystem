@@ -79,6 +79,8 @@ from app.universal_agent import (
     CAPABILITY_DOMAINS,
     build_universal_agent_contract,
     classify_capability_domains,
+    is_external_connection_task,
+    is_product_or_service_build_task,
 )
 from app.income_opportunities import (
     build_income_discovery_contract,
@@ -326,6 +328,82 @@ def _build_execution_verification_record(
     if error_type:
         record["error_type"] = str(error_type)[:100]
     return record
+
+
+# A text-only retry can improve an answer, but it must never stand in for
+# a missing tool-backed state change or a deliverable that must be saved/built.
+_TEXT_ONLY_REPAIR_EXTERNAL_ACTION_RE = re.compile(
+    r"\b(?:send|publish|deploy|commit|push|merge|purchase|buy|pay|transfer|withdraw|"
+    r"delete|remove|book|reserve|post|submit|invite|contact|configure|connect|integrate|"
+    r"install|authorize|revoke)\b",
+    re.IGNORECASE,
+)
+_VERIFICATION_REPAIR_NON_CANDIDATE_MARKERS = (
+    "omitted this required acceptance criterion",
+    "verifier omitted required acceptance criterion",
+    "conflicting verification statuses",
+)
+
+
+def _verification_repair_gaps(verification: object) -> list[dict[str, str]]:
+    """Return specific candidate-level gaps that one text-only repair may address."""
+    if not isinstance(verification, dict) or verification.get("verified") is True:
+        return []
+    raw_checks = verification.get("checks")
+    if not isinstance(raw_checks, list):
+        return []
+    gaps: list[dict[str, str]] = []
+    for item in raw_checks[:MAX_EXECUTION_ACCEPTANCE_CRITERIA]:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("status") or "").strip().upper() != "NOT_VERIFIED":
+            continue
+        criterion = " ".join(str(item.get("criterion") or "").split())[:700]
+        evidence = " ".join(str(item.get("evidence") or "").split())[:1000]
+        if not criterion or not evidence:
+            return []
+        lowered = evidence.casefold()
+        if any(marker in lowered for marker in _VERIFICATION_REPAIR_NON_CANDIDATE_MARKERS):
+            # Missing or contradictory verifier output is not a candidate defect.
+            return []
+        gaps.append({"criterion": criterion, "evidence": evidence})
+    return gaps[:12]
+
+
+def _should_attempt_text_only_candidate_repair(
+    task: str,
+    *,
+    tool_call_count: int,
+    tool_history: list[dict] | None,
+    verification: object,
+) -> bool:
+    """Allow one answer repair only when no artifact/tool/external action needs execution."""
+    if type(tool_call_count) is not int or tool_call_count != 0 or tool_history:
+        return False
+    normalized_task = " ".join(str(task or "").split())
+    if not normalized_task:
+        return False
+    if is_product_or_service_build_task(normalized_task) or is_external_connection_task(normalized_task):
+        return False
+    if _TEXT_ONLY_REPAIR_EXTERNAL_ACTION_RE.search(normalized_task):
+        return False
+    return bool(_verification_repair_gaps(verification))
+
+
+def _verification_quality(verification: object) -> tuple[int, int]:
+    """Rank a repair result by verified status and evidence-backed criteria."""
+    if not isinstance(verification, dict):
+        return (0, 0)
+    checks = verification.get("checks")
+    verified_checks = 0
+    if isinstance(checks, list):
+        verified_checks = sum(
+            1 for item in checks[:MAX_EXECUTION_ACCEPTANCE_CRITERIA]
+            if isinstance(item, dict)
+            and str(item.get("status") or "").strip().upper() in {"VERIFIED", "NOT_APPLICABLE"}
+            and bool(" ".join(str(item.get("evidence") or "").split()))
+        )
+    return (1 if verification.get("verified") is True else 0, verified_checks)
 
 
 def _attach_delegation_revision_audit(
@@ -13724,6 +13802,92 @@ class AgentOrchestrator:
                         verification_failed = not bool(
                             isinstance(verification, dict) and verification.get("verified") is True
                         )
+                        if verification_failed and _should_attempt_text_only_candidate_repair(
+                            actual_prompt,
+                            tool_call_count=tool_call_count,
+                            tool_history=locals().get("tool_history", []),
+                            verification=verification,
+                        ):
+                            repair_gaps = _verification_repair_gaps(verification)
+                            repair_context = list(model_context)
+                            repair_context.extend([
+                                (
+                                    "Previous candidate response (unverified draft)",
+                                    str(output or "")[:16000],
+                                ),
+                                (
+                                    "Specific gaps found by independent verification",
+                                    json.dumps(repair_gaps, ensure_ascii=False)[:9000],
+                                ),
+                                (
+                                    "Mandatory text-only verification repair",
+                                    "Make one bounded repair to the original response. Address each listed gap "
+                                    "using only the original task, supplied context, and existing research sources. "
+                                    "Return the complete revised deliverable, not a plan. Do not invent facts, "
+                                    "citations, files, tool results, approvals, credentials, or external effects. "
+                                    "No tools or external actions are available in this repair pass. If a criterion "
+                                    "cannot be satisfied from the supplied evidence, state the exact limitation "
+                                    "instead of claiming completion.",
+                                ),
+                            ])
+                            try:
+                                async with self._llm_semaphore:
+                                    repaired_candidate = await self.llm.complete(
+                                        agent=agent,
+                                        provider=verification_provider,
+                                        prompt=actual_prompt,
+                                        context=repair_context,
+                                        max_tokens=max(256, min(2048, int(agent.max_tokens or 1200))),
+                                        web_evidence=web_evidence or None,
+                                        web_search_status=web_search_status,
+                                        usage_callback=usage_events.append,
+                                    )
+                                repaired_candidate = str(repaired_candidate or "").strip()
+                                if repaired_candidate and repaired_candidate != str(output or "").strip():
+                                    async with self._llm_semaphore:
+                                        repaired_verification = await verifier(
+                                            agent=agent,
+                                            provider=verification_provider,
+                                            prompt=actual_prompt,
+                                            task_plan=task_plan,
+                                            candidate_output=repaired_candidate,
+                                            tool_history=locals().get("tool_history", []),
+                                            web_evidence=web_evidence or None,
+                                            max_tokens=min(1024, max(256, int(agent.max_tokens or 512))),
+                                            usage_callback=usage_events.append,
+                                        )
+                                    repaired_verification = enforce_verification_coverage(
+                                        task_plan,
+                                        repaired_verification,
+                                    )
+                                    if _verification_quality(repaired_verification) > _verification_quality(verification):
+                                        output = repaired_candidate
+                                        verification = repaired_verification
+                                        verification_failed = not bool(
+                                            isinstance(verification, dict)
+                                            and verification.get("verified") is True
+                                        )
+                                        research_notes.append(
+                                            "The initial text-only candidate had specific verification gaps. "
+                                            "The agent made one evidence-bounded repair and independently re-verified "
+                                            "the revised candidate."
+                                        )
+                                    else:
+                                        research_notes.append(
+                                            "A bounded text-only repair was attempted, but it did not improve "
+                                            "the evidence-backed verification result; the stronger prior candidate was retained."
+                                        )
+                                else:
+                                    research_notes.append(
+                                        "A bounded text-only repair returned no materially revised candidate; "
+                                        "the original candidate and incomplete verification were retained."
+                                    )
+                            except Exception as repair_error:
+                                research_notes.append(
+                                    "A bounded text-only repair could not be completed ("
+                                    + repair_error.__class__.__name__
+                                    + "); the original candidate and verification result were retained."
+                                )
                         verification_lines = [
                             "Status: " + (
                                 "VERIFIED" if not verification_failed else "INCOMPLETE / NOT VERIFIED"

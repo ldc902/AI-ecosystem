@@ -18,6 +18,8 @@ def test_every_agent_gets_the_same_general_purpose_capability_contract():
     assert "closed execution loop" in contract
     assert "interpret the actual result" in contract
     assert "Never mistake a plan, a connection, or one tool call for task completion." in contract
+    assert "one bounded repair attempt" in contract
+    assert "Never use text repair to simulate a missing tool result" in contract
     assert "research" in contract
     assert "engineering" in contract
     assert "marketing" in contract

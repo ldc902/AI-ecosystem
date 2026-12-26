@@ -11490,6 +11490,100 @@ def test_orchestrator_rejects_verifier_adapter_that_omits_required_criteria():
     asyncio.run(scenario())
 
 
+def test_text_only_candidate_gets_one_bounded_verification_guided_repair():
+    class RepairingLLM(StubLLM):
+        def __init__(self):
+            super().__init__()
+            self.verification_candidates = []
+            self.verification_calls = 0
+
+        async def complete(self, **kwargs):
+            context = kwargs.get("context") or []
+            self.calls.append({"prompt": kwargs.get("prompt"), "context": context})
+            is_repair = any(
+                label == "Mandatory text-only verification repair"
+                for label, _value in context
+            )
+            if is_repair:
+                return (
+                    "The water cycle has three main stages. During evaporation, heat turns liquid "
+                    "water into water vapour. During condensation, the vapour cools and forms "
+                    "cloud droplets. During precipitation, water falls as rain, snow, sleet, or hail."
+                )
+            return "The water cycle moves water around Earth."
+
+        async def verify_task_result(self, **kwargs):
+            from app.agent_planning import extract_execution_acceptance_criteria
+
+            self.verification_calls += 1
+            candidate = str(kwargs.get("candidate_output") or "")
+            self.verification_candidates.append(candidate)
+            criteria = extract_execution_acceptance_criteria(kwargs.get("task_plan"))
+            improved = all(
+                term in candidate.casefold()
+                for term in ("evaporation", "condensation", "precipitation")
+            )
+            return {
+                "verified": improved,
+                "decision": "VERIFIED" if improved else "INCOMPLETE",
+                "summary": (
+                    "The revised response addresses the requested stages."
+                    if improved else "The first response omitted the requested stage explanations."
+                ),
+                "checks": [
+                    {
+                        "criterion": criterion,
+                        "status": "VERIFIED" if improved else "NOT_VERIFIED",
+                        "evidence": (
+                            "The revised candidate explains evaporation, condensation, and precipitation."
+                            if improved else "The candidate only names the topic and omits the requested explanations."
+                        ),
+                    }
+                    for criterion in criteria
+                ],
+                "blockers": [] if improved else ["The initial candidate needs the missing explanations."],
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        agent = Agent(
+            id="text-repair-agent",
+            name="General purpose agent",
+            query=(
+                "Explain the water cycle in simple language, including evaporation, "
+                "condensation, and precipitation."
+            ),
+            model="stub/repair-model",
+            system_prompt="Answer the user accurately and completely.",
+            web_research_enabled=False,
+        )
+        async with sessions() as session:
+            session.add_all([agent, _test_stub_model_provider()])
+            await session.commit()
+            llm = RepairingLLM()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+            )
+            step = await session.scalar(
+                select(AgentExecution).where(AgentExecution.run_id == run.id)
+            )
+            assert step is not None
+            assert run.status == "completed"
+            assert step.status == "completed"
+            assert llm.verification_calls == 2
+            assert len(llm.calls) == 2
+            assert "During evaporation" in step.output
+            assert "Status: VERIFIED" in step.output
+            assert step.execution_plan["verification"]["verified"] is True
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_agent_verification_failure_marks_the_work_step_partial_and_visible_to_downstream():
     class IncompleteVerificationLLM(StubLLM):
         async def verify_task_result(self, **kwargs):
@@ -11556,6 +11650,8 @@ def test_agent_verification_failure_marks_the_work_step_partial_and_visible_to_d
             assert all(step.status == "partial" for step in steps)
             assert "INCOMPLETE / NOT VERIFIED" in step_by_agent[upstream.id].output
             assert "successful commit result is missing" in step_by_agent[upstream.id].output
+            # A text-only retry must never pretend to perform a missing repository commit.
+            assert len(llm.calls) == 2
             assert any(
                 "INCOMPLETE / NOT VERIFIED" in content
                 for _, content in llm.calls[1]["context"]
