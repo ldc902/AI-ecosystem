@@ -16068,8 +16068,9 @@ class AgentOrchestrator:
                     # that delegates again owns the completeness of that nested
                     # handoff, so its aggregation stays partial until the child
                     # acceptance checks are actually met.
-                    parent_is_delegated_child = isinstance(
-                        specialist_assignments.get(parent_id), dict
+                    parent_is_delegated_child = bool(
+                        parent_agent.parent_agent_id
+                        and parent_agent.parent_agent_id in by_id
                     )
                     aggregate_status = (
                         "completed"
