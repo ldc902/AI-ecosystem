@@ -13,6 +13,61 @@ def test_task_plan_token_budget_reduces_short_queries_without_skipping_planning(
     assert task_plan_token_budget("Please create a short 5-second video.", 1200) == 768
 
 
+def test_agent_execution_budget_preserves_defaults_for_a_simple_fallback_task():
+    from app.agent_planning import (
+        build_agent_execution_budget,
+        build_fallback_task_plan,
+        build_task_plan_record,
+    )
+
+    plan = build_task_plan_record(
+        build_fallback_task_plan("Inspect recent commits from a public repository."),
+        source="kernel_fallback",
+    )
+    budget = build_agent_execution_budget(plan)
+
+    assert budget["strategy"] == "adaptive_task_complexity"
+    assert budget["complexity_units"] == 1
+    assert budget["max_tool_turns"] == 8
+    assert budget["max_external_tool_calls"] == 12
+
+
+def test_agent_execution_budget_scales_for_multi_deliverable_model_plans():
+    from app.agent_planning import build_agent_execution_budget
+
+    plan = {
+        "source": "model",
+        "goal": "Deliver a multi-stage product across several independent work packages.",
+        "acceptance_criteria": [f"Verify deliverable {index}." for index in range(8)],
+        "work_units": [{"unit_id": f"work-{index:02d}"} for index in range(1, 7)],
+    }
+    budget = build_agent_execution_budget(plan)
+
+    assert budget["complexity_units"] == 6
+    assert budget["max_tool_turns"] == 48
+    assert budget["max_external_tool_calls"] == 72
+    assert budget["work_unit_count"] == 6
+    assert budget["acceptance_criterion_count"] == 8
+
+
+def test_agent_execution_budget_clamps_only_at_the_task_execution_ceiling():
+    from app.agent_planning import build_agent_execution_budget
+
+    plan = {
+        "source": "model",
+        "goal": "Execute the complete multi-deliverable task.",
+        "acceptance_criteria": [f"Criterion {index}." for index in range(32)],
+        "work_units": [{"unit_id": f"work-{index:02d}"} for index in range(1, 17)],
+    }
+    budget = build_agent_execution_budget(plan)
+
+    assert budget["complexity_units"] == 8
+    assert budget["max_tool_turns"] == 64
+    assert budget["max_external_tool_calls"] == 96
+    assert budget["work_unit_count"] == 8
+    assert budget["acceptance_criterion_count"] == 32
+
+
 def test_task_plan_token_budget_preserves_full_capacity_for_complex_or_income_work():
     multi_domain = (
         "Build a website, connect payment integrations, create promotional videos, "

@@ -955,6 +955,58 @@ def build_task_plan_record(
 
 
 
+DEFAULT_AGENT_TOOL_TURN_BUDGET = 8
+DEFAULT_AGENT_EXTERNAL_TOOL_CALL_BUDGET = 12
+MAX_AGENT_TOOL_TURN_BUDGET = 64
+MAX_AGENT_EXTERNAL_TOOL_CALL_BUDGET = 96
+
+
+def build_agent_execution_budget(execution_plan: dict | None) -> dict:
+    """Scale tool/model iteration capacity to the validated task's actual complexity."""
+    record = execution_plan if isinstance(execution_plan, dict) else {}
+    raw_criteria = record.get("acceptance_criteria")
+    acceptance_criteria = raw_criteria if isinstance(raw_criteria, list) else []
+    raw_work_units = record.get("work_units")
+    work_units = raw_work_units if isinstance(raw_work_units, list) else []
+    source = str(record.get("source") or "").strip().casefold()
+    goal = str(record.get("goal") or "")
+    goal_word_count = len(re.findall(r"\\b[\\w'-]+\\b", goal))
+    criterion_count = min(MAX_EXECUTION_ACCEPTANCE_CRITERIA, len(acceptance_criteria))
+    work_unit_count = min(MAX_TASK_PLAN_WORK_UNITS, len(work_units))
+
+    # Keep the historical budgets for short fallback tasks. Model-authored
+    # decomposition, large acceptance contracts, and genuinely long briefs
+    # receive proportionally more execution iterations, not a narrow task cap.
+    criterion_units = (criterion_count + 3) // 4
+    brief_units = (goal_word_count + 119) // 120
+    model_plan_units = (
+        work_unit_count
+        if source in {"model", "kernel_income_enriched"}
+        else 1
+    )
+    complexity_units = min(
+        MAX_TASK_PLAN_WORK_UNITS,
+        max(1, criterion_units, brief_units, model_plan_units),
+    )
+    max_tool_turns = min(
+        MAX_AGENT_TOOL_TURN_BUDGET,
+        DEFAULT_AGENT_TOOL_TURN_BUDGET * complexity_units,
+    )
+    max_external_tool_calls = min(
+        MAX_AGENT_EXTERNAL_TOOL_CALL_BUDGET,
+        DEFAULT_AGENT_EXTERNAL_TOOL_CALL_BUDGET * complexity_units,
+    )
+    return {
+        "strategy": "adaptive_task_complexity",
+        "complexity_units": complexity_units,
+        "goal_word_count": goal_word_count,
+        "acceptance_criterion_count": criterion_count,
+        "work_unit_count": work_unit_count,
+        "max_tool_turns": max_tool_turns,
+        "max_external_tool_calls": max_external_tool_calls,
+    }
+
+
 def extract_execution_acceptance_criteria(
     plan: str | None,
     *,

@@ -69,6 +69,7 @@ from app.agent_planning import (
     finalize_work_unit_progress,
     render_work_unit_progress,
     task_plan_token_budget,
+    build_agent_execution_budget,
 )
 from app.agent_runtime_snapshot import (
     apply_agent_runtime_snapshot,
@@ -5082,6 +5083,15 @@ class AgentOrchestrator:
             execution_plan = build_task_plan_record(task_plan, source=task_plan_source)
             if execution_plan is None:
                 raise ValueError("The kernel could not create a validated pre-action execution plan.")
+            execution_budget = build_agent_execution_budget(execution_plan)
+            execution_plan["execution_budget"] = execution_budget
+            max_tool_turns = execution_budget["max_tool_turns"]
+            max_external_tool_calls = execution_budget["max_external_tool_calls"]
+            research_notes.append(
+                "Allocated adaptive execution capacity from the validated plan: "
+                f"{max_tool_turns} model turns and {max_external_tool_calls} external tool calls "
+                f"across {execution_budget['complexity_units']} task-complexity unit(s)."
+            )
             # Keep the structured work breakdown inside the existing plan context
             # envelope. This makes the new planning data available to the work model
             # and downstream handoffs without changing the shape/count of upstream
@@ -8828,7 +8838,7 @@ class AgentOrchestrator:
                 if not output and available_tools and callable(getattr(self.llm, "complete_with_tools", None)):
                     tool_mode_started = True
                     try:
-                        while tool_turns_used < 8 or pending_tool_calls:
+                        while tool_turns_used < max_tool_turns or pending_tool_calls:
                             # Refresh after MCP/OpenAPI connections so newly exposed
                             # operations are visible on the very next model decision.
                             refresh_agent_capability_context()
@@ -8902,7 +8912,7 @@ class AgentOrchestrator:
                                         available_tools
                                         and not tool_history
                                         and not autonomy_reassessment_used
-                                        and tool_turns_used < 8
+                                        and tool_turns_used < max_tool_turns
                                     ):
                                         autonomy_reassessment_used = True
                                         tool_context.append((
@@ -8934,9 +8944,9 @@ class AgentOrchestrator:
                                 tool_name = str(call.get("name") or "")
                                 tool_result: dict[str, Any]
                                 tool_fingerprint = None
-                                if tool_call_count > 12:
+                                if tool_call_count > max_external_tool_calls:
                                     tool_result = {
-                                        "error": "The agent reached its limit of 12 external tool calls for this run step."
+                                        "error": f"The agent reached its limit of {max_external_tool_calls} external tool calls for this run step."
                                     }
                                 else:
                                     try:
@@ -13873,13 +13883,13 @@ class AgentOrchestrator:
                                 else:
                                     output = direct_tool_result_content
                                 break
-                            if tool_call_count >= 12:
+                            if tool_call_count >= max_external_tool_calls:
                                 output = await synthesize_tool_results_after_limit(
-                                    "The limit of 12 external tool calls for this agent step has been reached."
+                                    f"The adaptive limit of {max_external_tool_calls} external tool calls for this agent step has been reached."
                                 )
                                 if not output:
                                     output = (
-                                        "I reached the limit of 12 external tool calls for this agent step. "
+                                        f"I reached the adaptive limit of {max_external_tool_calls} external tool calls for this agent step. "
                                         "Completed tool actions and their results are recorded, but a final "
                                         "synthesis could not be produced. Continue with a follow-up task."
                                     )
@@ -13887,11 +13897,11 @@ class AgentOrchestrator:
                         else:
                             if not output:
                                 output = await synthesize_tool_results_after_limit(
-                                    "The eight tool-enabled model turns have been used."
+                                    f"The adaptive limit of {max_tool_turns} tool-enabled model turns has been used."
                                 )
                                 if not output:
                                     output = (
-                                        "The agent reached the maximum of 8 tool-enabled model turns. "
+                                        f"The agent reached the adaptive maximum of {max_tool_turns} tool-enabled model turns. "
                                         "Completed tool actions and their returned results are recorded "
                                         "in this run, but a final synthesis could not be produced. "
                                         "Continue with a follow-up run to finish any remaining work."
