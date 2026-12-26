@@ -56,6 +56,8 @@ from app.orchestrator import (
     _workspace_product_revision_sha256,
     _tool_call_fingerprint,
     _tool_result_indicates_failure,
+    _build_tool_failure_recovery_guidance,
+    _tool_failures_resolved_by_task_verification,
     RunExecutionLeaseLost,
     AGENT_BUDGET_TOOL_DESCRIPTION,
 )
@@ -98,6 +100,59 @@ def test_tool_result_failure_classification_rejects_blocked_or_uncertain_outcome
 )
 def test_tool_result_failure_classification_preserves_valid_nonfailure_outcomes(result):
     assert _tool_result_indicates_failure(result) is False
+
+
+def test_tool_failure_recovery_guidance_diagnoses_failure_without_bypassing_authority():
+    validation_error = _build_tool_failure_recovery_guidance(
+        "create_or_update_workspace_product",
+        {"success": False, "error": "400: missing required files property"},
+        attempt=1,
+    )
+    assert "correct the arguments" in validation_error
+    assert "alternative capability" in validation_error
+    assert "original user request" in validation_error
+    assert "do not claim the failed operation succeeded" in validation_error
+
+    permission_block = _build_tool_failure_recovery_guidance(
+        "send_external_message",
+        {"blocked": True, "status": "blocked", "message": "Owner approval required"},
+        attempt=2,
+    )
+    assert "Do not retry the blocked operation" in permission_block
+    assert "do not bypass the boundary" in permission_block
+    assert "owner action needed" in permission_block
+
+    uncertain_write = _build_tool_failure_recovery_guidance(
+        "remote_payment_operation",
+        {"status": "outcome_unknown", "error": "request timed out after dispatch"},
+        attempt=3,
+    )
+    assert "outcome may be uncertain" in uncertain_write
+    assert "Do not replay the same mutating request" in uncertain_write
+    assert "read-only operation" in uncertain_write
+
+
+def test_prior_tool_failures_clear_only_after_complete_evidence_backed_verification():
+    verified = {
+        "verified": True,
+        "decision": "VERIFIED",
+        "checks": [
+            {"criterion": "Create the requested artifact.", "status": "VERIFIED", "evidence": "A successful saved-product result is present."},
+            {"criterion": "Verify the artifact.", "status": "NOT_APPLICABLE", "evidence": "The user did not request an executable build check."},
+        ],
+        "blockers": [],
+    }
+    assert _tool_failures_resolved_by_task_verification(True, verified) is True
+    assert _tool_failures_resolved_by_task_verification(False, verified) is False
+
+    for invalid in (
+        {**verified, "verified": False},
+        {**verified, "decision": "INCOMPLETE"},
+        {**verified, "checks": []},
+        {**verified, "checks": [*verified["checks"], {"criterion": "Missing", "status": "NOT_VERIFIED", "evidence": "Not done."}]},
+        {**verified, "blockers": ["The required action is still blocked."]},
+    ):
+        assert _tool_failures_resolved_by_task_verification(True, invalid) is False
 
 
 def test_specialist_dispatch_covers_all_eight_supported_plan_work_units():

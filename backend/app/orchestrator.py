@@ -3024,6 +3024,101 @@ _UNSUCCESSFUL_TOOL_STATUSES = frozenset({
 })
 
 
+MAX_TOOL_FAILURE_RECOVERY_ATTEMPTS = 3
+
+
+def _build_tool_failure_recovery_guidance(
+    tool_name: str,
+    result: object,
+    *,
+    attempt: int,
+) -> str:
+    """Explain how a general-purpose agent should recover from one failed tool call."""
+    payload = result if isinstance(result, dict) else {}
+    status = str(payload.get("status") or "").strip().casefold()
+    detail = str(
+        payload.get("error")
+        or payload.get("message")
+        or payload.get("detail")
+        or status
+        or "The tool did not return a successful result."
+    )
+    detail = _redact_text(" ".join(detail.split()))[:700]
+    name = _redact_text(" ".join(str(tool_name or "unknown tool").split()))[:140]
+    raw_status_code = payload.get("status_code")
+    try:
+        status_code = int(raw_status_code) if raw_status_code is not None else None
+    except (TypeError, ValueError, OverflowError):
+        status_code = None
+    lowered = detail.casefold()
+    blocked = bool(
+        payload.get("blocked") is True
+        or status in {"blocked", "denied", "rejected", "pending_permission", "waiting_for_auth", "not_dispatched"}
+        or any(term in lowered for term in (
+            "owner approval", "permission required", "not authorized", "not authorised",
+            "oauth consent", "credentials required", "authentication required",
+        ))
+    )
+    outcome_uncertain = bool(
+        status in {"outcome_unknown", "started", "in_progress"}
+        or (status_code is not None and status_code >= 500)
+        or any(term in lowered for term in (
+            "timed out", "timeout", "connection reset", "response lost", "outcome unknown",
+        ))
+    )
+    lines = [
+        f"Recovery attempt {max(1, min(int(attempt or 1), MAX_TOOL_FAILURE_RECOVERY_ATTEMPTS))} "
+        f"of {MAX_TOOL_FAILURE_RECOVERY_ATTEMPTS}: tool '{name}' did not succeed.",
+        f"Observed result: {detail}",
+        "Keep the original user request and its acceptance criteria as the objective. Diagnose this exact result before choosing the next action.",
+    ]
+    if blocked:
+        lines.extend((
+            "This result indicates a permission, authentication, owner-approval, or dispatch boundary. Do not retry the blocked operation, change identities, or bypass the boundary. Continue independent work that does not require this access; explain the exact owner action needed for the blocked part.",
+            "You may inspect read-only state or use a different operation only when it is independently authorized and does not circumvent the same boundary.",
+        ))
+    elif outcome_uncertain:
+        lines.extend((
+            "The remote outcome may be uncertain. Do not replay the same mutating request or make a duplicate write. First inspect the target with an available read-only operation or action history; retry only after evidence shows the original side effect did not occur and the existing task-intent and permission gates still allow it.",
+            "Continue unrelated safe work and preserve completed results while resolving this uncertainty.",
+        ))
+    else:
+        lines.extend((
+            "Inspect the exact exposed tool schema and the returned error. When the issue is a correctable input or format problem, fix the arguments and make a meaningfully different call. When the operation is unavailable or unsuitable, select another exposed capability or discover a suitable connected service; do not repeat the identical failed invocation.",
+            "For a failed write, first determine whether any side effect occurred. Use a read-only confirmation where available; retain existing task-intent, permission, approval, privacy, and budget requirements.",
+        ))
+    lines.append(
+        "Reassess the remaining work units and continue every useful, independent part of the original request. Do not stop at describing the error, and do not claim the failed operation succeeded without new evidence."
+    )
+    return "\\n".join(lines)[:3500]
+
+
+def _tool_failures_resolved_by_task_verification(
+    tool_execution_failed: bool,
+    verification: object,
+) -> bool:
+    """Only a complete, evidence-backed task verdict can clear an earlier tool-failure flag."""
+    if tool_execution_failed is not True or not isinstance(verification, dict):
+        return False
+    if (
+        verification.get("verified") is not True
+        or str(verification.get("decision") or "").strip().upper() != "VERIFIED"
+    ):
+        return False
+    checks = verification.get("checks")
+    if not isinstance(checks, list) or not checks:
+        return False
+    if any(
+        not isinstance(item, dict)
+        or str(item.get("status") or "").strip().upper() not in {"VERIFIED", "NOT_APPLICABLE"}
+        or not " ".join(str(item.get("evidence") or "").split())
+        for item in checks
+    ):
+        return False
+    blockers = verification.get("blockers")
+    return not (isinstance(blockers, list) and any(str(item).strip() for item in blockers))
+
+
 def _tool_result_indicates_failure(result: object) -> bool:
     """Recognize blocked and uncertain results as incomplete tool execution."""
     payload = result if isinstance(result, dict) else {}
@@ -8164,6 +8259,12 @@ class AgentOrchestrator:
                 tool_execution_error = str(
                     (resume_state or {}).get("tool_execution_error") or ""
                 )
+                raw_failure_recovery_attempts = (resume_state or {}).get("tool_failure_recovery_attempts", 0)
+                tool_failure_recovery_attempts = (
+                    min(MAX_TOOL_FAILURE_RECOVERY_ATTEMPTS, raw_failure_recovery_attempts)
+                    if type(raw_failure_recovery_attempts) is int and raw_failure_recovery_attempts >= 0
+                    else 0
+                )
                 # build_pause_state is used by the mandatory pre-action checkpoint
                 # before direct-tool routing runs. Define these closure values first
                 # so ordinary model-selected tool calls can checkpoint safely.
@@ -8187,6 +8288,7 @@ class AgentOrchestrator:
                         "autonomy_reassessment_used": autonomy_reassessment_used,
                         "tool_execution_failed": tool_execution_failed,
                         "tool_execution_error": tool_execution_error,
+                        "tool_failure_recovery_attempts": tool_failure_recovery_attempts,
                         "web_evidence": [
                             {
                                 "source_id": source.source_id,
@@ -13557,6 +13659,28 @@ class AgentOrchestrator:
                                         f"Tool {tool_name or 'operation'} did not complete successfully: "
                                         + failure_detail[:200]
                                     )
+                                    if tool_failure_recovery_attempts < MAX_TOOL_FAILURE_RECOVERY_ATTEMPTS:
+                                        tool_failure_recovery_attempts += 1
+                                        tool_context.append((
+                                            f"Autonomous tool failure recovery {tool_failure_recovery_attempts}",
+                                            _build_tool_failure_recovery_guidance(
+                                                tool_name,
+                                                tool_result,
+                                                attempt=tool_failure_recovery_attempts,
+                                            ),
+                                        ))
+                                        research_notes.append(
+                                            "The agent received a bounded, result-specific recovery instruction "
+                                            "and can continue with corrected inputs, an alternative authorized capability, "
+                                            "or read-only confirmation; the failed call is not treated as success."
+                                        )
+                                    else:
+                                        tool_context.append((
+                                            "Tool failure recovery guidance exhausted",
+                                            "The bounded recovery-guidance budget has been used. Do not repeat failed calls. "
+                                            "Continue only with a meaningfully different authorized capability or independent work; "
+                                            "otherwise report the exact unresolved blocker and preserve completed results.",
+                                        ))
 
                                 work_unit_progress = record_work_unit_tool_result(
                                     execution_plan,
@@ -13655,9 +13779,16 @@ class AgentOrchestrator:
                                         + duplicate_tool_call_summary
                                     )
                                 break
+                            direct_result_payload = {}
+                            if direct_tool_result_content is not None:
+                                try:
+                                    direct_result_payload = json.loads(direct_tool_result_content)
+                                except (TypeError, ValueError, json.JSONDecodeError):
+                                    direct_result_payload = {"error": "The direct tool result was not valid JSON."}
                             if (
                                 direct_tool_result_as_final
                                 and direct_tool_result_content is not None
+                                and not _tool_result_indicates_failure(direct_result_payload)
                             ):
                                 if (
                                     direct_tool_call is not None
@@ -13802,6 +13933,17 @@ class AgentOrchestrator:
                         verification_failed = not bool(
                             isinstance(verification, dict) and verification.get("verified") is True
                         )
+                        if _tool_failures_resolved_by_task_verification(
+                            tool_execution_failed,
+                            verification,
+                        ):
+                            tool_execution_failed = False
+                            tool_execution_error = ""
+                            research_notes.append(
+                                "One or more earlier tool calls failed, but the final independent task verification "
+                                "confirmed every required acceptance criterion from subsequent evidence. The failed "
+                                "attempts remain in the audit history and were not counted as task failures."
+                            )
                         if verification_failed and _should_attempt_text_only_candidate_repair(
                             actual_prompt,
                             tool_call_count=tool_call_count,

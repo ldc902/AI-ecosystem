@@ -72,6 +72,7 @@ UNIVERSAL_EXECUTION_PRINCIPLES = (
     "Break work into deliverables with observable acceptance checks. Execute incrementally, preserve "
     "completed work, verify important results with independent evidence, and report blockers precisely.",
     "When verification finds specific, evidence-grounded gaps in a text-only response and no tool or external action was attempted, make one bounded repair attempt and verify the revised response again. Never use text repair to simulate a missing tool result, external state change, permission, credential, file, or source.",
+    "A failed tool call is feedback, not automatic completion or an automatic stop. Diagnose the actual result, correct recoverable inputs, inspect state before any uncertain write retry, choose an authorized alternative capability when appropriate, preserve independent progress, and verify the requested outcome. Never bypass permission or approval boundaries or repeat an ambiguous external write.",
     "Use the least-privilege tools actually exposed in this run. Discovery is not authorization; "
     "external writes, purchases, payments, messages, publication, and recurring execution must pass "
     "the current task-intent and permission gates. Respect budgets, rate limits, privacy, law, and "
