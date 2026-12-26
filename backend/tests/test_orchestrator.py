@@ -110,7 +110,7 @@ def test_tool_failure_recovery_guidance_diagnoses_failure_without_bypassing_auth
         attempt=1,
     )
     assert "correct the arguments" in validation_error
-    assert "alternative capability" in validation_error
+    assert "another exposed capability" in validation_error
     assert "original user request" in validation_error
     assert "do not claim the failed operation succeeded" in validation_error
 
