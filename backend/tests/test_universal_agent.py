@@ -5,6 +5,8 @@ from app.universal_agent import (
     classify_capability_domains,
     is_external_connection_task,
     is_product_or_service_build_task,
+    task_requires_model_planning,
+    task_requires_tool_execution,
 )
 
 
@@ -107,6 +109,46 @@ def test_business_goal_contract_keeps_generic_monetization_principles_in_univers
     assert "decide whether delegation materially improves this task" in contract
     # Income-discovery details are an optional orchestrator extension, not part of the universal core.
     assert "Autonomous income discovery and evaluation" not in contract
+
+
+def test_simple_text_tasks_bypass_tool_selection_and_use_kernel_planning():
+    text_tasks = (
+        "Hello.",
+        "Write a short thank-you note.",
+        "Explain how to build a website.",
+        "Calculate 17 multiplied by 23.",
+        "Translate this sentence into French: Good morning.",
+        "Draft a concise email asking to reschedule a meeting.",
+    )
+    for task in text_tasks:
+        assert task_requires_tool_execution(task) is False, task
+        assert task_requires_model_planning(task) is False, task
+
+
+def test_real_execution_research_and_artifact_requests_keep_tool_capabilities():
+    tool_tasks = (
+        "Research the latest pricing for this API.",
+        "Build a small web app with a working login form.",
+        "Create an image of a lighthouse at sunset.",
+        "Run the test suite in this repository and fix failing tests.",
+        "Find three current suppliers and compare their prices.",
+        "Send the approved status email to the recipients.",
+        "Connect this application to the payment provider API.",
+        "What is the latest version of the Python release?",
+    )
+    for task in tool_tasks:
+        assert task_requires_tool_execution(task) is True, task
+        assert task_requires_model_planning(task) is True, task
+
+
+def test_complex_text_tasks_still_receive_model_authored_plans():
+    task = (
+        "Write a comprehensive 12-section implementation proposal comparing the architecture, "
+        "deployment, operating costs, migration strategy, security controls, testing plan, "
+        "recovery procedures, staffing, milestones, risks, alternatives, and acceptance criteria."
+    )
+    assert task_requires_tool_execution(task) is False
+    assert task_requires_model_planning(task) is True
 
 
 def test_empty_task_does_not_invent_a_capability_domain():

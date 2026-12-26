@@ -154,6 +154,88 @@ EXTERNAL_CONNECTION_PRINCIPLES = (
 
 
 
+_EXPLANATORY_TEXT_REQUEST = re.compile(
+    r"^(?:what\\s+(?:is|are|does|do)|why\\b|how\\s+(?:do|does|can|could|would|should|to)\\b|"
+    r"explain\\b|describe\\b|tell\\s+me\\b|give\\s+me\\s+(?:an\\s+)?overview\\b|"
+    r"summari[sz]e\\b|translate\\b|rewrite\\b|draft\\b|compose\\b|write\\b|"
+    r"calculate\\b|solve\\b|brainstorm\\b|list\\b|analy[sz]e\\b|review\\b)",
+    re.IGNORECASE,
+)
+_TOOL_ACTION_REQUEST = re.compile(
+    r"^(?:please\\s+|kindly\\s+|now\\s+)?(?:research|search|browse|look\\s+up|find|fetch|"
+    r"retrieve|scrape|crawl|inspect|check|verify|download|upload|open|read|run|execute|compile|"
+    r"build|implement|modify|edit|update|fix|debug|test|deploy|publish|connect|integrate|install|"
+    r"configure|send|submit|post|purchase|pay|transfer|book|reserve|delete|remove)\\b|"
+    r"\\b(?:i\\s+want\\s+you\\s+to|i\\s+need\\s+you\\s+to|please|help\\s+me\\s+to|"
+    r"go\\s+ahead\\s+and)\\s+(?:research|search|browse|look\\s+up|find|fetch|retrieve|"
+    r"scrape|crawl|inspect|check|verify|download|upload|open|read|run|execute|compile|build|"
+    r"implement|modify|edit|update|fix|debug|test|deploy|publish|connect|integrate|install|"
+    r"configure|send|submit|post|purchase|pay|transfer|book|reserve|delete|remove)\\b|"
+    r"\\b(?:and\\s+then\\s+)?(?:run|execute|test|deploy|publish|send|submit|connect|integrate|"
+    r"upload|download|delete|remove|book|reserve)\\b",
+    re.IGNORECASE,
+)
+_ARTIFACT_CREATION_REQUEST = re.compile(
+    r"\\b(?:create|generate|render|produce|design|make|build|implement|save|export)\\b"
+    r".{0,100}\\b(?:images?|pictures?|illustrations?|logos?|videos?|animations?|audio|"
+    r"graphics?|websites?|web\\s+apps?|mobile\\s+apps?|applications?|games?|software|"
+    r"apis?|plugins?|integrations?|spreadsheets?|workbooks?|presentations?|slide\\s+decks?|"
+    r"documents?|reports?|pdfs?|csvs?|scripts?|programs?|files?|folders?|products?|services?)\\b",
+    re.IGNORECASE,
+)
+_CURRENT_INFORMATION_REQUEST = re.compile(
+    r"\\b(?:latest|current|today|tonight|right\\s+now|recent|this\\s+week|this\\s+month|"
+    r"real[ -]?time|live)\\b.{0,100}\\b(?:news|price|pricing|rate|weather|market|score|"
+    r"schedule|release|version|policy|law|regulation|availability|opening\\s+hours|event|"
+    r"stock|exchange|currency|product|service|provider|status|forecast)\\b|"
+    r"\\b(?:news|price|pricing|rate|weather|market|score|schedule|release|version|policy|law|"
+    r"regulation|availability|opening\\s+hours|event|stock|exchange|currency|product|service|"
+    r"provider|status|forecast)\\b.{0,100}\\b(?:latest|current|today|tonight|right\\s+now|"
+    r"recent|this\\s+week|this\\s+month|real[ -]?time|live)\\b",
+    re.IGNORECASE,
+)
+
+
+def task_requires_tool_execution(task: str) -> bool:
+    """Route requests to tools only when the requested outcome needs external execution.
+
+    Ordinary explanations, calculations, translations, drafts, and other text
+    deliverables should go straight to text completion. Explicit research, live
+    information, file/software actions, integrations, external actions, and
+    generated non-text artifacts use the tool-capable execution loop.
+    """
+    normalized = re.sub(r"\\s+", " ", str(task or "")).strip()
+    if not normalized:
+        return False
+    has_explicit_action = bool(_TOOL_ACTION_REQUEST.search(normalized))
+    has_artifact_creation = bool(_ARTIFACT_CREATION_REQUEST.search(normalized))
+    has_current_information = bool(_CURRENT_INFORMATION_REQUEST.search(normalized))
+    has_url = bool(re.search(r"https?://|\\bwww\\.", normalized, re.IGNORECASE))
+    if _EXPLANATORY_TEXT_REQUEST.match(normalized):
+        return has_current_information or (has_explicit_action and has_url)
+    return bool(
+        has_explicit_action
+        or has_artifact_creation
+        or has_current_information
+        or has_url
+        or is_product_or_service_build_task(normalized)
+        or is_external_connection_task(normalized)
+    )
+
+
+def task_requires_model_planning(task: str) -> bool:
+    """Keep model-written planning for complex/tool work; use the kernel plan for simple text tasks."""
+    normalized = re.sub(r"\\s+", " ", str(task or "")).strip()
+    if task_requires_tool_execution(normalized):
+        return True
+    if not normalized:
+        return False
+    if "\\n" in str(task or "") or re.search(r"(?:^|\\s)(?:[-*+]\\s|\\d+[.)]\\s)", str(task or "")):
+        return True
+    words = re.findall(r"[^\\W_][\\w'-]*", normalized)
+    return len(normalized) > 320 or len(words) > 48 or len(classify_capability_domains(normalized)) > 1
+
+
 def classify_capability_domains(task: str) -> list[str]:
     """Return non-exhaustive routing labels in stable order; never treat them as an allowlist."""
     text = re.sub(r"\s+", " ", str(task or "")).casefold()

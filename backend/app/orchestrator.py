@@ -82,6 +82,8 @@ from app.universal_agent import (
     classify_capability_domains,
     is_external_connection_task,
     is_product_or_service_build_task,
+    task_requires_model_planning,
+    task_requires_tool_execution,
 )
 from app.income_opportunities import (
     build_income_discovery_contract,
@@ -4889,7 +4891,7 @@ class AgentOrchestrator:
                         ),
                     }, ensure_ascii=False)[:10000],
                 ))
-            if request.allow_auto_spawn:
+            if request.allow_auto_spawn and task_requires_model_planning(actual_prompt):
                 active_run_records = list((await session.scalars(
                     select(RunRecord).where(RunRecord.status.in_(SPECIALIST_RESERVATION_RUN_STATUSES))
                 )).all())
@@ -5032,7 +5034,7 @@ class AgentOrchestrator:
             )
             planner = getattr(self.llm, "plan_task", None)
             if not task_plan:
-                if callable(planner):
+                if callable(planner) and task_requires_model_planning(actual_prompt):
                     try:
                         async with self._llm_semaphore:
                             configured_plan_budget = min(
@@ -5072,7 +5074,12 @@ class AgentOrchestrator:
             if not task_plan:
                 task_plan = build_fallback_task_plan(actual_prompt)
                 task_plan_source = "kernel_fallback"
-                research_notes.append("Used the deterministic kernel fallback because no usable model or checkpoint plan was available.")
+                research_notes.append(
+                    "Used the deterministic kernel plan for this straightforward text-only request; "
+                    "the model's token and reasoning budget is reserved for producing the requested deliverable."
+                    if not task_requires_model_planning(actual_prompt)
+                    else "Used the deterministic kernel fallback because no usable model or checkpoint plan was available."
+                )
             task_plan = str(task_plan).strip()[:7000]
             pre_enrichment_plan = task_plan
             task_plan = enforce_income_task_acceptance_criteria(actual_prompt, task_plan)
@@ -8134,7 +8141,18 @@ class AgentOrchestrator:
                             value=inventory,
                         )
 
-                refresh_agent_capability_context()
+                requires_tool_execution = (
+                    task_requires_tool_execution(actual_prompt)
+                    or bool(tool_history)
+                    or bool(pending_tool_calls)
+                )
+                if requires_tool_execution:
+                    refresh_agent_capability_context()
+                else:
+                    research_notes.append(
+                        "Routed this text-only request directly to text completion. "
+                        "Skipped irrelevant tool schemas, capability inventory, and tool-selection turns."
+                    )
                 work_unit_progress = build_work_unit_progress(
                     execution_plan,
                     (resume_state or {}).get("work_unit_progress"),
@@ -8836,7 +8854,12 @@ class AgentOrchestrator:
                                 "directly; normal GitHub identity, sign-in and write-authorization checks still apply."
                             )
 
-                if not output and available_tools and callable(getattr(self.llm, "complete_with_tools", None)):
+                if (
+                    not output
+                    and requires_tool_execution
+                    and available_tools
+                    and callable(getattr(self.llm, "complete_with_tools", None))
+                ):
                     tool_mode_started = True
                     try:
                         while tool_turns_used < max_tool_turns or pending_tool_calls:
