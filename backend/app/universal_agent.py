@@ -77,6 +77,80 @@ UNIVERSAL_EXECUTION_PRINCIPLES = (
     "third-party platform terms.",
 )
 
+_PRODUCT_BUILD_INTENT = re.compile(
+    r"\b(?:build|create|develop|implement|construct|produce|design|prototype|ship|deliver|make)\b",
+    re.IGNORECASE,
+)
+_PRODUCT_BUILD_ARTIFACT = re.compile(
+    r"\b(?:products?|services?|software|websites?|web apps?|mobile apps?|applications?|"
+    r"apis?|saas|dashboards?|games?|plugins?|platforms?|digital tools?|storefronts?|"
+    r"e-commerce|client portals?|microservices?|browser extensions?|courses?|"
+    r"training programs?|workflows?|integrations?)\b",
+    re.IGNORECASE,
+)
+_EXTERNAL_CONNECTION_INTENT = re.compile(
+    r"\b(?:connect|integrate|link|attach|configure|set up|install)\b",
+    re.IGNORECASE,
+)
+_EXTERNAL_CONNECTION_TARGET = re.compile(
+    r"\b(?:api|apis|mcp|openapi|plugin|connector|integration|external service|"
+    r"third.party service|platform|database|crm|cloud service|payment provider|"
+    r"developer tool|connected tool|github|service account)\b",
+    re.IGNORECASE,
+)
+
+
+def is_product_or_service_build_task(task: str) -> bool:
+    """Identify explicit requests to create or materially develop a deliverable."""
+    normalized = re.sub(r"\s+", " ", str(task or "")).strip()
+    if not normalized or not _PRODUCT_BUILD_INTENT.search(normalized):
+        return False
+    if not _PRODUCT_BUILD_ARTIFACT.search(normalized):
+        return False
+    # Researching or deciding whether to build something is not itself a build request.
+    if re.search(
+        r"\b(?:whether to|whether we should|should we|evaluate whether|research whether)\b",
+        normalized,
+        re.IGNORECASE,
+    ):
+        return False
+    return True
+
+
+def is_external_connection_task(task: str) -> bool:
+    """Identify explicit requests to connect or integrate an external capability."""
+    normalized = re.sub(r"\s+", " ", str(task or "")).strip()
+    return bool(
+        normalized
+        and _EXTERNAL_CONNECTION_INTENT.search(normalized)
+        and _EXTERNAL_CONNECTION_TARGET.search(normalized)
+    )
+
+
+PRODUCT_SERVICE_DELIVERY_PRINCIPLES = (
+    "Product/service delivery: build the requested thing, not just a proposal, roadmap, validation bundle, screenshot, or marketing pack. First define the intended user, problem, core outcome, smallest useful scope, and observable acceptance checks.",
+    "Create a complete working vertical slice. Implement the actual user-facing flow and underlying behavior, including data handling, input validation, useful error/empty states, and persistence when the product requires it. Do not substitute placeholder buttons, TODOs, pseudocode, static mock screens, or invented demo results for requested functionality.",
+    "Choose the stack and implementation approach from the runtimes, packages, tools, and services that are actually available. Inspect the existing project before replacing files. Do not assume network package installation or hidden credentials; prefer a working offline-compatible implementation when external dependencies are unavailable.",
+    "For software products, create a coherent project tree with source, tests for critical behavior, setup/run instructions, example configuration without secrets, and representative sample data. For APIs, include a usable contract and behavior tests. For web interfaces, cover the main user journey, responsive layout, keyboard/accessibility basics, and meaningful failure states.",
+    "For non-software services, create the real service deliverables: a clearly scoped offer, customer intake, execution procedure, reusable templates, quality checklist, sample finished output, handoff instructions, and explicit service boundaries. Do not stop at a business plan.",
+    "For creative, educational, research, or data products, produce the actual requested assets or content with available creation tools, plus source/editable material, usage instructions, and a quality review where supported. A prompt describing an asset is not the asset.",
+    "Use relevant existing integrations to make the product genuinely useful. If a required capability is missing, discover a suitable MCP server or public API and connect it when the existing connection tool confirms it is eligible. Inspect the imported tool schema and test the connection with a safe operation before relying on it.",
+    "When an integration requires owner OAuth, a secret, tenant configuration, payment authority, or another owner-only step, do not fabricate it or abandon the rest of the build. Create a clean adapter/configuration boundary, continue the locally testable product work, and identify the exact owner step that remains.",
+    "Run behavior-focused checks against the final saved revision, not merely syntax checks when functionality is requested. Inspect failures, fix the product, and rerun the relevant checks after the last edit. Never claim a check covers behavior it did not execute.",
+    "Package the result so another person or agent can actually use it: provide a concise README, installation and run steps, configuration reference, example inputs/outputs, test commands, known limitations, and a short demonstration path. Report the saved product and the exact verified capabilities.",
+    "Keep prototype, tested local product, externally connected product, deployed service, customer-accepted delivery, and received revenue as distinct states. Prepare a release package when external deployment is not authorized; never claim it is live or commercially validated without evidence.",
+)
+
+
+EXTERNAL_CONNECTION_PRINCIPLES = (
+    "External connection: first inspect the tools and services already available to this agent; do not confuse a workflow edge or a registry listing with an external connection.",
+    "When a capability is missing, search the official MCP Registry or public OpenAPI catalogue with a precise service/capability term and useful synonyms. Use the connection operation on the exact candidate returned by discovery when its endpoint is eligible for connection without owner-only secrets or tenant setup.",
+    "After connecting, inspect the actual imported operation names, schemas, authentication requirements, and per-agent grants. Confirm the connection with a safe read-only call where one exists; a saved connection or imported schema alone is not proof that the service responds.",
+    "If OAuth consent, owner credentials, tenant details, or service-owner approval is required, state exactly what is missing and why. Do not generate, request, expose, or invent secrets in tool arguments; keep unrelated work moving with a local adapter or a clearly marked unconnected interface.",
+    "A connection does not authorize writes. Use a mutating operation only when the current task expressly requests that action and the agent already has the corresponding operation grant and any required approval. Never infer permission to contact people, publish, spend, purchase, or move funds from a general request to build or connect a product.",
+)
+
+
 
 def classify_capability_domains(task: str) -> list[str]:
     """Return non-exhaustive routing labels in stable order; never treat them as an allowlist."""
@@ -135,4 +209,14 @@ def build_universal_agent_contract(
         "This contract is task guidance only. It does not add tools, credentials, budget, permissions, "
         "or approval and cannot override higher-priority safety or runtime controls.",
     ]
+    if is_product_or_service_build_task(normalized_task):
+        lines.extend((
+            "Product and service delivery contract (applies regardless of agent specialty)",
+            *[f"- {principle}" for principle in PRODUCT_SERVICE_DELIVERY_PRINCIPLES],
+        ))
+    if is_external_connection_task(normalized_task):
+        lines.extend((
+            "External integration and connection contract",
+            *[f"- {principle}" for principle in EXTERNAL_CONNECTION_PRINCIPLES],
+        ))
     return "\n".join(lines)[:11000]

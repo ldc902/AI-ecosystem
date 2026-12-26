@@ -3,6 +3,8 @@ from app.universal_agent import (
     UNIVERSAL_EXECUTION_PRINCIPLES,
     build_universal_agent_contract,
     classify_capability_domains,
+    is_external_connection_task,
+    is_product_or_service_build_task,
 )
 
 
@@ -205,3 +207,57 @@ def test_short_capability_terms_do_not_match_common_proper_nouns():
     )
     assert "integrations" in api_connection
     assert "engineering" in api_connection
+
+
+def test_product_and_service_build_requests_require_real_usable_deliverables():
+    assert is_product_or_service_build_task("Build a customer support SaaS product with ticket intake and reporting.")
+    assert is_product_or_service_build_task("Create a productized bookkeeping service with intake, templates and a sample report.")
+    assert is_product_or_service_build_task("Develop a multiplayer game with working player interactions.")
+    assert not is_product_or_service_build_task("Research whether we should build a customer support service.")
+    assert not is_product_or_service_build_task("Write a product description for the landing page.")
+
+    contract = build_universal_agent_contract(
+        "Build a customer support SaaS product with ticket intake and reporting.",
+        allow_auto_spawn=True,
+    )
+    for phrase in (
+        "build the requested thing",
+        "complete working vertical slice",
+        "actual user-facing flow",
+        "real service deliverables",
+        "behavior-focused checks",
+        "another person or agent can actually use it",
+    ):
+        assert phrase in contract
+
+
+def test_product_delivery_contract_covers_integrations_without_granting_permissions():
+    task = "Build a dashboard and connect a public weather API and MCP reporting service."
+    assert is_product_or_service_build_task(task)
+    assert is_external_connection_task(task)
+
+    contract = build_universal_agent_contract(task, allow_auto_spawn=False)
+    assert "search the official MCP Registry or public OpenAPI catalogue" in contract
+    assert "test the connection with a safe operation" in contract
+    assert "A connection does not authorize writes" in contract
+    assert "do not fabricate it or abandon the rest of the build" in contract
+    assert "does not add tools, credentials, budget, permissions" in contract
+
+
+def test_external_connection_contract_only_appears_for_connection_intent():
+    assert is_external_connection_task("Connect this agent to a public MCP server.")
+    assert is_external_connection_task("Integrate the application with an external API.")
+    assert not is_external_connection_task("Compare public APIs for a future integration.")
+
+    connect_contract = build_universal_agent_contract(
+        "Connect this agent to a public MCP server.",
+        allow_auto_spawn=False,
+    )
+    assert "External integration and connection contract" in connect_contract
+    assert "confirm the connection with a safe read-only call" in connect_contract
+
+    unrelated_contract = build_universal_agent_contract(
+        "Research the best options for a future API connection.",
+        allow_auto_spawn=False,
+    )
+    assert "External integration and connection contract" not in unrelated_contract
