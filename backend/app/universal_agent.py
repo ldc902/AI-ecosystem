@@ -404,6 +404,22 @@ def task_requires_tool_execution(task: str) -> bool:
     has_evidence_review_request = bool(
         _EVIDENCE_REVIEW_REQUEST.search(normalized)
     )
+    # "Review ..." is also a natural-language/explanatory prefix in the
+    # broad text-intent matcher below. An explicit request to review concrete
+    # evidence must take precedence; explanatory "Explain how to review ..."
+    # requests must not.
+    has_direct_evidence_review_action = bool(
+        has_evidence_review_request
+        and re.match(
+            r"^(?:(?:please|kindly)\\s+)?(?:review|critique|audit|evaluate|validate)\\b|"
+            r"^(?:can|could|would|will)\\s+you\\s+(?:please\\s+)?"
+            r"(?:review|critique|audit|evaluate|validate)\\b",
+            normalized,
+            re.IGNORECASE,
+        )
+    )
+    if has_direct_evidence_review_action:
+        return True
     has_browser_interaction_request = bool(re.search(
         r"\b(?:use|operate|control)\s+(?:the\s+)?(?:computer|browser)\b|"
         r"\b(?:click|scroll|fill|interact)\b.{0,100}\b(?:browser|computer|website|webpage|interface|field)\b",
