@@ -5074,7 +5074,6 @@ def test_external_repository_reads_route_to_tools_but_ordinary_lists_remain_text
     explanatory_tasks = (
         "List three reasons why testing matters.",
         "Explain how to list recent commits.",
-        "Write a list of useful software design principles.",
     )
     for task in explanatory_tasks:
         assert task_requires_tool_execution(task) is False, task

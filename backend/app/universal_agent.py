@@ -81,7 +81,22 @@ UNIVERSAL_EXECUTION_PRINCIPLES = (
 )
 
 _PRODUCT_BUILD_INTENT = re.compile(
-    r"\b(?:build|create|develop|implement|construct|produce|design|prototype|ship|deliver|make|write|code)\b",
+    r"\b(?:build|create|develop|implement|construct|produce|prototype|ship|deliver|make|code)\b",
+    re.IGNORECASE,
+)
+_PRODUCT_CODE_WRITING_INTENT = re.compile(
+    r"\bwrite\s+(?:(?:the|a|an)\s+)?(?:source\s+)?"
+    r"(?:code|software|program|application|app|tool|plugin|website|web\s+app|"
+    r"mobile\s+app|game|api)\b|"
+    r"\bwrite\s+(?:a\s+)?(?:python|javascript|typescript|java|c\+\+|c#|go|rust|"
+    r"bash|shell)\s+script\b",
+    re.IGNORECASE,
+)
+_PRODUCT_DESIGN_INTENT = re.compile(
+    r"\bdesign\s+(?:(?:a|an|the|this|that)\s+)?"
+    r"(?:product|service|software|website|web\s+app|mobile\s+app|application|app|"
+    r"game|tool|platform|plugin|api|system|architecture|database|workflow|"
+    r"integration|user\s+interface|ui)\b",
     re.IGNORECASE,
 )
 _PRODUCT_BUILD_ARTIFACT = re.compile(
@@ -106,7 +121,12 @@ _EXTERNAL_CONNECTION_TARGET = re.compile(
 def is_product_or_service_build_task(task: str) -> bool:
     """Identify explicit requests to create or materially develop a deliverable."""
     normalized = re.sub(r"\s+", " ", str(task or "")).strip()
-    if not normalized or not _PRODUCT_BUILD_INTENT.search(normalized):
+    has_build_intent = bool(
+        _PRODUCT_BUILD_INTENT.search(normalized)
+        or _PRODUCT_CODE_WRITING_INTENT.search(normalized)
+        or _PRODUCT_DESIGN_INTENT.search(normalized)
+    )
+    if not normalized or not has_build_intent:
         return False
     if not _PRODUCT_BUILD_ARTIFACT.search(normalized):
         return False

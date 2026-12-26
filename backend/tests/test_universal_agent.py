@@ -368,6 +368,28 @@ def test_short_capability_terms_do_not_match_common_proper_nouns():
     assert "engineering" in api_connection
 
 
+def test_text_writing_and_noun_phrases_are_not_misclassified_as_product_builds():
+    text_deliverables = (
+        "Write a product description for the landing page.",
+        "Write a list of useful software design principles.",
+        "Write a short video script about teamwork.",
+        "Explain software design principles.",
+    )
+    for task in text_deliverables:
+        assert is_product_or_service_build_task(task) is False, task
+        assert task_requires_tool_execution(task) is False, task
+
+    executable_deliverables = (
+        "Write source code for a video-generation tool.",
+        "Write a Python script that generates image thumbnails.",
+        "Design a website for a customer support service.",
+        "Design the architecture for a software platform.",
+    )
+    for task in executable_deliverables:
+        assert is_product_or_service_build_task(task) is True, task
+        assert task_requires_tool_execution(task) is True, task
+
+
 def test_product_and_service_build_requests_require_real_usable_deliverables():
     assert is_product_or_service_build_task("Build a customer support SaaS product with ticket intake and reporting.")
     assert is_product_or_service_build_task("Create a productized bookkeeping service with intake, templates and a sample report.")
