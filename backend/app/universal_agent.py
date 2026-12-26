@@ -227,16 +227,16 @@ _TOOL_ACTION_REQUEST = re.compile(
     r"^(?:please\s+|kindly\s+|now\s+)?(?:research|search|browse|look\s+up|look\s+into|find|fetch|"
     r"retrieve|scrape|crawl|inspect|check|verify|download|upload|open|read|run|execute|compile|"
     r"build|implement|modify|edit|update|fix|debug|test|deploy|publish|connect|integrate|install|"
-    r"configure|send|submit|post|purchase|pay|transfer|book|reserve|delete|remove|maintain|manage|click|scroll|fill|interact|"
+    r"configure|send|submit|post|purchase|pay|transfer|book|reserve|delete|remove|maintain|manage|delegate|assign|spawn|click|scroll|fill|interact|"
     r"merge|rebase|commit|push|pull|clone|checkout|branch|stage|tag|revert|cherry-pick)\b|"
     r"\b(?:i\s+want\s+you\s+to|i\s+need\s+you\s+to|please|help\s+me(?:\s+to)?|go\s+ahead\s+and|"
     r"can\s+you|could\s+you|would\s+you|will\s+you)\s+(?:please\s+)?(?:research|search|browse|look\s+up|look\s+into|find|fetch|retrieve|"
     r"scrape|crawl|inspect|check|verify|download|upload|open|read|run|execute|compile|build|"
     r"implement|modify|edit|update|fix|debug|test|deploy|publish|connect|integrate|install|"
-    r"configure|send|submit|post|purchase|pay|transfer|book|reserve|delete|remove|maintain|manage|"
+    r"configure|send|submit|post|purchase|pay|transfer|book|reserve|delete|remove|maintain|manage|delegate|assign|spawn|"
     r"merge|rebase|commit|push|pull|clone|checkout|branch|stage|tag|revert|cherry-pick)\b|"
     r"\b(?:and\s+(?:then\s+)?|then\s+)(?:run|execute|test|deploy|publish|send|submit|connect|integrate|"
-    r"upload|download|delete|remove|book|reserve|maintain|manage|merge|rebase|commit|push|pull)\b",
+    r"upload|download|delete|remove|book|reserve|maintain|manage|delegate|assign|spawn|merge|rebase|commit|push|pull)\b",
     re.IGNORECASE,
 )
 _ARTIFACT_CREATION_REQUEST = re.compile(
@@ -415,7 +415,7 @@ def task_requires_tool_execution(task: str) -> bool:
     if _EXPLANATORY_TEXT_REQUEST.match(normalized):
         has_chained_side_effect = bool(re.search(
             r"\b(?:and|then)\s+(?:send|submit|post|purchase|pay|transfer|book|reserve|"
-            r"delete|remove|deploy|publish|connect|integrate|install|configure|merge|rebase|commit|push|pull)\b",
+            r"delete|remove|deploy|publish|connect|integrate|install|configure|delegate|assign|spawn|merge|rebase|commit|push|pull)\b",
             normalized,
             re.IGNORECASE,
         ))

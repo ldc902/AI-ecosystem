@@ -163,6 +163,7 @@ def test_simple_text_tasks_bypass_tool_selection_and_use_kernel_planning():
         "Write a short film script.",
         "Explain how to create a short movie.",
         "List three reasons why automated testing matters.",
+        "Explain how to delegate subtasks to specialist agents.",
     )
     for task in text_tasks:
         assert task_requires_tool_execution(task) is False, task
@@ -182,6 +183,9 @@ def test_real_execution_research_and_artifact_requests_keep_tool_capabilities():
         "Click the Documentation link on the website and read the page.",
         "Use the browser to fill the public search field and inspect results.",
         "Maintain private working files for this agent.",
+        "Coordinate the work and delegate specialist subtasks.",
+        "Delegate the research to a specialist agent.",
+        "Assign the market brief to a specialist agent.",
         "Create a short film with animated sequences.",
         "Assemble a feature film from these video scenes.",
         "Produce a movie trailer from this concept.",
