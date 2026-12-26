@@ -5118,6 +5118,11 @@ def test_github_page_limit_accepts_100_from_provider_but_clamps_execution_to_50(
                     },
                 }
 
+            async def complete(self, **kwargs):
+                # The orchestrator uses a tool-free final synthesis after a
+                # successful read-only GitHub operation.
+                return "The latest commit history was inspected."
+
         received_limits = []
 
         async def fake_list_commits(token, repository, branch, limit):
