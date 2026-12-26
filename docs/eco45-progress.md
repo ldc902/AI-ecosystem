@@ -4,7 +4,7 @@
 **Active branch:** `eco45`  
 **Base branch:** `main`  
 **Base revision:** `d3d126b06947a466c59bb6b853ef632149ad9f75`  
-**Implementation head covered by this status:** `760bcb23e784efb953c553c8b42bdc2e6a889bdf`
+**Implementation head covered by this status:** `8c9eda67622f6ede3bb3104f844f8aede441e0ec`
 
 This is the single current progress record. The mandatory [owner directive](direct-instructions-from-the-owner.md) is preserved unchanged and remains authoritative. Earlier dated progress entries have been consolidated into this current status; the full implementation history remains available in Git. The `docs/` directory contains only the owner directive and this canonical progress record.
 
@@ -34,6 +34,33 @@ The implementation must continue to satisfy these owner requirements:
 - Product creation and revision, sandboxed Python/Node checks, offline build and document/data validation, and revision-pinned check history.
 - Commercial planning, business-model evaluation, owner-attested validation evidence, go-to-market plans, channel measurement, prospect progression, paid-pilot delivery records, invoice workflows and a signature-verified, reversal-aware income ledger.
 - Owner-invoked, read-only connector verification for supported GitHub OAuth, Google Workspace OAuth, MCP and OpenAPI connectors. Unsupported connector types remain clearly blocked instead of being probed with generic writes.
+
+## Whole-project value-delivery readiness
+
+**Implementation commit:** [`8c9eda6`](https://github.com/ldc902/AI-ecosystem/commit/8c9eda67622f6ede3bb3104f844f8aede441e0ec)
+
+The operator readiness endpoint now reports the project's broad value-delivery lifecycle in a dedicated `checks.value_delivery` section, instead of using job-search setup as the nearest proxy for commercial progress.
+
+- **Creation:** saved workspace product/deliverable records.
+- **Buyer validation:** owner-attested validation events and positive observations.
+- **Market activity:** owner-attested channel measurements and prospect-stage events.
+- **Commercial commitment:** owner-confirmed accepted paid-pilot records.
+- **Cash realization:** only ledger entries marked received with both provider-signature verification and actual-income verification.
+- **Next milestone:** a stage-aware recommendation that advances from deliverable creation through validation, market measurement, buyer engagement, paid-pilot delivery and verified cash.
+
+The summary is counts and evidence-state metadata only. It does not expose product names, buyer identities, prospect references, invoice details, provider identifiers, or credentials. It explicitly warns that record counts do not establish independent demand, unique customers, profitability, completed delivery, or payment; accepted paid pilots are not treated as received cash.
+
+The readiness computation is read-only and uses one aggregate database query. It introduces no migration, connector, credential, permission, external action or deployment change. Stale-schema responses report this section as `not_checked` rather than reading tables that may not exist.
+
+Regression coverage includes:
+- pure readiness tests for no activity, accepted pilots without received cash, and the verified-cash evidence stage;
+- a database-backed endpoint test seeded with a product, owner-attested validation observation, channel measurement, prospect event and signature-verified received ledger entry;
+- existing credential privacy and stale-migration readiness checks.
+
+**Exact-head verification (2026-12-26):**
+- Push workflow [#51923550489](https://github.com/ldc902/AI-ecosystem/actions/runs/51923550489) completed successfully for `8c9eda67622f6ede3bb3104f844f8aede441e0ec`. Backend: **1,495 passed, 6 warnings in 78.20 seconds**. SQLite migration, repeated PostgreSQL migrations, partial-migration recovery and legacy-version upgrade passed. Frontend type-check, Next.js production build, server/API rewrite smoke test and standalone Docker/API proxy smoke test passed. Sandbox and public-browser jobs were skipped by the push workflow's changed-component filter.
+- Pull-request workflow [#51923555403](https://github.com/ldc902/AI-ecosystem/actions/runs/51923555403) completed successfully for the same exact code head. **All five jobs passed.** Backend: **1,495 passed, 6 warnings in 68.97 seconds**. SQLite/PostgreSQL migration and recovery checks passed; frontend type-check, production build and runtime/container smoke tests passed; isolated sandbox policy checks passed; the real general-purpose-agent-to-sandbox-worker integration passed (**1 test in 3.92 seconds**); and the DNS-pinned public-browser/no-direct-egress check passed.
+- The six backend warnings were non-failing warnings. These CI results verify the tested code and isolated checks; they are not a production deployment, live-provider proof, customer acceptance, or proof of received revenue.
 
 ## Universal kernel separation: generic execution and task-specific commercial guidance
 
@@ -220,12 +247,12 @@ CI success demonstrates only the checks actually run. A configured provider is n
 **Branch and base audit:**
 - Confirmed `eco45` exists.
 - Canonical base remains `main` at `d3d126b06947a466c59bb6b853ef632149ad9f75`.
-- Current implementation head recorded in this status is `760bcb23e784efb953c553c8b42bdc2e6a889bdf`.
+- Current implementation head recorded in this status is `8c9eda67622f6ede3bb3104f844f8aede441e0ec`.
 - PR #88 is confirmed open, draft and unmerged against `main`; its current head is this `eco45` branch. No merge or deployment was attempted.
 
 **Baseline CI before the latest kernel separation change:**
 - Pull-request workflow [#51833003467](https://github.com/ldc902/AI-ecosystem/actions/runs/51833003467) and push workflow [#51832998954](https://github.com/ldc902/AI-ecosystem/actions/runs/51832998954) both completed successfully for the previous code head `e46f4b067c5e46efdc91e3dea978e5399207242e`.
-- Those workflows verified the prior code revision only; they are not claimed as exact-head CI for `760bcb23e784efb953c553c8b42bdc2e6a889bdf`. The new commit's own CI result must be recorded separately when available.
+- Those workflows verified the prior code revision only; they are not claimed as exact-head CI for `760bcb23e784efb953c553c8b42bdc2e6a889bdf`. That intermediate revision's initial push/PR runs were cancelled when later branch commits superseded it; exact-head code verification is recorded under the subsequent value-delivery readiness increment below.
 
 **Commercial mission scope:**
 - The ecosystem is not a job-search assistant. Employment and contracts are only some lawful routes among professional services, digital products and software, commerce, content and royalties, licensing, paid research and permitted data work, bounties and rewards, affiliate and referral models, resource provision, and other evidence-backed opportunities.
