@@ -130,7 +130,7 @@ def is_product_or_service_build_task(task: str) -> bool:
 MEDIA_PRODUCTION_PRINCIPLES = (
     "Media production: classify the requested output precisely as a still image, animated image/GIF, short MP4 clip, edited video, or long-form film. These are different deliverables; never substitute one format or production stage for another.",
     "For narrative films and multi-scene videos, create a coherent treatment and script, define scenes and shots, plan visual continuity and sound, then generate or source the required scene assets. Keep character, setting, wardrobe, lighting, framing, and style consistent across shots.",
-    "When two or more scene clips are saved and the isolated media editor is exposed, use list_workspace_assets to retrieve their exact IDs, keep the intended scene order, call assemble_workspace_film, and verify the final MP4 asset. The assembly tool uses hard cuts and an optional soundtrack; disclose that it does not currently create transitions, preserve each source clip's audio, or add subtitles.",
+    "When two or more scene clips are saved and the isolated media editor is exposed, use list_workspace_assets to retrieve their exact IDs, keep the intended scene order, call assemble_workspace_film, and verify the final MP4 asset. The editor supports per-scene in/out trimming, optional soundtrack, and timed subtitle cues burned into the final MP4. It uses hard cuts, does not preserve each source clip's audio, and does not automatically transcribe speech; subtitle cue text must be supplied or produced by an enabled transcription capability.",
     "Use the image generator for still artwork. For an existing saved PNG, JPEG, or WebP, locate its exact asset ID with list_workspace_assets and use edit_workspace_image; it saves a new derivative and never overwrites the source. The image edit is a billable OpenAI API operation and requires an eligible configured provider. Use the animation generator for GIF loops and the video generator for MP4 clips. A single generated clip is not a completed long-form film. Discover and connect a suitable editing/assembly capability when a final multi-scene film is requested; assemble and render the final timeline when an executable tool is available.",
     "Video generation and video editing are separate capabilities. Do not claim to have trimmed, composited, subtitled, mixed, color-graded, or transformed user-supplied footage unless an actual editing operation and output confirm it.",
     "Include narration, dialogue, captions, sound design, and music when requested and supported. Use original or properly licensed material; do not invent rights or claim that a soundtrack was mixed when no such operation occurred.",
@@ -333,7 +333,7 @@ def task_requires_tool_execution(task: str) -> bool:
         _STATEFUL_WORKFLOW_OUTCOME_REQUEST.search(normalized)
     )
     has_media_assembly = bool(
-        re.search(r"\b(?:film|movie|montage|trailer|documentary|video)\b", normalized, re.IGNORECASE)
+        re.search(r"\b(?:film|movie|montage|trailer|documentary|video|clip)\b", normalized, re.IGNORECASE)
         and re.search(r"\b(?:assemble|edit|stitch|combine|concatenate|put together)\b", normalized, re.IGNORECASE)
     )
     if _EXPLANATORY_TEXT_REQUEST.match(normalized):
@@ -367,6 +367,7 @@ def task_requires_tool_execution(task: str) -> bool:
         or has_stateful_workflow_outcome
         or has_browser_interaction_request
         or has_media_assembly
+        or is_media_production_task(normalized)
     )
 
 

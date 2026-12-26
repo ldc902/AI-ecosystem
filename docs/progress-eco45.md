@@ -31,6 +31,7 @@ The branch supports short MP4 generation through the configured fal.ai integrati
 
 - 2–12 stored MP4 scene assets are supplied in final playback order.
 - Optional per-scene `scene_ranges` provide source-footage in/out points in seconds, in final timeline order. Each range is validated against the probed source duration before rendering.
+- Direct tasks such as “add subtitles to this video” and “caption this clip” are routed into tool-backed media execution. Explanatory questions about subtitles remain text-only.
 - Selected footage is normalized to supported frame rates and 720p/1080p dimensions, then joined with hard cuts.
 - Optional `subtitles` supply up to 200 timed cue entries on the final, post-trim film timeline. The isolated worker validates the SRT structure, cue ordering, markup characters, and cue end times before burning captions into the MP4 with FFmpeg/libass.
 - Subtitle text and the completed MP4 are bounded in size. The resulting MP4 is probed and stored as a new shared Asset; source clips and soundtrack remain unchanged.
@@ -85,7 +86,7 @@ pytest tests/test_media_editing.py tests/test_openai_media.py tests/test_univers
 
 The provider request is mocked in tests. These tests do not make a paid OpenAI request or prove that a production OpenAI credential is enabled. The isolated media editor has focused tests in `tests/test_media_editing.py` for source-range validation, subtitle/SRT normalization, timeline limits, worker job validation, and generated FFmpeg trim/subtitle filters. A dedicated CI media-container smoke test builds the actual FFmpeg image, burns a sample caption into a generated clip, and probes the resulting H.264 MP4. Browser tests cover the standalone-button DOM safety gate and reject submit/form-contained buttons.
 
-The latest GitHub Actions run for commit `dcb0880` completed with 1,005 backend tests passing and one failure in `test_tool_execution_failure_is_marked_partial_and_handed_to_downstream_agent`. The isolated public-browser and sandbox smoke tests passed. The remaining backend failure is in downstream review after an upstream tool-mode failure; the video-trimming tests passed. A dedicated subtitle-rendering container smoke test is included with this capability increment. CI is not currently green.
+The latest GitHub Actions run for commit `c5f4a8b` completed with 1,009 backend tests passing and one failure in `test_tool_execution_failure_is_marked_partial_and_handed_to_downstream_agent`. The isolated public-browser, sandbox, and media subtitle-rendering smoke tests all passed; the frontend build was skipped by path filtering. The remaining backend failure is in downstream review after an upstream tool-mode failure. The media, subtitle, and routing tests are not implicated. CI is not currently green.
 
 ## Documentation housekeeping
 

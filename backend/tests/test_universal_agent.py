@@ -190,6 +190,8 @@ def test_real_execution_research_and_artifact_requests_keep_tool_capabilities():
         "Create a utility for researching technical documentation.",
         "Could you help me create an image for this product?",
         "Write a film script and then generate the video.",
+        "Add subtitles to this video.",
+        "Burn captions into this movie.",
         "Write a short report as a PDF file.",
         "Draw a simple flowchart for this process.",
         "Draft the update and then send it to the team.",
@@ -219,10 +221,14 @@ def test_computer_use_is_a_capability_domain_not_a_role_restriction():
     assert "computer_use" in domains
 
 
-def test_film_assembly_requests_use_tool_execution_but_explanations_do_not():
+def test_film_assembly_and_subtitle_requests_use_tool_execution_but_explanations_do_not():
     assert task_requires_tool_execution("Assemble a feature film from these video scenes.") is True
     assert task_requires_model_planning("Assemble a feature film from these video scenes.") is True
+    assert task_requires_tool_execution("Add subtitles to this video.") is True
+    assert task_requires_model_planning("Add subtitles to this video.") is True
+    assert task_requires_tool_execution("Caption this documentary.") is True
     assert task_requires_tool_execution("Explain how to assemble a feature film.") is False
+    assert task_requires_tool_execution("Explain how to add subtitles to a video.") is False
 
 
 def test_complex_text_tasks_still_receive_model_authored_plans():

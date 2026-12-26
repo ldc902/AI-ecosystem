@@ -9,6 +9,7 @@ import pytest
 
 from app.media_editing import (
     build_srt_document,
+    is_media_assembly_task,
     normalize_scene_ranges,
     normalize_subtitle_cues,
 )
@@ -168,3 +169,12 @@ def test_worker_builds_a_fixed_local_subtitle_filter_path():
     )
     with pytest.raises(ValueError):
         WORKER["_subtitle_filter"]("../../etc/passwd")
+
+
+
+def test_subtitle_editing_phrases_are_recognized_as_media_assembly_tasks():
+    assert is_media_assembly_task("Add subtitles to this video.")
+    assert is_media_assembly_task("Burn captions into this movie.")
+    assert is_media_assembly_task("Caption this documentary.")
+    assert is_media_assembly_task("Subtitle this clip.")
+    assert not is_media_assembly_task("Explain how subtitles are added to a video.")

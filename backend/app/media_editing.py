@@ -44,13 +44,18 @@ ALLOWED_SOUNDTRACK_TYPES = {
 def is_media_assembly_task(task: str) -> bool:
     """Recognize requests for a multi-clip film/video assembly deliverable."""
     value = " ".join(str(task or "").casefold().split())
-    media = re.search(r"\b(?:film|movie|video|montage|trailer|documentary)\b", value)
+    media = re.search(r"\b(?:film|movie|video|clip|montage|trailer|documentary)\b", value)
     intent = re.search(
         r"\b(?:create|make|produce|assemble|edit|render|join|combine|stitch|"
         r"concatenate|compile|cut|put together|turn into|build)\b",
         value,
     )
-    return bool(media and intent)
+    subtitle_intent = re.search(
+        r"\b(?:add|burn|insert|include|generate|create|make|caption|subtitle)\b.{0,80}\b(?:subtitles?|captions?)\b|"
+        r"\b(?:caption|subtitle)\b.{0,80}\b(?:film|movie|video|clip|trailer|documentary)\b",
+        value,
+    )
+    return bool(media and (intent or subtitle_intent))
 
 
 def normalize_scene_ranges(
