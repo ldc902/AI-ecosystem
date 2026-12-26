@@ -15598,6 +15598,21 @@ class AgentOrchestrator:
                             assessment_criteria.append(
                                 "Parent-plan work-unit acceptance checks: " + unit_checks
                             )
+                        if not assessment_criteria:
+                            # An omitted parent contract is not an automatic
+                            # acceptance. Derive minimum observable checks from
+                            # the exact run-scoped assignment so the parent must
+                            # still assess the specialist's actual deliverable.
+                            assessment_criteria = [
+                                "Complete the assigned task: "
+                                + (child_task or f"produce the requested deliverable for {child_agent.name}"),
+                                "Provide concrete deliverable evidence that addresses the assigned task.",
+                            ]
+                            contract_text += (
+                                "\\nKernel-derived acceptance checks: explicit parent acceptance "
+                                "criteria were absent, so task completion and evidence must be "
+                                "assessed from the supplied deliverable."
+                            )
                         if assessment_criteria:
                             assessment_targets.append({
                                 "agent_id": child_agent.id,
