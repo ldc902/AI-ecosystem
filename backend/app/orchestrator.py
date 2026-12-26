@@ -8341,6 +8341,10 @@ class AgentOrchestrator:
                 )
                 requires_tool_execution = (
                     task_requires_tool_execution(actual_prompt)
+                    # Read-only preflight is an explicit operator request to
+                    # let the model select within a one-tool allowlist. Do not
+                    # let terse/tool-name-only prompts fall back to text mode.
+                    or read_only_tool_preflight
                     or bool(tool_history)
                     or bool(pending_tool_calls)
                     or upstream_tool_failure_handoff
