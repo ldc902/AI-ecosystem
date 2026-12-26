@@ -5008,8 +5008,16 @@ def test_tool_execution_failure_is_marked_partial_and_handed_to_downstream_agent
                 }
 
             async def complete(self, **kwargs):
-                self.text_fallback_calls += 1
-                raise AssertionError("A text-only fallback must not run after tool execution fails.")
+                if getattr(kwargs.get("agent"), "id", None) == "tool-failure-agent":
+                    self.text_fallback_calls += 1
+                    raise AssertionError(
+                        "A text-only fallback must not run for the agent whose tool execution failed."
+                    )
+                # A downstream reviewer with a text-only task is allowed to use
+                # ordinary completion after receiving the upstream failure handoff.
+                self.total_turns += 1
+                self.downstream_context = list(kwargs.get("context") or [])
+                return "Downstream received the explicit failed-tool handoff."
 
         llm = FailingToolLLM()
         async with sessions() as session:
