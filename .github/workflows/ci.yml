@@ -388,10 +388,10 @@ jobs:
             printf "%s" "$result" | grep -q "\"status\":\"passed\""
             printf "%s" "$result" | grep -q "\"subtitles_burned_in\":true"
             printf "%s" "$result" | grep -q "\"source_audio_preserved\":true"
-            ffprobe -v error -show_entries stream=codec_type,codec_name -of csv=p=0 \
-              "/jobs/outbox/$job_id.mp4" > /tmp/output-streams.csv
-            grep -qx "video,h264" /tmp/output-streams.csv
-            grep -qx "audio,aac" /tmp/output-streams.csv
+            ffprobe -v error -select_streams v:0 -show_entries stream=codec_name \
+              -of default=noprint_wrappers=1:nokey=1 "/jobs/outbox/$job_id.mp4" | grep -qx h264
+            ffprobe -v error -select_streams a:0 -show_entries stream=codec_name \
+              -of default=noprint_wrappers=1:nokey=1 "/jobs/outbox/$job_id.mp4" | grep -qx aac
             sha256sum -c /tmp/source.sha256
           '
 
