@@ -128,6 +128,11 @@ def test_tool_failure_recovery_guidance_diagnoses_failure_without_bypassing_auth
     assert _tool_failure_is_hard_authority_or_policy_block(
         {"status": "failed", "error": "400: missing required files property"}
     ) is False
+    allowlist_block = {
+        "status": "failed",
+        "error": "Tool 'send_email' is not in the current allowlist for this agent.",
+    }
+    assert _tool_failure_is_hard_authority_or_policy_block(allowlist_block) is True
 
     uncertain_write = _build_tool_failure_recovery_guidance(
         "remote_payment_operation",

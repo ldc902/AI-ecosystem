@@ -3107,6 +3107,7 @@ def _tool_failure_is_hard_authority_or_policy_block(result: object) -> bool:
         "owner approval required", "permission required", "not authorized", "not authorised",
         "oauth consent required", "required checks have failed", "combined commit status",
         "platform policy blocked", "safety policy blocked",
+        "not in the current allowlist", "not allowlisted", "outside the allowed tool list",
     ))
 
 
