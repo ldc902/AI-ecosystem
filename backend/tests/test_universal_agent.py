@@ -218,6 +218,27 @@ def test_real_execution_research_and_artifact_requests_keep_tool_capabilities():
         assert task_requires_model_planning(task) is True, task
 
 
+def test_conditional_connection_status_requests_route_to_tools_but_auth_explanations_do_not():
+    actionable_connection_checks = (
+        "If I'm not logged into GitHub, please show me the login button.",
+        "When the workspace is not authenticated with the connected service, show the reconnect prompt.",
+        "Check whether this GitHub account is authenticated.",
+        "Verify if the connected account is still logged in.",
+        "Show the connection status for this service.",
+    )
+    for task in actionable_connection_checks:
+        assert task_requires_tool_execution(task) is True, task
+        assert task_requires_model_planning(task) is True, task
+
+    explanatory_requests = (
+        "Explain what the GitHub login button does.",
+        "How does OAuth authentication work?",
+        "Describe how an application stores connection status.",
+    )
+    for task in explanatory_requests:
+        assert task_requires_tool_execution(task) is False, task
+
+
 def test_computer_use_is_a_capability_domain_not_a_role_restriction():
     domains = classify_capability_domains(
         "Use browser automation to navigate a web interface and inspect a public service."

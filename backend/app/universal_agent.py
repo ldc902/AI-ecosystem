@@ -333,6 +333,18 @@ _EXTERNAL_RESOURCE_READ_REQUEST = re.compile(
 )
 
 
+_CONDITIONAL_CONNECTION_STATUS_REQUEST = re.compile(
+    r"\b(?:if|when)\b.{0,120}\b(?:not\s+(?:logged|signed)\s+in(?:to)?|"
+    r"not\s+authenticated|not\s+connected|logged\s+out|signed\s+out|disconnected)\b"
+    r".{0,140}\b(?:login|log\s+in|sign\s+in|reconnect|authentication|connection)\b|"
+    r"\b(?:check|verify|show|tell(?:\s+me)?|confirm|inspect)\b.{0,120}\b"
+    r"(?:whether|if)\b.{0,80}\b(?:logged\s+in|signed\s+in|authenticated|connected)\b|"
+    r"\b(?:check|verify|show|tell(?:\s+me)?|confirm|inspect)\b.{0,100}\b"
+    r"(?:login|sign[ -]in|authentication|connection)\s+(?:status|state)\b",
+    re.IGNORECASE,
+)
+
+
 _CHAINED_ARTIFACT_ACTION = re.compile(
     r"\b(?:and|then)\b.{0,80}\b(?:create|generate|render|produce|design|draw|make|build|implement|develop)\b"
     r".{0,120}\b(?:images?|pictures?|illustrations?|logos?|videos?|animations?|audio|graphics?|"
@@ -361,6 +373,9 @@ def task_requires_tool_execution(task: str) -> bool:
     has_chained_artifact_action = bool(_CHAINED_ARTIFACT_ACTION.search(normalized))
     has_workspace_resource_read = bool(_WORKSPACE_RESOURCE_READ_REQUEST.search(normalized))
     has_external_resource_read = bool(_EXTERNAL_RESOURCE_READ_REQUEST.search(normalized))
+    has_connection_status_request = bool(
+        _CONDITIONAL_CONNECTION_STATUS_REQUEST.search(normalized)
+    )
     has_browser_interaction_request = bool(re.search(
         r"\b(?:use|operate|control)\s+(?:the\s+)?(?:computer|browser)\b|"
         r"\b(?:click|scroll|fill|interact)\b.{0,100}\b(?:browser|computer|website|webpage|interface|field)\b",
@@ -403,6 +418,7 @@ def task_requires_tool_execution(task: str) -> bool:
             or has_external_record_action
             or has_workspace_resource_read
             or has_external_resource_read
+            or has_connection_status_request
         )
     return bool(
         has_explicit_action
@@ -419,6 +435,7 @@ def task_requires_tool_execution(task: str) -> bool:
         or has_media_assembly
         or has_workspace_resource_read
         or has_external_resource_read
+        or has_connection_status_request
         or is_media_production_task(normalized)
     )
 

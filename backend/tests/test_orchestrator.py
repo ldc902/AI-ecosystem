@@ -5527,7 +5527,6 @@ def test_repeated_completed_tool_call_is_suppressed_and_agent_finalizes_without_
                         "error": item.error,
                         "output": str(item.output or "")[:2000],
                         "verification": (item.execution_plan or {}).get("verification"),
-                        "input_summary": str(item.input_summary or "")[-2200:],
                     }
                     for item in executions
                 ],
