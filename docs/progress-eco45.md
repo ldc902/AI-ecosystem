@@ -58,6 +58,7 @@ This advances public web interaction; it is not a general desktop-control runtim
 
 - **Universal agent:** shared execution principles cover analysis, feasibility evaluation, planning, strategy, tool discovery, action, verification, broad task scope, and precise blocker reporting.
 - **Planning and tool routing:** tasks are mapped against live tool schemas and operation permissions rather than being restricted by specialty labels.
+- **Workspace inventory routing:** direct requests to list or inspect workspace products, projects, files, assets, repositories, agents, integrations, and similar resources enter the tool-backed read loop; ordinary idea lists and explanatory questions remain text-only.
 - **Memory and workflows:** agent/session memory, workflow memory, resumable execution, checkpoints, connected workflow handoffs, and bounded child-agent creation exist in the backend.
 - **Software and products:** agents have private/shared repository operations, workspace product files, sandboxed build/check operations, Git and GitHub delivery paths.
 - **External tools:** native provider services, MCP discovery/connection, OpenAPI discovery/connection, and per-agent grants contribute to the live tool inventory.

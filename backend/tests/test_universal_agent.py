@@ -162,6 +162,7 @@ def test_simple_text_tasks_bypass_tool_selection_and_use_kernel_planning():
         "Write a short video script about teamwork.",
         "Write a short film script.",
         "Explain how to create a short movie.",
+        "List three reasons why automated testing matters.",
     )
     for task in text_tasks:
         assert task_requires_tool_execution(task) is False, task
@@ -222,6 +223,25 @@ def test_computer_use_is_a_capability_domain_not_a_role_restriction():
         "Use browser automation to navigate a web interface and inspect a public service."
     )
     assert "computer_use" in domains
+
+
+def test_workspace_inventory_reads_route_to_tools_but_ordinary_lists_do_not():
+    resource_tasks = (
+        "List the existing workspace products.",
+        "Show the files in the shared workspace.",
+        "Could you list the project assets in the workspace?",
+        "Inspect the private repository files.",
+    )
+    for task in resource_tasks:
+        assert task_requires_tool_execution(task) is True, task
+        assert task_requires_model_planning(task) is True, task
+
+    explanatory_tasks = (
+        "Explain how to list workspace products.",
+        "List three reasons why testing matters.",
+    )
+    for task in explanatory_tasks:
+        assert task_requires_tool_execution(task) is False, task
 
 
 def test_film_assembly_and_subtitle_requests_use_tool_execution_but_explanations_do_not():

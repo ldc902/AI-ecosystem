@@ -287,6 +287,19 @@ _FILE_OUTPUT_REQUEST = re.compile(
     r"\b(?:as|into|to)\s+(?:a\s+|an\s+)?(?:pdf|file|spreadsheet|workbook|presentation|document|csv)\b",
     re.IGNORECASE,
 )
+_WORKSPACE_RESOURCE_READ_REQUEST = re.compile(
+    r"^(?:(?:please|kindly)\s+)?(?:list|show|view|browse|inspect|enumerate|display|open|read|check|find)\b"
+    r".{0,120}\b(?:workspace|shared|private)\b.{0,60}\b(?:products?|projects?|assets?|files?|folders?|"
+    r"repositories?|agents?|integrations?|tools?|services?|workflows?|documents?|artifacts?)\b|"
+    r"^(?:(?:please|kindly)\s+)?(?:list|show|view|browse|inspect|enumerate|display|open|read|check|find)\b"
+    r".{0,120}\b(?:products?|projects?|assets?|files?|folders?|repositories?|agents?|integrations?|tools?|"
+    r"services?|workflows?|documents?|artifacts?)\b.{0,50}\b(?:in|from|inside|under)\s+(?:the\s+)?"
+    r"(?:workspace|shared|private)\b|"
+    r"^(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:list|show|view|browse|inspect|enumerate|display|"
+    r"open|read|check|find)\b.{0,120}\b(?:workspace|shared|private)\b.{0,60}\b(?:products?|projects?|"
+    r"assets?|files?|folders?|repositories?|agents?|integrations?|tools?|services?|workflows?|documents?|artifacts?)\b",
+    re.IGNORECASE,
+)
 _CHAINED_ARTIFACT_ACTION = re.compile(
     r"\b(?:and|then)\b.{0,80}\b(?:create|generate|render|produce|design|draw|make|build|implement|develop)\b"
     r".{0,120}\b(?:images?|pictures?|illustrations?|logos?|videos?|animations?|audio|graphics?|"
@@ -313,6 +326,7 @@ def task_requires_tool_execution(task: str) -> bool:
     has_url = bool(re.search(r"https?://|\bwww\.", normalized, re.IGNORECASE))
     has_file_output = bool(_FILE_OUTPUT_REQUEST.search(normalized))
     has_chained_artifact_action = bool(_CHAINED_ARTIFACT_ACTION.search(normalized))
+    has_workspace_resource_read = bool(_WORKSPACE_RESOURCE_READ_REQUEST.search(normalized))
     has_browser_interaction_request = bool(re.search(
         r"\b(?:use|operate|control)\s+(?:the\s+)?(?:computer|browser)\b|"
         r"\b(?:click|scroll|fill|interact)\b.{0,100}\b(?:browser|computer|website|webpage|interface|field)\b",
@@ -353,6 +367,7 @@ def task_requires_tool_execution(task: str) -> bool:
             or has_structured_financial_model
             or has_product_launch_tool_request
             or has_external_record_action
+            or has_workspace_resource_read
         )
     return bool(
         has_explicit_action
@@ -367,6 +382,7 @@ def task_requires_tool_execution(task: str) -> bool:
         or has_stateful_workflow_outcome
         or has_browser_interaction_request
         or has_media_assembly
+        or has_workspace_resource_read
         or is_media_production_task(normalized)
     )
 
