@@ -370,7 +370,9 @@ def _tool_history_names(tool_history: list[dict] | None) -> set[str]:
 _TOOL_ACTION_INTENT_RE = re.compile(
     r"\b(?:solve|complete|execute|perform|build|create|make|develop|implement|design|produce|"
     r"generate|research|investigate|find|search|discover|connect|integrate|automate|fix|debug|"
-    r"deploy|publish|configure|run|launch|improve|optimi[sz]e|handle|organize|organise)\b",
+    r"deploy|publish|configure|run|launch|improve|optimi[sz]e|handle|organize|organise|"
+    r"send|email|mail|message|communicate|write|draw|render|edit|upload|download|save|store|"
+    r"maintain|manage|delete|purchase|pay|transfer|book|reserve|test|inspect|verify)\b",
     re.IGNORECASE,
 )
 
@@ -461,10 +463,11 @@ def _compact_tool_definitions(
             or str((item[2].get("function") or {}).get("name") or "") in used_names
             or str((item[2].get("function") or {}).get("name") or "") == recent_used_name
         ]
-        if not relevant and not used_names and _task_requires_execution_capability(prompt):
-            # A lexical miss is not proof that the agent lacks a suitable tool.
-            # Preserve a cross-domain discovery/build/media/check set so the
-            # model can construct the capability route for unfamiliar wording.
+        if not used_names and _task_requires_execution_capability(prompt):
+            # A partial lexical match must not hide the discovery route for a
+            # capability the currently matched tool cannot deliver. Keep the
+            # two discovery tools beside direct matches; on a full lexical miss,
+            # offer the broader local-build/media/check bootstrap as well.
             bootstrap = {
                 str((item[2].get("function") or {}).get("name") or ""): item
                 for item in scored
@@ -472,11 +475,22 @@ def _compact_tool_definitions(
             bootstrap_rank = {
                 name: rank for rank, name in enumerate(_UNIVERSAL_BOOTSTRAP_TOOL_PRIORITY)
             }
-            relevant = [
+            retained_names = {
+                str((item[2].get("function") or {}).get("name") or "")
+                for item in relevant
+            }
+            if not relevant:
+                bootstrap_names = _UNIVERSAL_BOOTSTRAP_TOOL_PRIORITY
+            else:
+                bootstrap_names = (
+                    "discover_mcp_servers",
+                    "discover_public_apis",
+                )
+            relevant.extend(
                 bootstrap[name]
-                for name in _UNIVERSAL_BOOTSTRAP_TOOL_PRIORITY
-                if name in bootstrap
-            ]
+                for name in bootstrap_names
+                if name in bootstrap and name not in retained_names
+            )
         # Never offer an arbitrary tool list when no capability matches the task.
         # For action-oriented lexical misses, only the universal capability
         # bootstrap set is retained; unrelated operations remain excluded.

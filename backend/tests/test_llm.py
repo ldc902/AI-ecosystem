@@ -599,6 +599,42 @@ def test_qwen3_retains_universal_bootstrap_tools_for_uncatalogued_action_request
     assert "unrelated_inventory_mutation" not in selected_names
 
 
+def test_qwen3_keeps_capability_discovery_when_a_partial_tool_match_exists():
+    def tool(name, description):
+        return {
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": description,
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": False,
+                },
+            },
+        }
+
+    tools = [
+        tool("unrelated_inventory_mutation", "Update a stockroom quantity."),
+        tool("generate_workspace_video", "Create an MP4 video, movie or film clip."),
+        tool("discover_mcp_servers", "Discover external services for missing capabilities."),
+        tool("discover_public_apis", "Discover public REST API operations for missing capabilities."),
+    ]
+    selected = _compact_tool_definitions(
+        tools,
+        "Create a film about orbital logistics with several edited scenes.",
+        None,
+        max_chars=6_000,
+        relevance_only=True,
+    )
+    selected_names = {item["function"]["name"] for item in selected}
+
+    assert "generate_workspace_video" in selected_names
+    assert "discover_mcp_servers" in selected_names
+    assert "discover_public_apis" in selected_names
+    assert "unrelated_inventory_mutation" not in selected_names
+
+
 def test_qwen3_does_not_offer_bootstrap_tools_for_text_only_questions():
     tools = [{
         "type": "function",
