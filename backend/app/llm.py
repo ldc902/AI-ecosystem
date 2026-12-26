@@ -368,9 +368,9 @@ def _tool_history_names(tool_history: list[dict] | None) -> set[str]:
 
 
 _TOOL_ACTION_INTENT_RE = re.compile(
-    r"\\b(?:solve|complete|execute|perform|build|create|make|develop|implement|design|produce|"
+    r"\b(?:solve|complete|execute|perform|build|create|make|develop|implement|design|produce|"
     r"generate|research|investigate|find|search|discover|connect|integrate|automate|fix|debug|"
-    r"deploy|publish|configure|run|launch|improve|optimi[sz]e|handle|organize|organise)\\b",
+    r"deploy|publish|configure|run|launch|improve|optimi[sz]e|handle|organize|organise)\b",
     re.IGNORECASE,
 )
 
