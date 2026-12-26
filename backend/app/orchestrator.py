@@ -16063,15 +16063,22 @@ class AgentOrchestrator:
                             )
                         )
                     )
-                    # The aggregation step records whether synthesis successfully
-                    # integrated the parent's work and its direct specialists.
-                    # Acceptance criteria are an independent approval gate stored
-                    # in execution_plan; incomplete evidence must not rewrite a
-                    # completed synthesis operation into a failed execution.
+                    # A top-level parent records successful synthesis separately
+                    # from the workflow-wide acceptance gate. A delegated child
+                    # that delegates again owns the completeness of that nested
+                    # handoff, so its aggregation stays partial until the child
+                    # acceptance checks are actually met.
+                    parent_is_delegated_child = isinstance(
+                        specialist_assignments.get(parent_id), dict
+                    )
                     aggregate_status = (
                         "completed"
                         if parent_status == "completed"
                         and all(status == "completed" for status in child_statuses)
+                        and (
+                            not parent_is_delegated_child
+                            or criteria_accepted
+                        )
                         else "partial"
                     )
                     incomplete_children = [
