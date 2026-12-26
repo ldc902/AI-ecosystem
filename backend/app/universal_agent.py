@@ -301,14 +301,14 @@ _WORKSPACE_RESOURCE_READ_REQUEST = re.compile(
     re.IGNORECASE,
 )
 _EXTERNAL_RESOURCE_READ_REQUEST = re.compile(
-    r"^(?:(?:please|kindly)\\s+)?(?:list|show|view|browse|inspect|enumerate|display|open|read|check|find|search|retrieve|fetch)\\b"
-    r".{0,180}\\b(?:commits?|commit history|branches?|tags?|pull requests?|issues?|releases?|"
+    r"^(?:(?:please|kindly)\s+)?(?:list|show|view|browse|inspect|enumerate|display|open|read|check|find|search|retrieve|fetch)\b"
+    r".{0,180}\b(?:commits?|commit history|branches?|tags?|pull requests?|issues?|releases?|"
     r"workflow runs?|repositories?|repos?|repository tree|repository files?|repo files?|code files?|"
-    r"repository contents?|directory contents?|git history|git log|project files?)\\b|"
-    r"^(?:can|could|would|will)\\s+you\\s+(?:please\\s+)?(?:list|show|view|browse|inspect|enumerate|display|open|read|check|find|search|retrieve|fetch)\\b"
-    r".{0,180}\\b(?:commits?|commit history|branches?|tags?|pull requests?|issues?|releases?|"
+    r"repository contents?|directory contents?|git history|git log|project files?)\b|"
+    r"^(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:list|show|view|browse|inspect|enumerate|display|open|read|check|find|search|retrieve|fetch)\b"
+    r".{0,180}\b(?:commits?|commit history|branches?|tags?|pull requests?|issues?|releases?|"
     r"workflow runs?|repositories?|repos?|repository tree|repository files?|repo files?|code files?|"
-    r"repository contents?|directory contents?|git history|git log|project files?)\\b",
+    r"repository contents?|directory contents?|git history|git log|project files?)\b",
     re.IGNORECASE,
 )
 
