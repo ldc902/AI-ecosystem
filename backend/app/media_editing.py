@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import re
 import shutil
@@ -49,6 +50,43 @@ def is_media_assembly_task(task: str) -> bool:
     return bool(media and intent)
 
 
+def normalize_scene_ranges(
+    scene_ranges: list[dict | None] | None,
+    scene_count: int,
+) -> list[dict | None]:
+    """Validate optional source-clip in/out points, preserving timeline order."""
+    if scene_ranges is None:
+        return [None] * scene_count
+    if not isinstance(scene_ranges, list) or len(scene_ranges) != scene_count:
+        raise ValueError("scene_ranges must contain exactly one entry per scene asset.")
+    normalized: list[dict | None] = []
+    for index, item in enumerate(scene_ranges):
+        if item is None:
+            normalized.append(None)
+            continue
+        if not isinstance(item, dict) or set(item) - {"start_seconds", "end_seconds"}:
+            raise ValueError(f"Scene range {index + 1} must contain only start_seconds and end_seconds.")
+        raw_start = item.get("start_seconds", 0)
+        raw_end = item.get("end_seconds")
+        if isinstance(raw_start, bool) or not isinstance(raw_start, (int, float)) or not math.isfinite(float(raw_start)):
+            raise ValueError(f"Scene range {index + 1} start_seconds must be a finite number.")
+        start = float(raw_start)
+        if not 0 <= start < MAX_FILM_DURATION_SECONDS:
+            raise ValueError(f"Scene range {index + 1} start_seconds must be between 0 and 600.")
+        end = None
+        if raw_end is not None:
+            if isinstance(raw_end, bool) or not isinstance(raw_end, (int, float)) or not math.isfinite(float(raw_end)):
+                raise ValueError(f"Scene range {index + 1} end_seconds must be a finite number or null.")
+            end = float(raw_end)
+            if not start < end <= MAX_FILM_DURATION_SECONDS:
+                raise ValueError(f"Scene range {index + 1} end_seconds must be greater than start_seconds and at most 600.")
+        normalized.append(
+            None if start == 0 and end is None
+            else {"start_seconds": start, "end_seconds": end}
+        )
+    return normalized
+
+
 def _safe_output_name(value: object) -> str:
     name = str(value or "assembled-film.mp4").strip().split("/")[-1].split("\\")[-1]
     name = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-._") or "assembled-film"
@@ -77,6 +115,7 @@ async def assemble_workspace_film(
     run_id: str,
     scene_asset_ids: list[str],
     soundtrack_asset_id: str | None = None,
+    scene_ranges: list[dict | None] | None = None,
     title: str = "Assembled film",
     resolution: str = "1080p",
     fps: int = 24,
@@ -103,6 +142,7 @@ async def assemble_workspace_film(
         raise ValueError("Film resolution must be 720p or 1080p.")
     if type(fps) is not int or fps not in ALLOWED_FPS:
         raise ValueError("Film frame rate must be 24, 25, or 30 FPS.")
+    normalized_scene_ranges = normalize_scene_ranges(scene_ranges, len(normalized_ids))
 
     requested_ids = list(normalized_ids)
     if soundtrack_asset_id:
@@ -152,6 +192,7 @@ async def assemble_workspace_film(
         "id": job_id,
         "action": "assemble_film",
         "scene_count": len(scene_bytes),
+        "scene_ranges": normalized_scene_ranges,
         "soundtrack_extension": soundtrack_extension,
         "resolution": resolution,
         "fps": fps,
@@ -225,6 +266,8 @@ async def assemble_workspace_film(
                         "content_endpoint": f"/api/v1/assets/{output_asset.id}/content",
                     },
                     "scene_count": len(scene_bytes),
+                    "trimmed_scene_count": int(result.get("trimmed_scene_count") or 0),
+                    "scene_ranges": result.get("scene_ranges") or [],
                     "soundtrack_included": soundtrack is not None,
                     "duration_seconds": duration,
                     "width": int(result.get("width") or width),

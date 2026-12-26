@@ -39,6 +39,7 @@ jobs:
           filters: |
             backend:
               - 'backend/**'
+              - 'media/**'
               - 'pytest.ini'
               - '.github/workflows/ci.yml'
             frontend:

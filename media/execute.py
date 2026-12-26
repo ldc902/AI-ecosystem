@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 import sys
 import uuid
@@ -65,9 +66,78 @@ def _duration(payload: dict[str, Any]) -> float:
     return value
 
 
+def _validate_scene_ranges(value: object, scene_count: int) -> list[dict[str, float | None] | None]:
+    if not isinstance(value, list) or len(value) != scene_count:
+        raise ValueError("Scene ranges must contain exactly one entry per scene.")
+    ranges: list[dict[str, float | None] | None] = []
+    for index, item in enumerate(value):
+        if item is None:
+            ranges.append(None)
+            continue
+        if not isinstance(item, dict) or set(item) - {"start_seconds", "end_seconds"}:
+            raise ValueError(f"Scene range {index + 1} has unsupported fields.")
+        raw_start = item.get("start_seconds", 0)
+        raw_end = item.get("end_seconds")
+        if isinstance(raw_start, bool) or not isinstance(raw_start, (int, float)) or not math.isfinite(float(raw_start)):
+            raise ValueError(f"Scene range {index + 1} has an invalid start time.")
+        start = float(raw_start)
+        if not 0 <= start < MAX_DURATION_SECONDS:
+            raise ValueError(f"Scene range {index + 1} start time must be between 0 and 600 seconds.")
+        end = None
+        if raw_end is not None:
+            if isinstance(raw_end, bool) or not isinstance(raw_end, (int, float)) or not math.isfinite(float(raw_end)):
+                raise ValueError(f"Scene range {index + 1} has an invalid end time.")
+            end = float(raw_end)
+            if not start < end <= MAX_DURATION_SECONDS:
+                raise ValueError(f"Scene range {index + 1} end time must follow its start and not exceed 600 seconds.")
+        ranges.append(
+            None if start == 0 and end is None
+            else {"start_seconds": start, "end_seconds": end}
+        )
+    return ranges
+
+
+def _clip_range(
+    scene_range: dict[str, float | None] | None,
+    source_duration: float,
+) -> tuple[float, float]:
+    if not math.isfinite(source_duration) or source_duration <= 0:
+        raise ValueError("Source scene duration is invalid.")
+    start = float((scene_range or {}).get("start_seconds") or 0)
+    raw_end = (scene_range or {}).get("end_seconds")
+    end = source_duration if raw_end is None else float(raw_end)
+    if start >= source_duration:
+        raise ValueError("A scene trim starts at or after the end of its source clip.")
+    if end > source_duration + 0.05:
+        raise ValueError("A scene trim ends beyond the duration of its source clip.")
+    end = min(end, source_duration)
+    if end <= start:
+        raise ValueError("A scene trim must retain a positive duration.")
+    return start, end
+
+
+def _scene_video_filter(
+    index: int,
+    selected_range: tuple[float, float],
+    *,
+    fps: int,
+    width: int,
+    height: int,
+) -> str:
+    start, end = selected_range
+    return (
+        f"[{index}:v:0]"
+        f"trim=start={start:.6f}:end={end:.6f},"
+        f"fps={fps},"
+        f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,"
+        "setsar=1,format=yuv420p,setpts=PTS-STARTPTS"
+    )
+
+
 def _validate_job(job: object) -> dict[str, Any]:
     required = {
-        "id", "action", "scene_count", "soundtrack_extension",
+        "id", "action", "scene_count", "scene_ranges", "soundtrack_extension",
         "resolution", "fps", "timeout_seconds",
     }
     if not isinstance(job, dict) or set(job) != required or job.get("action") != "assemble_film":
@@ -77,6 +147,7 @@ def _validate_job(job: object) -> dict[str, Any]:
     scene_count = job.get("scene_count")
     if type(scene_count) is not int or not 2 <= scene_count <= MAX_SCENE_COUNT:
         raise ValueError("Film assembly requires 2 to 12 scene assets.")
+    scene_ranges = _validate_scene_ranges(job.get("scene_ranges"), scene_count)
     resolution = str(job.get("resolution") or "")
     if resolution not in RESOLUTIONS:
         raise ValueError("Unsupported output resolution.")
@@ -92,6 +163,7 @@ def _validate_job(job: object) -> dict[str, Any]:
     return {
         "id": job_id,
         "scene_count": scene_count,
+        "scene_ranges": scene_ranges,
         "resolution": resolution,
         "fps": fps,
         "timeout_seconds": timeout,
@@ -108,6 +180,8 @@ def assemble(job: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("The staged media input directory is unavailable.")
 
     scene_paths: list[Path] = []
+    scene_ranges: list[tuple[float, float]] = []
+    scene_source_durations: list[float] = []
     scene_durations: list[float] = []
     total_scene_bytes = 0
     for index in range(job["scene_count"]):
@@ -124,7 +198,11 @@ def assemble(job: dict[str, Any]) -> dict[str, Any]:
         streams = probe.get("streams") if isinstance(probe.get("streams"), list) else []
         if not any(isinstance(stream, dict) and stream.get("codec_type") == "video" for stream in streams):
             raise ValueError(f"Scene input {index + 1} has no video stream.")
-        scene_durations.append(_duration(probe))
+        source_duration = _duration(probe)
+        selected_range = _clip_range(job["scene_ranges"][index], source_duration)
+        scene_ranges.append(selected_range)
+        scene_source_durations.append(source_duration)
+        scene_durations.append(selected_range[1] - selected_range[0])
         scene_paths.append(path)
 
     total_duration = sum(scene_durations)
@@ -147,13 +225,16 @@ def assemble(job: dict[str, Any]) -> dict[str, Any]:
         inputs.extend(["-i", str(soundtrack_path)])
 
     filters = []
-    for index in range(job["scene_count"]):
+    for index, selected_range in enumerate(scene_ranges):
         filters.append(
-            f"[{index}:v:0]"
-            f"fps={job['fps']},"
-            f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
-            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,"
-            f"setsar=1,format=yuv420p,setpts=PTS-STARTPTS[v{index}]"
+            _scene_video_filter(
+                index,
+                selected_range,
+                fps=job["fps"],
+                width=width,
+                height=height,
+            )
+            + f"[v{index}]"
         )
     labels = "".join(f"[v{index}]" for index in range(job["scene_count"]))
     filters.append(f"{labels}concat=n={job['scene_count']}:v=1:a=0[outv]")
@@ -209,6 +290,14 @@ def assemble(job: dict[str, Any]) -> dict[str, Any]:
         "video_codec": "h264",
         "size_bytes": output_path.stat().st_size,
         "scene_count": job["scene_count"],
+        "trimmed_scene_count": sum(
+            start > 0 or end < source_duration
+            for (start, end), source_duration in zip(scene_ranges, scene_source_durations)
+        ),
+        "scene_ranges": [
+            {"start_seconds": start, "end_seconds": end}
+            for start, end in scene_ranges
+        ],
         "soundtrack_included": soundtrack_path is not None,
     }
 

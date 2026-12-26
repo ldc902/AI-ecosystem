@@ -128,7 +128,7 @@ async def _handle_job(job_path: Path) -> None:
         if (
             not isinstance(job, dict)
             or set(job) != {
-                "id", "action", "scene_count", "soundtrack_extension",
+                "id", "action", "scene_count", "scene_ranges", "soundtrack_extension",
                 "resolution", "fps", "timeout_seconds",
             }
             or job.get("action") != "assemble_film"

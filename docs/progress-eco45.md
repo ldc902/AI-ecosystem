@@ -30,12 +30,13 @@ The initial implementation supports whole-image edits, not masks, inpainting, mu
 The branch supports short MP4 generation through the configured fal.ai integration. It also exposes `assemble_workspace_film`, which uses stored MP4 scene assets, an optional stored soundtrack, and the isolated FFmpeg worker to create a new H.264 MP4 asset.
 
 - 2–12 stored MP4 scene assets are supplied in final playback order.
-- Scenes are normalized to supported frame rates and 720p/1080p dimensions, then joined with hard cuts.
-- Source clips and soundtrack remain unchanged. The new output is validated and saved to shared Assets.
+- Optional per-scene `scene_ranges` provide source-footage in/out points in seconds, in final timeline order. Each range is validated against the probed source duration before rendering.
+- Selected footage is normalized to supported frame rates and 720p/1080p dimensions, then joined with hard cuts.
+- Source clips and soundtrack remain unchanged. The new output is validated and saved to shared Assets; the result reports how many scenes were trimmed.
 - The worker has no network access and applies bounded file sizes, duration, execution time, and an unprivileged FFmpeg process.
 - Assembly is distinct from short text-to-video generation.
 
-This is sequential clip assembly, not a complete nonlinear editor: transitions, precision trimming, source-audio retention, overlays, subtitles, compositing, colour grading, and advanced sound mixing are not claimed.
+This is sequential clip assembly with per-scene in/out trimming, not a complete nonlinear editor: transitions, source-audio retention, overlays, subtitles, compositing, colour grading, and advanced sound mixing are not claimed.
 
 ### Safe interaction with public page controls
 
@@ -78,12 +79,12 @@ This advances public web interaction; it is not a general desktop-control runtim
 Run the focused backend suite from `backend/`:
 
 ```bash
-pytest tests/test_openai_media.py tests/test_universal_agent.py tests/test_native_services.py tests/test_integration_permissions.py tests/test_orchestrator.py
+pytest tests/test_media_editing.py tests/test_openai_media.py tests/test_universal_agent.py tests/test_native_services.py tests/test_integration_permissions.py tests/test_orchestrator.py
 ```
 
-The provider request is mocked in tests. These tests do not make a paid OpenAI request or prove that a production OpenAI credential is enabled. The film assembler also has existing tests in `tests/test_media_editing.py` and orchestration-level tests. Browser tests cover the standalone-button DOM safety gate and reject submit/form-contained buttons.
+The provider request is mocked in tests. These tests do not make a paid OpenAI request or prove that a production OpenAI credential is enabled. The isolated media editor has focused tests in `tests/test_media_editing.py` for source-range validation, worker job validation, clip-duration bounds, and generated FFmpeg trim filters. Browser tests cover the standalone-button DOM safety gate and reject submit/form-contained buttons.
 
-The most recent full GitHub Actions run for commit `c20b89b` completed with 993 backend tests passing and one failure in the existing downstream failed-tool handoff test (`test_tool_execution_failure_is_marked_partial_and_handed_to_downstream_agent`). The isolated public-browser and sandbox smoke jobs passed; the frontend job was skipped by path filtering. CI is not currently green.
+The latest GitHub Actions run for commit `3d40c79` completed with 995 backend tests passing and one failure in `test_tool_execution_failure_is_marked_partial_and_handed_to_downstream_agent`. The isolated public-browser and sandbox smoke tests passed; the pull-request frontend typecheck/build/runtime smoke test also passed. The remaining backend failure is in downstream review after an upstream tool-mode failure, not in the browser-control change. CI is not currently green.
 
 ## Documentation housekeeping
 
