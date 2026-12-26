@@ -5159,11 +5159,30 @@ def test_github_page_limit_accepts_100_from_provider_but_clamps_execution_to_50(
                 f"steps={[(step.agent_id, step.phase, step.status, step.output, step.error) for step in run.steps]!r}"
             )
             assert "history was inspected" in run.result
-            github_tool = next(
-                item
+            observed_tool_names = [
+                [
+                    str((item.get("function") or {}).get("name") or "")
+                    for item in turn_tools
+                ]
                 for turn_tools in llm.tool_schemas_by_turn
-                for item in turn_tools
-                if item["function"]["name"] == "github_repository_operation"
+            ]
+            assert received_limits == [50], (
+                f"expected the read-only GitHub limit to be clamped to 50; "
+                f"received={received_limits!r}; turn={llm.turn}; "
+                f"schemas={observed_tool_names!r}; result={run.result!r}"
+            )
+            github_tool = next(
+                (
+                    item
+                    for turn_tools in llm.tool_schemas_by_turn
+                    for item in turn_tools
+                    if item["function"]["name"] == "github_repository_operation"
+                ),
+                None,
+            )
+            assert github_tool is not None, (
+                f"GitHub tool was not exposed in model turns; "
+                f"received={received_limits!r}; schemas={observed_tool_names!r}"
             )
             limit_schema = github_tool["function"]["parameters"]["properties"]["limit"]
             assert limit_schema["maximum"] == 100
