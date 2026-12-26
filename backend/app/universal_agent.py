@@ -250,6 +250,17 @@ _STRUCTURED_FINANCIAL_MODEL_REQUEST = re.compile(
     r".{0,180}\b(?:model|calculate|compute|analy[sz]e|evaluate|compare|forecast|assess)\b",
     re.IGNORECASE,
 )
+_EXTERNAL_RECORD_ACTION_REQUEST = re.compile(
+    r"\b(?:create|add|update|modify|edit|delete|remove|archive|restore)\b"
+    r".{0,100}\b(?:customer|contact|lead|account|record|database entry|row|invoice|"
+    r"subscription|calendar event|event|ticket|task|order|booking|reservation|"
+    r"product listing|inventory item|user profile)\b|"
+    r"\b(?:customer|contact|lead|account|record|database entry|row|invoice|"
+    r"subscription|calendar event|event|ticket|task|order|booking|reservation|"
+    r"product listing|inventory item|user profile)\b"
+    r".{0,100}\b(?:create|add|update|modify|edit|delete|remove|archive|restore)\b",
+    re.IGNORECASE,
+)
 _PRODUCT_LAUNCH_TOOL_REQUEST = re.compile(
     r"\b(?:prepare|identify|develop|build|plan|create|evaluate|compare)\b"
     r".{0,180}\b(?:product launch|launch plan|go[ -]to[ -]market|market entry|"
@@ -300,6 +311,9 @@ def task_requires_tool_execution(task: str) -> bool:
     has_product_launch_tool_request = bool(
         _PRODUCT_LAUNCH_TOOL_REQUEST.search(normalized)
     )
+    has_external_record_action = bool(
+        _EXTERNAL_RECORD_ACTION_REQUEST.search(normalized)
+    )
     if _EXPLANATORY_TEXT_REQUEST.match(normalized):
         has_chained_side_effect = bool(re.search(
             r"\b(?:and|then)\s+(?:send|submit|post|purchase|pay|transfer|book|reserve|"
@@ -316,6 +330,7 @@ def task_requires_tool_execution(task: str) -> bool:
             or has_chained_artifact_action
             or has_structured_financial_model
             or has_product_launch_tool_request
+            or has_external_record_action
         )
     return bool(
         has_explicit_action
@@ -326,6 +341,7 @@ def task_requires_tool_execution(task: str) -> bool:
         or is_external_connection_task(normalized)
         or has_structured_financial_model
         or has_product_launch_tool_request
+        or has_external_record_action
     )
 
 
