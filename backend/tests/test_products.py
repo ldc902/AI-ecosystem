@@ -38,7 +38,7 @@ from app.products import (
         ({"result_status": "failed", "exit_code": 1}, "current_failed", True, False),
         ({"result_status": "passed", "exit_code": 1}, "current_failed", True, False),
         ({"result_status": "unavailable", "exit_code": None}, "current_unverified", True, False),
-        ({"fingerprint": "a" * 64}, "stale", False, False),
+        ({"fingerprint": "b" * 64}, "stale", False, False),
         ({"fingerprint": None, "algorithm": None}, "legacy_unknown", None, False),
         ({"algorithm": "sha256-unknown"}, "invalid_evidence", None, False),
         ({"result_fingerprint": "b" * 64}, "invalid_evidence", True, False),
