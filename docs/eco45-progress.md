@@ -4,7 +4,7 @@
 **Active branch:** `eco45`  
 **Base branch:** `main`  
 **Base revision:** `d3d126b06947a466c59bb6b853ef632149ad9f75`  
-**Implementation head covered by this status:** `802178070ff61ccd3897b514fd056b409b71143c`
+**Implementation head covered by this status:** `62e17bd63439a038b7112802eaa15e4702d4101f`
 
 This is the single current progress record. The mandatory [owner directive](direct-instructions-from-the-owner.md) is preserved unchanged and remains authoritative. Earlier dated progress entries have been consolidated into this current status; the full implementation history remains available in Git. The `docs/` directory contains only the owner directive and this canonical progress record.
 
@@ -388,3 +388,32 @@ Regression coverage verifies successful repair of an incomplete text answer and 
 - The warnings were non-failing. These runs verify the committed code and isolated CI scenarios, not a production deployment, guaranteed fulfillment of arbitrary requests, live customer use, commercial acceptance or received revenue.
 
 **Capability boundary:** This increment improves recovery for evidence-backed text-only deliverables. It does not yet provide automatic tool-backed remediation for failed software builds, missing external integrations or other multi-step actions. Every agent's practical ability to fulfill a request still depends on the configured model/provider, available tools, task-specific permissions and approvals, required owner credentials, and the resources available to the run. The kernel must complete all feasible and authorized work and report any remaining blockers precisely.
+
+
+## General-purpose agent execution: bounded recovery from tool failures
+
+**Implementation commits:**
+- Initial tool-failure recovery: [`4ca9af5`](https://github.com/ldc902/AI-ecosystem/commit/4ca9af58a29e6dfd8a5d337ed81c9989c4702c73)
+- Explicit blocked-action preservation: [`f39c9c6`](https://github.com/ldc902/AI-ecosystem/commit/f39c9c657c009004d1506ae52ead5032bd9650c3)
+- Recovery-guidance wording: [`c14fc38`](https://github.com/ldc902/AI-ecosystem/commit/c14fc385890943d09555bffd9b7d8a483d29bfa8)
+- Regression assertion alignment: [`62e17bd`](https://github.com/ldc902/AI-ecosystem/commit/62e17bd63439a038b7112802eaa15e4702d4101f)
+
+Every agent now receives result-specific recovery guidance after a failed tool operation, with a bounded recovery-guidance budget of three failure events per agent execution.
+
+- Correctable input or format errors direct the agent to inspect the actual exposed schema, correct the arguments, and make a meaningfully different call.
+- Unsuitable or unavailable operations direct the agent to choose another exposed capability or discover a suitable connected service.
+- Uncertain external write outcomes direct the agent to inspect the target through a read-only operation before any possible retry; the same mutating invocation is not blindly replayed.
+- Explicit permission, authentication, owner-approval, and platform-policy blocks remain hard task blockers. They cannot be converted into completion by a generic verifier response.
+- Independent work can continue while a blocked part is preserved for owner action.
+- Failed one-call fast-path actions now return to the ordinary agent decision loop instead of being presented as final successful output.
+- An earlier ordinary tool error can be cleared from the task status only after complete, evidence-backed verification of every acceptance criterion. The failed attempt remains in the audit history.
+
+Regression coverage exercises correctable input failures, authority/policy blocks, uncertain write outcomes, verification-based recovery, and the safeguard against treating a merge blocked by failing CI as completed.
+
+### Exact-head CI state (2026-12-26)
+
+The current implementation head is `62e17bd63439a038b7112802eaa15e4702d4101f`. Exact-head push workflow [#51934881851](https://github.com/ldc902/AI-ecosystem/actions/runs/51934881851) and PR workflow [#51934885892](https://github.com/ldc902/AI-ecosystem/actions/runs/51934885892) have been created and are queued/in progress. **No passing result is claimed for this head yet.**
+
+On the immediately preceding, superseded head, CI exposed two regression-test issues. A blocked GitHub merge could be incorrectly cleared by an overly permissive test verifier; the kernel now preserves explicit authority/policy blocks. A later run then identified two test wording mismatches; those assertions have been aligned with the actual recovery guidance. The full suite must pass on the current exact head before this increment is considered verified.
+
+This work changes neither agent credentials nor external write permissions. It does not grant new OAuth consent, owner approval, spending authority, publishing authority, deployment permission or message-sending permission. It improves recovery behavior within the capabilities and permissions actually available to each agent.
