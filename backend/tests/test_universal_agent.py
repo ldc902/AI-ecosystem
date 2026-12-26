@@ -218,6 +218,26 @@ def test_real_execution_research_and_artifact_requests_keep_tool_capabilities():
         assert task_requires_model_planning(task) is True, task
 
 
+def test_market_assessments_route_to_research_tools_but_explanations_do_not():
+    market_assessment_tasks = (
+        "Assess the battery recycling market.",
+        "Analyze the competitive landscape of battery recycling.",
+        "Evaluate market conditions across battery recycling companies.",
+        "Prepare a market assessment for the industrial robotics sector.",
+    )
+    for task in market_assessment_tasks:
+        assert task_requires_tool_execution(task) is True, task
+        assert task_requires_model_planning(task) is True, task
+
+    explanatory_requests = (
+        "Explain how to assess the battery recycling market.",
+        "Describe common methods for industry analysis.",
+        "Explain what a competitive landscape assessment contains.",
+    )
+    for task in explanatory_requests:
+        assert task_requires_tool_execution(task) is False, task
+
+
 def test_conditional_connection_status_requests_route_to_tools_but_auth_explanations_do_not():
     actionable_connection_checks = (
         "If I'm not logged into GitHub, please show me the login button.",

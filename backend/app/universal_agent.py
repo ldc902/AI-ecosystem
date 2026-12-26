@@ -333,6 +333,16 @@ _EXTERNAL_RESOURCE_READ_REQUEST = re.compile(
 )
 
 
+_MARKET_ASSESSMENT_REQUEST = re.compile(
+    r"\b(?:assess(?:ing)?|analy[sz](?:e|ing)|evaluat(?:e|ing)|profile|map|compare|benchmark|study)\b"
+    r".{0,140}\b(?:markets?|industr(?:y|ies)|sectors?|competitive\s+landscape|market\s+conditions|"
+    r"market\s+trends|market\s+size|market\s+structure)\b|"
+    r"\b(?:markets?|industr(?:y|ies)|sectors?|competitive\s+landscape)\b"
+    r".{0,100}\b(?:assessment|analysis|evaluation|profile|study)\b",
+    re.IGNORECASE,
+)
+
+
 _CONDITIONAL_CONNECTION_STATUS_REQUEST = re.compile(
     r"\b(?:if|when)\b.{0,120}\b(?:not\s+(?:logged|signed)\s+in(?:to)?|"
     r"not\s+authenticated|not\s+connected|logged\s+out|signed\s+out|disconnected)\b"
@@ -375,6 +385,9 @@ def task_requires_tool_execution(task: str) -> bool:
     has_external_resource_read = bool(_EXTERNAL_RESOURCE_READ_REQUEST.search(normalized))
     has_connection_status_request = bool(
         _CONDITIONAL_CONNECTION_STATUS_REQUEST.search(normalized)
+    )
+    has_market_assessment_request = bool(
+        _MARKET_ASSESSMENT_REQUEST.search(normalized)
     )
     has_browser_interaction_request = bool(re.search(
         r"\b(?:use|operate|control)\s+(?:the\s+)?(?:computer|browser)\b|"
@@ -436,6 +449,7 @@ def task_requires_tool_execution(task: str) -> bool:
         or has_workspace_resource_read
         or has_external_resource_read
         or has_connection_status_request
+        or has_market_assessment_request
         or is_media_production_task(normalized)
     )
 
