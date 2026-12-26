@@ -4,7 +4,7 @@
 **Active branch:** `eco45`  
 **Base branch:** `main`  
 **Base revision:** `d3d126b06947a466c59bb6b853ef632149ad9f75`  
-**Implementation head covered by this status:** `faf5f6312254f569129612eb599a481f2a3c82aa`
+**Implementation head covered by this status:** `1625e02c18d42c56f09547908804d5c7bb91a828`
 
 This is the single current progress record. The mandatory [owner directive](direct-instructions-from-the-owner.md) is preserved unchanged and remains authoritative. Earlier dated progress entries have been consolidated into this current status; the full implementation history remains available in Git. The `docs/` directory contains only the owner directive and this canonical progress record.
 
@@ -310,3 +310,30 @@ The regressions cover valid multi-stage contracts, all-or-none handling of incom
 - This is code and CI verification only. It does not establish production deployment, live customer acceptance, received revenue, or readiness for unattended external commercial actions.
 
 No new external permissions, email sending, purchase, payment, publication, or deployment was enabled by this increment. The owner directive remains unchanged. The `docs/` directory still contains exactly the owner directive and this single canonical progress record. Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; it has not been merged or deployed.
+
+
+## Latest implementation: revision-bound product check receipts in the work-unit ledger
+
+**Implementation commit:** [`1625e02`](https://github.com/ldc902/AI-ecosystem/commit/1625e02c18d42c56f09547908804d5c7bb91a828)
+
+The universal work-unit execution ledger now retains a bounded receipt for each saved-product sandbox check. The receipt records only the product reference, supported check action, exact SHA-256 revision, fingerprint algorithm, file count, check state and tool-call reference. It does not copy source files, standard output/error, connector responses, credentials or raw tool payloads into resumable progress.
+
+The receipt uses the shared product-check evidence classifier and distinguishes:
+- `passed_for_revision`: the returned check result is consistent with the supported action, exact fingerprint, file count and successful zero exit code;
+- `failed_for_revision` and `unverified_for_revision`: the check did not establish a pass;
+- `legacy_unknown` and `invalid_evidence`: provenance or identity is missing or inconsistent;
+- `superseded`: a later product revision changed the fingerprint, so the prior check no longer validates the latest saved files.
+
+Receipts are retained per work unit across checkpoint resume, including when the check and later product revision occur in different work units. Product source writes, go-to-market pack generation and PowerShell edits now return the product's post-operation fingerprint. A later mutation supersedes older receipts for that product only when the revision digest changes; a no-op update keeps a still-matching check. PowerShell edits invalidate check evidence only when the returned workspace-change record reports an added, modified or removed file. The live execution ledger renders only abbreviated revision metadata and an explicit warning that a superseded pass does not validate the latest revision.
+
+The regressions cover successful, failed, unavailable and inconsistent check results; metadata-only persistence; resume; cross-unit revision invalidation; no-op updates; and PowerShell no-change versus real-change behavior. This extends the prior task-wide and per-unit acceptance gates without requiring software checks for ordinary writing, research, planning or other non-product tasks.
+
+**Exact-head pull-request CI for `1625e02c18d42c56f09547908804d5c7bb91a828`:**
+
+- Workflow [#51928576424](https://github.com/ldc902/AI-ecosystem/actions/runs/51928576424) completed successfully on the exact code head; all five jobs passed.
+- Backend: **1,512 passed, 6 warnings in 74.05 seconds**.
+- Frontend type-check, production build, runtime/API smoke checks, isolated public-browser checks, and isolated sandbox checks passed.
+- The sandbox integration also passed the general-purpose-agent-to-real-isolated-sandbox-worker round-trip.
+- These tests verify the code paths and recorded evidence only. They do not establish a production deployment, live customer acceptance, received revenue or readiness for unattended external commercial actions.
+
+No new external permissions, email sending, purchases, payments, publication or deployment was enabled. The owner directive remains unchanged. The `docs/` directory still contains only the owner directive and this canonical progress record. Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; it has not been merged or deployed.
