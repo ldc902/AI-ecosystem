@@ -222,6 +222,26 @@ def test_real_execution_research_and_artifact_requests_keep_tool_capabilities():
         assert task_requires_model_planning(task) is True, task
 
 
+def test_evidence_reviews_route_to_tools_but_review_explanations_do_not():
+    evidence_review_tasks = (
+        "Review the first specialist's findings and add an independent critique.",
+        "Audit the implementation report and list unresolved risks.",
+        "Critique the research evidence and validate the conclusions.",
+        "Review the proposed software changes before release.",
+    )
+    for task in evidence_review_tasks:
+        assert task_requires_tool_execution(task) is True, task
+        assert task_requires_model_planning(task) is True, task
+
+    explanatory_requests = (
+        "Explain how to review specialist findings.",
+        "Describe common ways to critique a research report.",
+        "Explain what an implementation audit should cover.",
+    )
+    for task in explanatory_requests:
+        assert task_requires_tool_execution(task) is False, task
+
+
 def test_market_assessments_route_to_research_tools_but_explanations_do_not():
     market_assessment_tasks = (
         "Assess the battery recycling market.",

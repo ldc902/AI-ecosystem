@@ -12,7 +12,7 @@ import re
 CAPABILITY_DOMAINS = (
     ("research", ("research", "market", "competitor", "customer", "documentation", "search")),
     ("computer_use", ("computer use", "browser automation", "browser interaction", "web interface", "screen navigation", "user interface automation", "click links", "fill fields")),
-    ("analysis", ("analy", "evaluate", "evaluation", "assess", "assessment", "feasibility", "due diligence", "planning", "forecast", "compare", "model", "strateg")),
+    ("analysis", ("analy", "evaluate", "evaluation", "assess", "assessment", "review", "critique", "audit", "validate", "feasibility", "due diligence", "planning", "forecast", "compare", "model", "strateg")),
     ("engineering", ("code", "source code", "programming", "software", "software development", "website", "app", "apps", "application", "web app", "mobile app", "app development", "api", "apis", "debug", "build", "construct", "construction", "architecture", "deploy", "deployment")),
     ("games", ("game", "gameplay", "game engine", "multiplayer", "level design", "game mechanic", "sprite", "unity", "unreal", "godot")),
     ("integrations", ("plugin", "integration", "connector", "mcp", "openapi", "webhook", "oauth", "api integration", "api connection", "rest api", "rest apis", "external api", "external apis", "service connection")),
@@ -333,6 +333,18 @@ _EXTERNAL_RESOURCE_READ_REQUEST = re.compile(
 )
 
 
+_EVIDENCE_REVIEW_REQUEST = re.compile(
+    r"\b(?:review|critique|audit|evaluate|validate)\b.{0,140}\b"
+    r"(?:findings?|analysis|reports?|documents?|deliverables?|results?|evidence|research|"
+    r"code|implementation|proposals?|plans?|drafts?|outputs?|workflows?|models?|designs?|"
+    r"source\s+code|changes|pull\s+requests?)\b|"
+    r"\b(?:findings?|analysis|reports?|documents?|deliverables?|results?|evidence|research|"
+    r"code|implementation|proposals?|plans?|drafts?|outputs?|workflows?|models?|designs?)\b"
+    r".{0,100}\b(?:review|critique|audit|assessment|evaluation)\b",
+    re.IGNORECASE,
+)
+
+
 _MARKET_ASSESSMENT_REQUEST = re.compile(
     r"\b(?:assess(?:ing)?|analy[sz](?:e|ing)|evaluat(?:e|ing)|profile|map|compare|benchmark|study)\b"
     r".{0,140}\b(?:markets?|industr(?:y|ies)|sectors?|competitive\s+landscape|market\s+conditions|"
@@ -388,6 +400,9 @@ def task_requires_tool_execution(task: str) -> bool:
     )
     has_market_assessment_request = bool(
         _MARKET_ASSESSMENT_REQUEST.search(normalized)
+    )
+    has_evidence_review_request = bool(
+        _EVIDENCE_REVIEW_REQUEST.search(normalized)
     )
     has_browser_interaction_request = bool(re.search(
         r"\b(?:use|operate|control)\s+(?:the\s+)?(?:computer|browser)\b|"
@@ -450,6 +465,7 @@ def task_requires_tool_execution(task: str) -> bool:
         or has_external_resource_read
         or has_connection_status_request
         or has_market_assessment_request
+        or has_evidence_review_request
         or is_media_production_task(normalized)
     )
 
