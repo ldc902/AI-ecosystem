@@ -170,6 +170,11 @@ def browser_operation_matches_task(query: str) -> bool:
         )
     ):
         return False
+    if re.match(
+        r"^(?:explain|describe|teach|what is|why does|how does|how do i|how to)\\b",
+        task,
+    ):
+        return False
     action = (
         "browse", "open", "visit", "inspect", "read", "review", "navigate",
         "look at", "fetch", "load", "click", "scroll", "fill", "interact",

@@ -101,6 +101,8 @@ def test_browser_intent_requires_a_public_page_read_request():
     assert browser_operation_matches_task("Use the browser to fill the public search field and inspect results.")
     assert not browser_operation_matches_task("Create a new website for my business.")
     assert not browser_operation_matches_task("Explain how browser automation works.")
+    assert not browser_operation_matches_task("How does a web browser navigate pages?")
+    assert not browser_operation_matches_task("What is computer use automation?")
     assert not browser_operation_matches_task("Do not browse the website; use only local files.")
 
 
