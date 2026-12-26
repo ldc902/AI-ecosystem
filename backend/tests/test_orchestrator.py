@@ -63,6 +63,7 @@ from app.orchestrator import (
     AGENT_BUDGET_TOOL_DESCRIPTION,
 )
 from app.schemas import RunCreate, WorkflowConnection, WorkflowExecutionSnapshot
+from app.universal_agent import task_requires_model_planning, task_requires_tool_execution
 from app.products import BINARY_PRODUCT_FILE_PREFIX
 from app.web_research import WebResearchResult, WebSource
 
@@ -5057,6 +5058,26 @@ def test_tool_execution_failure_is_marked_partial_and_handed_to_downstream_agent
 
     asyncio.run(scenario())
 
+
+def test_external_repository_reads_route_to_tools_but_ordinary_lists_remain_text_only():
+    resource_tasks = (
+        "List recent commits from the public GitHub repository acme/widget.",
+        "Show the branches in the GitHub repository acme/widget.",
+        "List open pull requests in acme/widget.",
+        "Could you inspect the repository files in acme/widget?",
+        "Inspect the GitHub repository acme/widget.",
+    )
+    for task in resource_tasks:
+        assert task_requires_tool_execution(task) is True, task
+        assert task_requires_model_planning(task) is True, task
+
+    explanatory_tasks = (
+        "List three reasons why testing matters.",
+        "Explain how to list recent commits.",
+        "Write a list of useful software design principles.",
+    )
+    for task in explanatory_tasks:
+        assert task_requires_tool_execution(task) is False, task
 
 def test_github_page_limit_accepts_100_from_provider_but_clamps_execution_to_50(monkeypatch):
     async def scenario():
