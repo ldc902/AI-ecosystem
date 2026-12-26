@@ -4,7 +4,7 @@
 **Active branch:** `eco45`  
 **Base branch:** `main`  
 **Base revision:** `d3d126b06947a466c59bb6b853ef632149ad9f75`  
-**Implementation head covered by this status:** `8c9eda67622f6ede3bb3104f844f8aede441e0ec`
+**Implementation head covered by this status:** `eb6dfad66a4670caf34250bd868a3f4a232af9b9`
 
 This is the single current progress record. The mandatory [owner directive](direct-instructions-from-the-owner.md) is preserved unchanged and remains authoritative. Earlier dated progress entries have been consolidated into this current status; the full implementation history remains available in Git. The `docs/` directory contains only the owner directive and this canonical progress record.
 
@@ -34,6 +34,27 @@ The implementation must continue to satisfy these owner requirements:
 - Product creation and revision, sandboxed Python/Node checks, offline build and document/data validation, and revision-pinned check history.
 - Commercial planning, business-model evaluation, owner-attested validation evidence, go-to-market plans, channel measurement, prospect progression, paid-pilot delivery records, invoice workflows and a signature-verified, reversal-aware income ledger.
 - Owner-invoked, read-only connector verification for supported GitHub OAuth, Google Workspace OAuth, MCP and OpenAPI connectors. Unsupported connector types remain clearly blocked instead of being probed with generic writes.
+
+## Revision-bound product check evidence integrity
+
+**Implementation commits:** [`ce3fef9`](https://github.com/ldc902/AI-ecosystem/commit/ce3fef99be83b25413d5f36987689b3741260df5) and [`eb6dfad`](https://github.com/ldc902/AI-ecosystem/commit/eb6dfad66a4670caf34250bd868a3f4a232af9b9)
+
+The saved-product check-history tool now classifies each check receipt deterministically against the exact current product revision. A check is marked `current_passed` only when all of the following agree: the agent-tool audit succeeded; the action is one of the supported sandbox checks; product and action identities match in both the audit arguments and result; the fingerprint algorithm is the canonical supported algorithm; recorded and returned artifact fingerprints match the product's current fingerprint; file counts match; the sandbox status is `passed`; and the exit code is exactly integer zero.
+
+The history now reports explicit states for current passes, current failures, current but unverified results, stale checks, legacy records with unknown provenance, and inconsistent evidence. A bounded summary counts those states without turning a stale or incomplete check into a pass. The raw per-check receipt remains available for diagnosis.
+
+Read-only check-history retrieval also validates legacy products without enforcing the current new-write 100-file limit. Existing path, secret-file, per-file-size and total-size validation still applies; this does not relax limits on new product writes or sandbox execution.
+
+Regression coverage:
+- twelve cases cover consistent current passes, failed audit status, failed/nonzero results, unavailable checks, stale fingerprints, missing legacy metadata, wrong fingerprint algorithms, inconsistent result fingerprints, mismatched file counts, product identity and action identity;
+- the orchestrator history test proves a 101-file legacy product remains readable, a current check is explicitly verified, a prior check is marked stale, and another agent's private check remains excluded.
+
+No database migration, new tool, credential, permission, external service, network access, publication, spending or deployment behavior was added. The change only makes existing sandbox evidence more precise and easier for every agent to interpret.
+
+**Exact-head verification (2026-12-26):**
+- Push workflow [#51924712365](https://github.com/ldc902/AI-ecosystem/actions/runs/51924712365) completed successfully for `eb6dfad66a4670caf34250bd868a3f4a232af9b9`. Backend: **1,507 passed, 6 warnings in 85.30 seconds**. SQLite migrations, repeated PostgreSQL migrations, partial-migration recovery, and legacy Alembic-version upgrade all passed. Frontend, sandbox and browser jobs were skipped by the push changed-component filter because this revision changed backend files only.
+- Pull-request workflow [#51924719939](https://github.com/ldc902/AI-ecosystem/actions/runs/51924719939) completed successfully for the same exact code head. **All five jobs passed.** Backend: **1,507 passed, 6 warnings in 55.91 seconds**. SQLite/PostgreSQL migration and recovery checks passed; frontend type-check, production build, server/API rewrite smoke, standalone Docker build and container/API proxy smoke passed; isolated sandbox policy test passed (**4 tests in 0.01 seconds**); the real general-purpose-agent-to-sandbox-worker integration passed (**1 test in 5.23 seconds**); and the DNS-pinned public-browser/no-direct-egress check passed.
+- The six backend warnings were non-failing warnings. These results verify the code and isolated CI scenarios actually run; they do not establish a production deployment, live customer, independent product demand, or received revenue.
 
 ## Whole-project value-delivery readiness
 
