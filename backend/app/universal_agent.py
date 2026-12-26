@@ -197,7 +197,6 @@ _CURRENT_INFORMATION_REQUEST = re.compile(
     re.IGNORECASE,
 )
 _FILE_OUTPUT_REQUEST = re.compile(
-    r"\b(?:save|export|attach)\b|"
     r"\b(?:as|into|to)\s+(?:a\s+|an\s+)?(?:pdf|file|spreadsheet|workbook|presentation|document|csv)\b",
     re.IGNORECASE,
 )

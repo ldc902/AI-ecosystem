@@ -119,6 +119,7 @@ def test_simple_text_tasks_bypass_tool_selection_and_use_kernel_planning():
         "Calculate 17 multiplied by 23.",
         "Translate this sentence into French: Good morning.",
         "Draft a concise email asking to reschedule a meeting.",
+        "Explain how to save a PDF document.",
     )
     for task in text_tasks:
         assert task_requires_tool_execution(task) is False, task
@@ -128,6 +129,10 @@ def test_simple_text_tasks_bypass_tool_selection_and_use_kernel_planning():
 def test_real_execution_research_and_artifact_requests_keep_tool_capabilities():
     tool_tasks = (
         "Research the latest pricing for this API.",
+        "Could you search the web for three independent reviews?",
+        "Write a short report as a PDF file.",
+        "Draw a simple flowchart for this process.",
+        "Draft the update and then send it to the team.",
         "Build a small web app with a working login form.",
         "Create an image of a lighthouse at sunset.",
         "Run the test suite in this repository and fix failing tests.",
