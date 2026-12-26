@@ -1244,6 +1244,53 @@ Verification and completion criteria: Independently verify the final brief and s
         render_work_unit_progress(finalized)
     )
 
+    failed_payload = {
+        "verified": False,
+        "decision": "INCOMPLETE",
+        "summary": "The first unit no longer meets its acceptance check.",
+        "checks": [
+            {
+                "criterion": item,
+                "status": "NOT_VERIFIED" if item.startswith("work-01:") else "VERIFIED",
+                "evidence": "A fresh re-check was performed.",
+            }
+            for item in criteria
+        ],
+        "blockers": [],
+    }
+    failed_verification = enforce_verification_coverage(plan, failed_payload)
+    rechecked = finalize_work_unit_progress(
+        finalized,
+        verification_status="incomplete",
+        execution_plan=execution_plan,
+        verification=failed_verification,
+    )
+    rechecked_by_id = {item["work_unit_id"]: item for item in rechecked["units"]}
+    assert rechecked_by_id["work-01"]["status"] == "needs_attention"
+    assert rechecked_by_id["work-01"]["acceptance_verification"]["status"] == "incomplete"
+
+    changed_plan = dict(execution_plan)
+    changed_plan["work_units"] = [
+        {
+            **unit,
+            "objective": (
+                "Research a different customer segment and verify its evidence."
+                if unit["unit_id"] == "work-01" else unit["objective"]
+            ),
+            "output_deliverables": (
+                "A revised segment evidence brief"
+                if unit["unit_id"] == "work-01" else unit["output_deliverables"]
+            ),
+        }
+        for unit in execution_plan["work_units"]
+    ]
+    resumed_changed_contract = build_work_unit_progress(changed_plan, finalized)
+    resumed_by_id = {
+        item["work_unit_id"]: item for item in resumed_changed_contract["units"]
+    }
+    assert resumed_by_id["work-01"]["status"] == "awaiting_verification"
+    assert "acceptance_verification" not in resumed_by_id["work-01"]
+
     revised = record_work_unit_tool_result(
         execution_plan,
         finalized,

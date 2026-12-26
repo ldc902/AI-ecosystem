@@ -2161,13 +2161,42 @@ def build_work_unit_progress(
         current_acceptance_checks = " ".join(
             str(raw_unit.get("acceptance_checks") or "").split()
         )
+        current_output_deliverable = " ".join(
+            str(raw_unit.get("output_deliverables") or "").split()
+        )[:600]
+        expected_acceptance_criterion = (
+            f"{unit_id}: {current_acceptance_checks}"
+            if current_acceptance_checks else ""
+        )
         saved_acceptance = saved.get("acceptance_verification")
-        if (
+        saved_acceptance_matches = bool(
             current_acceptance_checks
             and isinstance(saved_acceptance, dict)
             and " ".join(str(saved_acceptance.get("criterion") or "").split())
-            == f"{unit_id}: {current_acceptance_checks}"
+            == expected_acceptance_criterion
+            and " ".join(str(saved_acceptance.get("objective") or "").split())
+            == objective
+            and " ".join(str(saved_acceptance.get("output_deliverable") or "").split())
+            == current_output_deliverable
+        )
+        if saved_status == "verified" and (
+            (current_acceptance_checks and not (
+                saved_acceptance_matches
+                and str(saved_acceptance.get("status") or "").casefold() == "verified"
+                and saved_acceptance.get("verified_criteria_count") == 1
+            ))
+            or (not current_acceptance_checks and isinstance(saved_acceptance, dict))
         ):
+            # A verified marker is revision-bound to the exact unit objective,
+            # output and acceptance check. Never carry it to a changed contract.
+            saved_status = (
+                "needs_attention"
+                if saved_acceptance_matches
+                and str(saved_acceptance.get("status") or "").casefold() == "incomplete"
+                else "awaiting_verification"
+            )
+            unit_state["status"] = saved_status
+        if saved_acceptance_matches:
             acceptance_status = str(saved_acceptance.get("status") or "").casefold()
             if acceptance_status in {"verified", "incomplete", "unavailable"}:
                 raw_count = saved_acceptance.get("criteria_count", 1)
@@ -2178,7 +2207,9 @@ def build_work_unit_progress(
                     if type(raw_verified) is int else 0
                 )
                 unit_state["acceptance_verification"] = {
-                    "criterion": f"{unit_id}: {current_acceptance_checks}",
+                    "criterion": expected_acceptance_criterion,
+                    "objective": objective,
+                    "output_deliverable": current_output_deliverable,
                     "status": acceptance_status,
                     "criteria_count": criteria_count,
                     "verified_criteria_count": verified_count,
@@ -2474,6 +2505,10 @@ def finalize_work_unit_progress(
         status = "verified" if verified else "incomplete" if matches else "unavailable"
         target["acceptance_verification"] = {
             "criterion": criterion,
+            "objective": " ".join(str(raw_unit.get("objective") or "").split())[:1200],
+            "output_deliverable": " ".join(
+                str(raw_unit.get("output_deliverables") or "").split()
+            )[:600],
             "status": status,
             "criteria_count": 1,
             "verified_criteria_count": 1 if verified else 0,
@@ -2494,6 +2529,12 @@ def finalize_work_unit_progress(
             )
         ):
             target["status"] = "verified"
+        elif not verified and target.get("status") == "verified":
+            # A later failed or unavailable re-check invalidates an earlier
+            # completion marker instead of leaving contradictory progress.
+            target["status"] = (
+                "needs_attention" if matches else "awaiting_verification"
+            )
 
     return current
 
