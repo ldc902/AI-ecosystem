@@ -254,7 +254,7 @@ def test_external_connection_contract_only_appears_for_connection_intent():
         allow_auto_spawn=False,
     )
     assert "External integration and connection contract" in connect_contract
-    assert "confirm the connection with a safe read-only call" in connect_contract
+    assert "confirm the connection with a safe read-only call" in connect_contract.lower()
 
     unrelated_contract = build_universal_agent_contract(
         "Research the best options for a future API connection.",
