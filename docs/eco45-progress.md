@@ -4,7 +4,7 @@
 **Active branch:** `eco45`  
 **Base branch:** `main`  
 **Base revision:** `d3d126b06947a466c59bb6b853ef632149ad9f75`  
-**Implementation head covered by this status:** `eb6dfad66a4670caf34250bd868a3f4a232af9b9`
+**Implementation head covered by this status:** `faf5f6312254f569129612eb599a481f2a3c82aa`
 
 This is the single current progress record. The mandatory [owner directive](direct-instructions-from-the-owner.md) is preserved unchanged and remains authoritative. Earlier dated progress entries have been consolidated into this current status; the full implementation history remains available in Git. The `docs/` directory contains only the owner directive and this canonical progress record.
 
@@ -287,3 +287,26 @@ CI success demonstrates only the checks actually run. A configured provider is n
 - The next implementation target is the reusable end-to-end value-delivery loop across multiple routes: evidence-backed offer qualification, capability-aware creation, artifact validation, authorized buyer/channel engagement, fulfilment and acceptance, invoicing, and provider-reconciled receipt. Each stage must retain its evidence and must not bypass owner approval or the existing authorization model.
 
 This audit records a general-purpose commercial execution direction and makes no production-readiness, live-customer, received-revenue or deployment claim.
+
+
+## Latest implementation: per-unit acceptance verification for universal execution
+
+**Implementation commits:** [`8c3fdf6`](https://github.com/ldc902/AI-ecosystem/commit/8c3fdf6de3237559b4f562eb21f00afc5011d31f) and [`faf5f63`](https://github.com/ldc902/AI-ecosystem/commit/faf5f6312254f569129612eb599a481f2a3c82aa)
+
+This increment strengthens the ecosystem's reusable execution cycle rather than adding another task-specific capability. A plan may contain both task-wide acceptance criteria and distinct work-unit contracts. Previously, the final verifier enforced the task-wide criteria while the per-unit contracts primarily guided scheduling and delegation. A task could therefore appear globally verified without an explicit check for every planned stage.
+
+The kernel now combines the global acceptance criteria with each valid work-unit acceptance check. Unit checks are namespaced by stable work-unit ID (for example, `work-02: ...`), so evidence for one stage cannot silently stand in for another. The independent LLM verifier and the orchestrator's deterministic enforcement boundary use the same combined contract. The bounded verification capacity is 32 checks, with a 700-character bound per criterion; plans exceeding those limits fail closed rather than silently dropping requirements.
+
+The per-unit execution ledger now records a bounded acceptance-verification state separately from the task-wide verification status. It retains the criterion identity and counts, not raw verifier evidence, tool responses, file contents, or credentials. Work performed after a unit check invalidates that unit's previous acceptance evidence. On resume, a previous verified status is retained only when the same unit objective, expected output and acceptance check still match the stored verification identity. A changed contract, missing check or failed later re-check cannot leave a stale completed status behind. Delegated work remains subject to its own child execution and acceptance review; a parent-level pass does not override an unfinished delegated assignment.
+
+The regressions cover valid multi-stage contracts, all-or-none handling of incomplete contract sets, omission of one unit check despite passing global checks, per-unit evidence-state persistence without raw evidence, evidence invalidation after new work, changed contract identity on resume, failed re-verification after an earlier pass, and the existing delegation acceptance boundary.
+
+**Exact-head pull-request CI for `faf5f6312254f569129612eb599a481f2a3c82aa`:**
+
+- Workflow [#51926582761](https://github.com/ldc902/AI-ecosystem/actions/runs/51926582761) completed successfully on the exact implementation head; all five jobs passed.
+- Backend: **1,509 passed, 6 warnings in 59.23 seconds**.
+- Frontend type-check, production build, runtime/API smoke checks, isolated public-browser tests, and isolated sandbox-container checks passed.
+- The sandbox integration job also passed the general-purpose-agent-to-real-isolated-sandbox-worker round-trip.
+- This is code and CI verification only. It does not establish production deployment, live customer acceptance, received revenue, or readiness for unattended external commercial actions.
+
+No new external permissions, email sending, purchase, payment, publication, or deployment was enabled by this increment. The owner directive remains unchanged. The `docs/` directory still contains exactly the owner directive and this single canonical progress record. Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; it has not been merged or deployed.
