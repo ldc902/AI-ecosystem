@@ -344,7 +344,7 @@ jobs:
         run: timeout --signal=TERM --kill-after=30s 5m python -m pytest -x -vv -o faulthandler_timeout=90
 
   media:
-    name: Isolated media editor subtitle smoke test
+    name: Single-clip editing, subtitle rendering and source-audio smoke test
     needs: changes
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.media == 'true'
     runs-on: ubuntu-latest
@@ -353,16 +353,46 @@ jobs:
         uses: actions/checkout@v4
       - name: Build isolated FFmpeg media editor image
         run: docker build -t ai-ecosystem-media:ci ./media
-      - name: Render and probe a captioned MP4 inside the isolated image
+      - name: Run the real unprivileged media worker with captions and source audio
         run: |
-          docker run --rm --entrypoint /bin/sh ai-ecosystem-media:ci -c '
+          docker run --rm --network none --entrypoint /bin/sh ai-ecosystem-media:ci -c '
             set -eu
-            printf "1\n00:00:00,200 --> 00:00:01,200\nSubtitle render smoke test\n" > /tmp/captions.srt
-            ffmpeg -hide_banner -loglevel error -f lavfi -i color=c=black:s=320x240:d=1.5 \
-              -vf "subtitles=filename=/tmp/captions.srt:fontsdir=/usr/share/fonts/truetype/dejavu:charenc=UTF-8" \
-              -t 1.5 -c:v libx264 -pix_fmt yuv420p -y /tmp/subtitle-smoke.mp4
-            ffprobe -v error -select_streams v:0 -show_entries stream=codec_name \
-              -of default=noprint_wrappers=1:nokey=1 /tmp/subtitle-smoke.mp4 | grep -qx h264
+            job_id=e58fbf8a-49af-4f87-9055-ec59632f94fb
+            asset_dir="/jobs/assets/$job_id"
+            mkdir -p "$asset_dir" /jobs/inbox /jobs/outbox
+            ffmpeg -hide_banner -loglevel error \
+              -f lavfi -i "color=c=black:s=320x240:d=1.5" \
+              -f lavfi -i "sine=frequency=440:duration=1.5" \
+              -map 0:v:0 -map 1:a:0 -shortest -c:v libx264 -pix_fmt yuv420p \
+              -c:a aac -y "$asset_dir/scene-000.mp4"
+            printf "1\n00:00:00,200 --> 00:00:01,200\nSingle clip caption smoke test\n" > "$asset_dir/captions.srt"
+            sha256sum "$asset_dir/scene-000.mp4" > /tmp/source.sha256
+            python /app/worker.py >/tmp/media-worker.log 2>&1 &
+            worker_pid=$!
+            trap "kill $worker_pid 2>/dev/null || true; wait $worker_pid 2>/dev/null || true" EXIT
+            for attempt in $(seq 1 80); do
+              [ -f /jobs/media.heartbeat ] && break
+              sleep 0.25
+            done
+            printf "{\"id\":\"$job_id\",\"action\":\"assemble_film\",\"scene_count\":1,\"scene_ranges\":[null],\"subtitle_count\":1,\"soundtrack_extension\":null,\"resolution\":\"720p\",\"fps\":24,\"timeout_seconds\":60}" > "/jobs/inbox/$job_id.json"
+            for attempt in $(seq 1 120); do
+              [ -f "/jobs/outbox/$job_id.json" ] && break
+              sleep 0.25
+            done
+            if [ ! -f "/jobs/outbox/$job_id.json" ]; then
+              cat /tmp/media-worker.log
+              exit 1
+            fi
+            result=$(cat "/jobs/outbox/$job_id.json")
+            printf "%s\n" "$result"
+            printf "%s" "$result" | grep -q "\"status\":\"passed\""
+            printf "%s" "$result" | grep -q "\"subtitles_burned_in\":true"
+            printf "%s" "$result" | grep -q "\"source_audio_preserved\":true"
+            ffprobe -v error -show_entries stream=codec_type,codec_name -of csv=p=0 \
+              "/jobs/outbox/$job_id.mp4" > /tmp/output-streams.csv
+            grep -qx "video,h264" /tmp/output-streams.csv
+            grep -qx "audio,aac" /tmp/output-streams.csv
+            sha256sum -c /tmp/source.sha256
           '
 
   frontend:

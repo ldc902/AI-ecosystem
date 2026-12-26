@@ -138,6 +138,15 @@ def _scene_video_filter(
     )
 
 
+def _source_audio_filter(selected_range: tuple[float, float]) -> str:
+    """Trim the original audio for a single-clip edit, preserving its timing."""
+    start, end = selected_range
+    return (
+        f"[0:a:0]atrim=start={start:.6f}:end={end:.6f},"
+        "aresample=48000,asetpts=PTS-STARTPTS[aout]"
+    )
+
+
 def _srt_time_seconds(value: str) -> float:
     match = re.fullmatch(r"(\d{2,}):(\d{2}):(\d{2}),(\d{3})", value)
     if match is None:
@@ -206,8 +215,8 @@ def _validate_job(job: object) -> dict[str, Any]:
     job_id = str(job.get("id") or "")
     uuid.UUID(job_id)
     scene_count = job.get("scene_count")
-    if type(scene_count) is not int or not 2 <= scene_count <= MAX_SCENE_COUNT:
-        raise ValueError("Film assembly requires 2 to 12 scene assets.")
+    if type(scene_count) is not int or not 1 <= scene_count <= MAX_SCENE_COUNT:
+        raise ValueError("Media editing requires 1 to 12 MP4 scene assets.")
     scene_ranges = _validate_scene_ranges(job.get("scene_ranges"), scene_count)
     subtitle_count = job.get("subtitle_count", 0)
     if type(subtitle_count) is not int or not 0 <= subtitle_count <= MAX_SUBTITLE_CUES:
@@ -248,6 +257,7 @@ def assemble(job: dict[str, Any]) -> dict[str, Any]:
     scene_ranges: list[tuple[float, float]] = []
     scene_source_durations: list[float] = []
     scene_durations: list[float] = []
+    scene_has_audio: list[bool] = []
     total_scene_bytes = 0
     for index in range(job["scene_count"]):
         path = asset_dir / f"scene-{index:03d}.mp4"
@@ -263,6 +273,10 @@ def assemble(job: dict[str, Any]) -> dict[str, Any]:
         streams = probe.get("streams") if isinstance(probe.get("streams"), list) else []
         if not any(isinstance(stream, dict) and stream.get("codec_type") == "video" for stream in streams):
             raise ValueError(f"Scene input {index + 1} has no video stream.")
+        scene_has_audio.append(any(
+            isinstance(stream, dict) and stream.get("codec_type") == "audio"
+            for stream in streams
+        ))
         source_duration = _duration(probe)
         selected_range = _clip_range(job["scene_ranges"][index], source_duration)
         scene_ranges.append(selected_range)
@@ -313,15 +327,24 @@ def assemble(job: dict[str, Any]) -> dict[str, Any]:
             )
             + f"[v{index}]"
         )
-    labels = "".join(f"[v{index}]" for index in range(job["scene_count"]))
-    filters.append(f"{labels}concat=n={job['scene_count']}:v=1:a=0[outv]")
+    if job["scene_count"] == 1:
+        filters.append("[v0]null[outv]")
+    else:
+        labels = "".join(f"[v{index}]" for index in range(job["scene_count"]))
+        filters.append(f"{labels}concat=n={job['scene_count']}:v=1:a=0[outv]")
     video_output_label = "[outv]"
     if subtitle_path is not None:
         filters.append(f"[outv]{_subtitle_filter(job_id)}[captionedv]")
         video_output_label = "[captionedv]"
     output_map = ["-map", video_output_label]
+    source_audio_preserved = bool(
+        job["scene_count"] == 1 and scene_has_audio[0] and soundtrack_path is None
+    )
     if soundtrack_path is not None:
         filters.append(f"[{job['scene_count']}:a:0]aresample=48000,apad[aout]")
+        output_map.extend(["-map", "[aout]"])
+    elif source_audio_preserved:
+        filters.append(_source_audio_filter(scene_ranges[0]))
         output_map.extend(["-map", "[aout]"])
     else:
         output_map.extend(["-an"])
@@ -337,8 +360,10 @@ def assemble(job: dict[str, Any]) -> dict[str, Any]:
         "-pix_fmt", "yuv420p", "-r", str(job["fps"]),
         "-movflags", "+faststart", "-threads", "2",
     ]
+    if soundtrack_path is not None or source_audio_preserved:
+        command.extend(["-c:a", "aac", "-b:a", "192k"])
     if soundtrack_path is not None:
-        command.extend(["-c:a", "aac", "-b:a", "192k", "-shortest"])
+        command.append("-shortest")
     command.append(str(output_path))
     result = _run(command, job["timeout_seconds"])
     if result.returncode != 0:
@@ -355,8 +380,14 @@ def assemble(job: dict[str, Any]) -> dict[str, Any]:
         stream for stream in final_streams
         if isinstance(stream, dict) and stream.get("codec_type") == "video"
     ), None)
+    audio_present = any(
+        isinstance(stream, dict) and stream.get("codec_type") == "audio"
+        for stream in final_streams
+    )
     if not video or video.get("codec_name") != "h264":
         raise RuntimeError("The final film does not contain the required H.264 video stream.")
+    if (source_audio_preserved or soundtrack_path is not None) and not audio_present:
+        raise RuntimeError("The final MP4 is missing the requested audio stream.")
     duration = _duration(final_probe)
     if duration > total_duration + 2:
         raise RuntimeError("The final film duration does not match its scene inputs.")
@@ -373,6 +404,8 @@ def assemble(job: dict[str, Any]) -> dict[str, Any]:
         "scene_count": job["scene_count"],
         "subtitles_burned_in": subtitle_path is not None,
         "subtitle_count": job["subtitle_count"],
+        "source_audio_preserved": source_audio_preserved,
+        "audio_stream_present": audio_present,
         "trimmed_scene_count": sum(
             start > 0 or end < source_duration
             for (start, end), source_duration in zip(scene_ranges, scene_source_durations)

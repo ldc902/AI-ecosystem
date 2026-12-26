@@ -192,6 +192,7 @@ def test_real_execution_research_and_artifact_requests_keep_tool_capabilities():
         "Write a film script and then generate the video.",
         "Add subtitles to this video.",
         "Burn captions into this movie.",
+        "Subtitle this single video clip and keep its sound.",
         "Write a short report as a PDF file.",
         "Draw a simple flowchart for this process.",
         "Draft the update and then send it to the team.",

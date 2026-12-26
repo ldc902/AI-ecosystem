@@ -200,11 +200,11 @@ async def assemble_workspace_film(
     resolution: str = "1080p",
     fps: int = 24,
 ) -> dict:
-    """Concatenate stored MP4 scene assets in order in a network-isolated FFmpeg worker."""
+    """Edit one stored MP4 or assemble ordered scenes in a network-isolated FFmpeg worker."""
     if not settings.media_editor_enabled:
         raise RuntimeError("The isolated media editor is disabled or unavailable.")
-    if not isinstance(scene_asset_ids, list) or not 2 <= len(scene_asset_ids) <= MAX_FILM_SCENES:
-        raise ValueError(f"Provide between 2 and {MAX_FILM_SCENES} scene asset IDs in the required order.")
+    if not isinstance(scene_asset_ids, list) or not 1 <= len(scene_asset_ids) <= MAX_FILM_SCENES:
+        raise ValueError(f"Provide between 1 and {MAX_FILM_SCENES} scene asset IDs in the required order.")
     normalized_ids: list[str] = []
     for item in scene_asset_ids:
         try:
@@ -326,6 +326,12 @@ async def assemble_workspace_film(
                     raise RuntimeError("The media editor did not create the requested MP4 output.")
                 if result.get("subtitles_burned_in") is not bool(normalized_subtitles):
                     raise RuntimeError("The media editor subtitle verification did not match the submitted cues.")
+                if type(result.get("source_audio_preserved")) is not bool:
+                    raise RuntimeError("The media editor did not verify source-audio preservation.")
+                if type(result.get("audio_stream_present")) is not bool:
+                    raise RuntimeError("The media editor did not verify the output audio stream.")
+                if (soundtrack is not None or result["source_audio_preserved"]) and not result["audio_stream_present"]:
+                    raise RuntimeError("The completed MP4 is missing its requested audio stream.")
                 if output_path.stat().st_size > MAX_FILM_OUTPUT_BYTES:
                     raise RuntimeError("The assembled MP4 exceeds the 128 MB output limit.")
                 output_data = await asyncio.to_thread(output_path.read_bytes)
@@ -362,6 +368,8 @@ async def assemble_workspace_film(
                     "subtitle_count": len(normalized_subtitles),
                     "subtitles_burned_in": bool(result.get("subtitles_burned_in")),
                     "soundtrack_included": soundtrack is not None,
+                    "source_audio_preserved": bool(result.get("source_audio_preserved")),
+                    "audio_stream_present": bool(result.get("audio_stream_present")),
                     "duration_seconds": duration,
                     "width": int(result.get("width") or width),
                     "height": int(result.get("height") or height),
@@ -370,6 +378,8 @@ async def assemble_workspace_film(
                     "verification": {
                         "mp4_container": True,
                         "video_stream": True,
+                        "audio_stream": bool(result.get("audio_stream_present")),
+                        "source_audio_preserved": bool(result.get("source_audio_preserved")),
                         "output_size_bytes": len(output_data),
                         "duration_seconds": duration,
                     },

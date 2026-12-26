@@ -6660,12 +6660,12 @@ class AgentOrchestrator:
                         "function": {
                             "name": "assemble_workspace_film",
                             "description": (
-                                "Assemble a finished MP4 film from 2 to 12 MP4 scene assets already saved in the shared workspace. "
+                                "Edit one existing MP4 clip or assemble a finished MP4 film from 2 to 12 MP4 scene assets already saved in the shared workspace. "
                                 "First use list_workspace_assets to identify exact scene asset IDs; scene_asset_ids order is the final timeline order. "
-                                "Use this after creating separate video scenes for a short film, movie, documentary, trailer, or montage. "
-                                "Optionally supply a saved audio asset as soundtrack_asset_id. Optionally supply scene_ranges with one entry per scene to trim source footage by in/out times in seconds; use null for an untrimmed scene. The editor validates each range against the source clip, normalizes the selected footage, joins the scenes with clean cuts, optionally adds the soundtrack, and stores the verified H.264 MP4 as a new WorkspaceAsset. "
-                                "Optional subtitles are burned into the rendered video using timed cue text on the final film timeline. "
-                                "It does not invent scenes, add transitions, preserve source-clip audio, add graphic overlays, or publish the film. "
+                                "Use one clip for trimming or burning in timed subtitles; use 2 to 12 clips for a multi-scene film with clean cuts. "
+                                "Optionally supply scene_ranges with one entry per scene to trim source footage by in/out times in seconds; use null for an untrimmed clip. For a single-clip edit, the original audio is retained unless soundtrack_asset_id supplies replacement audio. For multi-scene assembly, original clip audio is not retained; an optional saved soundtrack can be supplied. The editor stores the verified H.264 MP4 as a new WorkspaceAsset. "
+                                "Optional subtitles are burned into the rendered video using timed cue text on the final timeline. "
+                                "It does not invent scenes, add transitions, add graphic overlays, automatically transcribe speech, or publish the film. "
                                 "The editor runs in a network-disabled container and rejects missing, non-MP4, invalid, oversized, or overlong inputs. "
                                 "After assembly, inspect the returned asset ID and use its content endpoint for preview or later delivery."
                             ),
@@ -6674,7 +6674,7 @@ class AgentOrchestrator:
                                 "properties": {
                                     "scene_asset_ids": {
                                         "type": "array",
-                                        "minItems": 2,
+                                        "minItems": 1,
                                         "maxItems": 12,
                                         "items": {"type": "string", "format": "uuid"},
                                         "description": "Ordered WorkspaceAsset UUIDs for the MP4 scenes, in final playback order.",
@@ -6686,7 +6686,7 @@ class AgentOrchestrator:
                                     },
                                     "scene_ranges": {
                                         "type": "array",
-                                        "minItems": 2,
+                                        "minItems": 1,
                                         "maxItems": 12,
                                         "items": {
                                             "type": ["object", "null"],
@@ -13298,7 +13298,14 @@ class AgentOrchestrator:
                                                     "soundtrack_asset_id": arguments.get("soundtrack_asset_id"),
                                                     "scene_ranges": arguments.get("scene_ranges"),
                                                     "subtitles": arguments.get("subtitles"),
-                                                    "title": str(arguments.get("title") or "Assembled film")[:160],
+                                                    "title": str(
+                                                        arguments.get("title")
+                                                        or (
+                                                            "Edited video"
+                                                            if len(arguments.get("scene_asset_ids") or []) == 1
+                                                            else "Assembled film"
+                                                        )
+                                                    )[:160],
                                                     "resolution": str(arguments.get("resolution") or "1080p"),
                                                     "fps": arguments.get("fps", 24),
                                                 }
@@ -13321,9 +13328,13 @@ class AgentOrchestrator:
                                                     )
                                                     output_asset = tool_result.get("asset") or {}
                                                     research_notes.append(
-                                                        "Assembled "
-                                                        + str(tool_result.get("scene_count") or 0)
-                                                        + " saved video scene(s) into a verified MP4 film asset "
+                                                        (
+                                                            "Edited one saved MP4 clip into a verified derivative video asset "
+                                                            if int(tool_result.get("scene_count") or 0) == 1
+                                                            else "Assembled "
+                                                            + str(tool_result.get("scene_count") or 0)
+                                                            + " saved video scenes into a verified MP4 film asset "
+                                                        )
                                                         + str(output_asset.get("id") or "")
                                                         + "; duration "
                                                         + str(tool_result.get("duration_seconds") or "unknown")
@@ -13331,7 +13342,16 @@ class AgentOrchestrator:
                                                         + str(tool_result.get("trimmed_scene_count") or 0)
                                                         + " scene(s) trimmed; "
                                                         + str(tool_result.get("subtitle_count") or 0)
-                                                        + " subtitle cue(s) burned in."
+                                                        + " subtitle cue(s) burned in; "
+                                                        + (
+                                                            "original source audio preserved."
+                                                            if tool_result.get("source_audio_preserved")
+                                                            else (
+                                                                "replacement soundtrack included."
+                                                                if tool_result.get("soundtrack_included")
+                                                                else "no audio stream preserved."
+                                                            )
+                                                        )
                                                     )
                                                 except Exception as media_error:
                                                     tool_result = {

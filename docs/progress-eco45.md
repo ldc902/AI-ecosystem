@@ -25,20 +25,22 @@ The OpenAI Images integration supports still-image generation and now exposes `e
 
 The initial implementation supports whole-image edits, not masks, inpainting, multiple-source composition, layers, or pixel-level local editing.
 
-### Generate short video and assemble multi-scene films
+### Edit video clips and assemble multi-scene films
 
-The branch supports short MP4 generation through the configured fal.ai integration. It also exposes `assemble_workspace_film`, which uses stored MP4 scene assets, an optional stored soundtrack, and the isolated FFmpeg worker to create a new H.264 MP4 asset.
+The branch supports short MP4 generation through the configured fal.ai integration. It also exposes `assemble_workspace_film` for editing a single saved clip or assembling multiple stored MP4 scene assets in the isolated FFmpeg worker. Each operation creates a new verified H.264 MP4 asset.
 
-- 2–12 stored MP4 scene assets are supplied in final playback order.
+- One stored MP4 asset can be edited as a new derivative for trimming or subtitle rendering. Two to twelve assets can be assembled in final playback order.
+- A single-clip edit retains the clip's original audio unless a replacement soundtrack is explicitly supplied. Multi-scene assembly does not preserve individual source audio; supply a soundtrack for the assembled film.
 - Optional per-scene `scene_ranges` provide source-footage in/out points in seconds, in final timeline order. Each range is validated against the probed source duration before rendering.
 - Direct tasks such as “add subtitles to this video” and “caption this clip” are routed into tool-backed media execution. Explanatory questions about subtitles remain text-only.
 - Selected footage is normalized to supported frame rates and 720p/1080p dimensions, then joined with hard cuts.
 - Optional `subtitles` supply up to 200 timed cue entries on the final, post-trim film timeline. The isolated worker validates the SRT structure, cue ordering, markup characters, and cue end times before burning captions into the MP4 with FFmpeg/libass.
 - Subtitle text and the completed MP4 are bounded in size. The resulting MP4 is probed and stored as a new shared Asset; source clips and soundtrack remain unchanged.
+- For a single-clip edit, the worker also trims and retains the original audio when no replacement soundtrack is supplied, and verifies that the encoded output contains an audio stream.
 - The worker has no network access and applies bounded file sizes, duration, execution time, and an unprivileged FFmpeg process.
 - Assembly is distinct from short text-to-video generation.
 
-This is sequential clip assembly with per-scene in/out trimming and burned-in subtitles, not a complete nonlinear editor: transitions, source-audio retention, graphic overlays, compositing, colour grading, and advanced sound mixing are not claimed.
+The isolated editor supports a practical single-clip edit (trim and/or burn captions) while retaining source audio, plus multi-scene hard-cut assembly. It is not yet a complete nonlinear editor: transitions, animated titles, graphic overlays, compositing, colour grading, multi-scene source-audio mixing, and advanced sound mixing remain unavailable.
 
 ### Safe interaction with public page controls
 
@@ -64,7 +66,7 @@ This advances public web interaction; it is not a general desktop-control runtim
 
 ## Remaining capability work
 
-1. **Full video editing:** add transitions, animated titles, graphic overlays, compositing, colour grading, source-audio retention, and richer audio mixing.
+1. **Full video editing:** add transitions, animated titles, graphic overlays, compositing, colour grading, multi-scene source-audio mixing, and richer audio mixing.
 2. **Image-editing depth:** add masks/inpainting, multiple source images, and revision history after provider input validation and runtime tests support them.
 3. **Computer use:** implement and validate sandboxed computer interaction beyond public-page browser operations; do not imply unrestricted host desktop access.
 4. **Build-anything loop:** strengthen the full product lifecycle: inspect source, implement, test, repair, package, version, deploy when authorized, and verify the deployed result.
@@ -84,9 +86,9 @@ Run the focused backend suite from `backend/`:
 pytest tests/test_media_editing.py tests/test_openai_media.py tests/test_universal_agent.py tests/test_native_services.py tests/test_integration_permissions.py tests/test_orchestrator.py
 ```
 
-The provider request is mocked in tests. These tests do not make a paid OpenAI request or prove that a production OpenAI credential is enabled. The isolated media editor has focused tests in `tests/test_media_editing.py` for source-range validation, subtitle/SRT normalization, timeline limits, worker job validation, and generated FFmpeg trim/subtitle filters. A dedicated CI media-container smoke test builds the actual FFmpeg image, burns a sample caption into a generated clip, and probes the resulting H.264 MP4. Browser tests cover the standalone-button DOM safety gate and reject submit/form-contained buttons.
+The provider request is mocked in tests. These tests do not make a paid OpenAI request or prove that a production OpenAI credential is enabled. The isolated media editor has focused tests in `tests/test_media_editing.py` for one-clip jobs, source-audio trimming, source-range validation, subtitle/SRT normalization, timeline limits, worker job validation, and generated FFmpeg trim/subtitle filters. The dedicated media-container CI smoke test builds the actual FFmpeg image, runs the queue worker and its unprivileged execution process with a one-clip video containing audio, burns in a timed caption, verifies both H.264 and AAC output streams, confirms source-audio preservation, and checks that the source clip hash is unchanged. Browser tests cover the standalone-button DOM safety gate and reject submit/form-contained buttons.
 
-The latest GitHub Actions run for commit `c5f4a8b` completed with 1,009 backend tests passing and one failure in `test_tool_execution_failure_is_marked_partial_and_handed_to_downstream_agent`. The isolated public-browser, sandbox, and media subtitle-rendering smoke tests all passed; the frontend build was skipped by path filtering. The remaining backend failure is in downstream review after an upstream tool-mode failure. The media, subtitle, and routing tests are not implicated. CI is not currently green.
+The latest GitHub Actions run for commit `3f50970` completed with 1,010 backend tests passing and one failure in `test_tool_execution_failure_is_marked_partial_and_handed_to_downstream_agent`. The media subtitle-rendering container smoke test passed; the pull-request browser, sandbox, and frontend checks passed. The remaining backend failure is in downstream review after an upstream tool-mode failure. The single-clip editing and audio-preservation changes are now covered by an expanded isolated media-worker CI smoke test; that test is pending on the next commit. CI is not currently green.
 
 ## Documentation housekeeping
 

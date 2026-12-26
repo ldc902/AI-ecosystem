@@ -75,6 +75,26 @@ def test_worker_requires_and_validates_exact_range_count():
         _validate_job(_job([None]))
 
 
+def test_worker_accepts_single_clip_edit_and_rejects_empty_media_jobs():
+    one_clip = _job([None, None])
+    one_clip["scene_count"] = 1
+    one_clip["scene_ranges"] = [None]
+    validated = _validate_job(one_clip)
+    assert validated["scene_count"] == 1
+    assert validated["scene_ranges"] == [None]
+    empty = dict(one_clip, scene_count=0, scene_ranges=[])
+    with pytest.raises(ValueError, match="1 to 12"):
+        _validate_job(empty)
+
+
+def test_single_clip_edit_has_a_trimmed_source_audio_filter():
+    audio_filter = WORKER["_source_audio_filter"]((1.25, 4.5))
+    assert audio_filter == (
+        "[0:a:0]atrim=start=1.250000:end=4.500000,"
+        "aresample=48000,asetpts=PTS-STARTPTS[aout]"
+    )
+
+
 def test_worker_rejects_ranges_outside_source_duration_and_builds_trim_filter():
     selected = _clip_range({"start_seconds": 1.5, "end_seconds": 4.0}, 5.0)
     assert selected == (1.5, 4.0)
