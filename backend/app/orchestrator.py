@@ -4891,6 +4891,10 @@ class AgentOrchestrator:
                         ),
                     }, ensure_ascii=False)[:10000],
                 ))
+            available_specialists: list[Agent] = []
+            recent_workload_by_agent_id: dict[str, int] = {}
+            last_worked_at_by_agent_id: dict[str, datetime | None] = {}
+            performance_by_agent_id: dict[str, dict] = {}
             if request.allow_auto_spawn and task_requires_model_planning(actual_prompt):
                 active_run_records = list((await session.scalars(
                     select(RunRecord).where(RunRecord.status.in_(SPECIALIST_RESERVATION_RUN_STATUSES))
