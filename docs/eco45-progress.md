@@ -1,10 +1,10 @@
 # eco45 project status
 
-**Updated:** 2026-12-25  
+**Updated:** 2026-12-26  
 **Active branch:** `eco45`  
 **Base branch:** `main`  
 **Base revision:** `d3d126b06947a466c59bb6b853ef632149ad9f75`  
-**Implementation head covered by this status:** `e46f4b067c5e46efdc91e3dea978e5399207242e`
+**Implementation head covered by this status:** `760bcb23e784efb953c553c8b42bdc2e6a889bdf`
 
 This is the single current progress record. The mandatory [owner directive](direct-instructions-from-the-owner.md) is preserved unchanged and remains authoritative. Earlier dated progress entries have been consolidated into this current status; the full implementation history remains available in Git. The `docs/` directory contains only the owner directive and this canonical progress record.
 
@@ -34,6 +34,18 @@ The implementation must continue to satisfy these owner requirements:
 - Product creation and revision, sandboxed Python/Node checks, offline build and document/data validation, and revision-pinned check history.
 - Commercial planning, business-model evaluation, owner-attested validation evidence, go-to-market plans, channel measurement, prospect progression, paid-pilot delivery records, invoice workflows and a signature-verified, reversal-aware income ledger.
 - Owner-invoked, read-only connector verification for supported GitHub OAuth, Google Workspace OAuth, MCP and OpenAPI connectors. Unsupported connector types remain clearly blocked instead of being probed with generic writes.
+
+## Universal kernel separation: generic execution and task-specific commercial guidance
+
+**Implementation commit:** [`760bcb2`](https://github.com/ldc902/AI-ecosystem/commit/760bcb23e784efb953c553c8b42bdc2e6a889bdf)
+
+- Removed the income-discovery import and conditional prompt injection from `universal_agent.py`. The shared universal contract now contains only cross-task operating principles and remains applicable to every kind of request.
+- Kept `build_income_discovery_contract` in the orchestrator's explicit, task-conditional planning context. Income-related requests therefore retain the full broad revenue guidance exactly once rather than duplicating it inside the universal contract.
+- Preserved the distinction between the project's commercial objective and the universal agent capability model: agents remain versatile across research, analysis, engineering, creation, communications, business, finance, operations and unfamiliar tasks. Revenue guidance remains an optional task extension, not a role boundary or capability allowlist.
+- Updated the universal-agent regression to assert that broad monetization principles remain in the shared contract while the specialized discovery section is not embedded there.
+- No permissions, external integrations, database schema, provider credentials, spending authority, external communication or deployment behavior changed.
+
+**Verification boundary:** this is a focused prompt-architecture and regression-test change. The new exact-head CI result is recorded below only after GitHub reports it; prior green workflows for the preceding code head are not represented as verification of this commit.
 
 ## Latest implementation: whole-task capability coverage for universal execution
 
@@ -156,7 +168,7 @@ The connector permission editor now has a confirmation-protected **Revoke all ac
 
 ## Verification and release state
 
-- Exact implementation head [550b4c5](https://github.com/ldc902/AI-ecosystem/commit/550b4c567a4f5c16b8c617e2b7b7866c761fe0a5) passed push workflow [#51830050239](https://github.com/ldc902/AI-ecosystem/actions/runs/51830050239) and pull-request workflow [#51830055918](https://github.com/ldc902/AI-ecosystem/actions/runs/51830055918). All five PR jobs completed successfully.
+- Previous verified implementation head [e46f4b0](https://github.com/ldc902/AI-ecosystem/commit/e46f4b067c5e46efdc91e3dea978e5399207242e) passed push workflow [#51830050239](https://github.com/ldc902/AI-ecosystem/actions/runs/51830050239) and pull-request workflow [#51830055918](https://github.com/ldc902/AI-ecosystem/actions/runs/51830055918). All five PR jobs completed successfully.
 - Backend: **1,493 passed, 6 warnings in 84.61 seconds** on push and **1,493 passed, 6 warnings in 58.66 seconds** on the pull-request workflow. This includes the complete resumed builder/re-review/approval integration regression.
 - SQLite migrations, repeated PostgreSQL migrations, partial-migration recovery and legacy Alembic-version upgrade passed.
 - The isolated sandbox job passed its worker-policy test and the real orchestrator-to-worker product execution scenario (**1 test passed in 4.68 seconds**).
@@ -208,24 +220,22 @@ CI success demonstrates only the checks actually run. A configured provider is n
 **Branch and base audit:**
 - Confirmed `eco45` exists.
 - Canonical base remains `main` at `d3d126b06947a466c59bb6b853ef632149ad9f75`.
-- Latest implementation head recorded in this status remains `e46f4b067c5e46efdc91e3dea978e5399207242e`.
+- Current implementation head recorded in this status is `760bcb23e784efb953c553c8b42bdc2e6a889bdf`.
 - The prior record identifies PR #88 as open, draft and unmerged. A fresh PR-state response was not available in this audit; no merge or deployment was attempted.
 
-**Exact-head CI recheck (2026-12-26):**
-- Pull-request workflow [#51833003467](https://github.com/ldc902/AI-ecosystem/actions/runs/51833003467): completed successfully, conclusion `success`, for exact head `e46f4b067c5e46efdc91e3dea978e5399207242e`.
-- Push workflow [#51832998954](https://github.com/ldc902/AI-ecosystem/actions/runs/51832998954): completed successfully, conclusion `success`, for the same exact head.
-- The PR workflow's five-job verification and 1,493 backend tests, database migration/recovery, frontend production/runtime, isolated sandbox worker and restricted-egress browser checks are documented in the preceding exact-head section above. This is CI evidence, not a production deployment or a live-provider/payment proof.
+**Baseline CI before the latest kernel separation change:**
+- Pull-request workflow [#51833003467](https://github.com/ldc902/AI-ecosystem/actions/runs/51833003467) and push workflow [#51832998954](https://github.com/ldc902/AI-ecosystem/actions/runs/51832998954) both completed successfully for the previous code head `e46f4b067c5e46efdc91e3dea978e5399207242e`.
+- Those workflows verified the prior code revision only; they are not claimed as exact-head CI for `760bcb23e784efb953c553c8b42bdc2e6a889bdf`. The new commit's own CI result must be recorded separately when available.
 
-**Current paid-work lead checked against primary sources:**
-- OpenTrain lists [SWE-Bench Task Engineer and Trainer](https://www.opentrain.ai/jobs/swe-bench-task-engineer-and-evaluator--cmxzz46jb001907i7jf161fno/) at **USD 20/hour**, part-time 20 hours/week, remote worldwide, posted 2026-12-23. It requires advanced Python, production software experience, Git/CI/testing, professional English, a related bachelor's or master's degree, and four hours of daily availability with four hours of Pacific-time overlap. The employer makes the final hiring decision and runs its own application form.
-- OpenTrain's [official payout guide](https://www.opentrain.ai/docs/trainers/payments-payouts/) says milestones are funded in advance, payout follows completed work and employer approval, and transfers are made through Stripe-hosted setup to a bank account. Its [payout-country list](https://www.opentrain.ai/docs/payments/payout-country-availability/) says bank and profile country must match and payouts are supported in 120 countries/territories. The list appears to include the owner's intended bank destination, but account eligibility and identity/bank setup remain owner-controlled and unverified.
-- The listing does not state that AI-generated applicant submissions are permitted. No application, account creation, identity attestation or task submission was made. The role remains a lead, not a funded assignment or income.
-- A higher advertised rate on a third-party aggregator was not preferred: its listing is not the hiring company's primary source and would require personal application data. The official OpenTrain role is the more verifiable lead.
+**Commercial mission scope:**
+- The ecosystem is not a job-search assistant. Employment and contracts are only some lawful routes among professional services, digital products and software, commerce, content and royalties, licensing, paid research and permitted data work, bounties and rewards, affiliate and referral models, resource provision, and other evidence-backed opportunities.
+- The core product objective is to let versatile agents identify a viable route, plan and create the required deliverable, validate it, reach a buyer or user through an authorized channel, fulfil the commitment, record acceptance and invoicing, and distinguish pending payment from reconciled received funds.
+- Commercial pathways must remain reusable across ordinary agents and workflows. Do not create a job-specific agent, force unrelated tasks into income discovery, or narrow the universal capability model to one route.
 
 **Execution and evidence boundary:**
-- No new code commit was made in this run. The repository connector available for this session provided file reads and file updates but did not provide a safe, complete source-tree editing/test environment. No source changes or test results are fabricated.
-- No external email was sent. The owner’s qualifications, daily availability, and explicit permission for AI assistance on the hiring task are not established.
-- No assignment, accepted deliverable, approved milestone, or reconciled bank receipt is verified. Revenue remains unverified.
-- Next implementation target remains a provider-neutral, evidence-preserving commercial execution contract: source/terms and AI-use policy; eligibility; funded milestone; exact artifact revision; test receipts; client acceptance; invoice; payout status; and reconciled receipt. It must reuse the existing universal kernel and authorization model, not create a role-specific agent or grant permissions.
+- Commit [`760bcb2`](https://github.com/ldc902/AI-ecosystem/commit/760bcb23e784efb953c553c8b42bdc2e6a889bdf) separates the universal operating contract from the orchestrator's task-conditional commercial extension, and updates the corresponding regression test.
+- No external provider action, application, message, purchase, payment, spending, publication or deployment was performed.
+- No active customer, accepted deliverable, approved milestone or reconciled payment is verified. Revenue remains unverified.
+- The next implementation target is the reusable end-to-end value-delivery loop across multiple routes: evidence-backed offer qualification, capability-aware creation, artifact validation, authorized buyer/channel engagement, fulfilment and acceptance, invoicing, and provider-reconciled receipt. Each stage must retain its evidence and must not bypass owner approval or the existing authorization model.
 
-This audit updates evidence only; it does not assert production readiness, an active customer, an awarded contract, or received revenue.
+This audit records a general-purpose commercial execution direction and makes no production-readiness, live-customer, received-revenue or deployment claim.
