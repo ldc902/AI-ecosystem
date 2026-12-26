@@ -970,7 +970,7 @@ def build_agent_execution_budget(execution_plan: dict | None) -> dict:
     work_units = raw_work_units if isinstance(raw_work_units, list) else []
     source = str(record.get("source") or "").strip().casefold()
     goal = str(record.get("goal") or "")
-    goal_word_count = len(re.findall(r"\\b[\\w'-]+\\b", goal))
+    goal_word_count = len(re.findall(r"\b[\w'-]+\b", goal))
     criterion_count = min(MAX_EXECUTION_ACCEPTANCE_CRITERIA, len(acceptance_criteria))
     work_unit_count = min(MAX_TASK_PLAN_WORK_UNITS, len(work_units))
 
