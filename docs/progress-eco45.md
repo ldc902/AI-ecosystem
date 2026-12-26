@@ -1,0 +1,77 @@
+# AI Ecosystem — eco45 progress
+
+**Updated:** 2026-12-26  
+**Branch:** \`eco45\`  
+**Base:** \`main\` (the branch was based on the current main head when this work was started).
+
+## Mission
+
+Build a commercially useful AI ecosystem in which every agent is general-purpose, independently capable, able to plan before acting, and able to produce real deliverables using tools and services actually connected to the workspace. Agents should retain session/workflow context, pass useful context through connected workflow links, and create bounded child agents when that materially helps. Independent and connected agents must coexist, with unsupervised and supervised modes remaining distinct.
+
+Capability labels are routing hints rather than role limits. A missing connector, provider credential, runtime, or authorization must be reported precisely; plans or discovered APIs must not be represented as completed actions.
+
+## Executable capabilities in the current eco45 implementation
+
+### Create and edit images
+
+The OpenAI Images integration supports still-image generation and now exposes \`edit_workspace_image\` as a first-class, task-scoped action.
+
+- The agent finds an existing binary image with \`list_workspace_assets\` and supplies its exact asset ID.
+- The edit adapter submits a PNG, JPEG, or WebP file to OpenAI's official image-edits endpoint using multipart upload.
+- The returned image binary is validated and saved as a new shared workspace asset. The source image is never overwritten.
+- The tool is available only for an explicit user edit request, an eligible configured OpenAI provider, and the existing per-agent native-operation grant.
+- The request is audited before dispatch. When a request may have been accepted but cannot be confirmed, the action is recorded as \`outcome_unknown\` to prevent automatic billable retries.
+- The existing image-generation budget also bounds edits. No schema migration or new provider credential is introduced; provider usage may be billable.
+
+The initial implementation supports whole-image edits, not masks, inpainting, multiple-source composition, layers, or pixel-level local editing.
+
+### Generate short video and assemble multi-scene films
+
+The branch supports short MP4 generation through the configured fal.ai integration. It also exposes \`assemble_workspace_film\`, which uses stored MP4 scene assets, an optional stored soundtrack, and the isolated FFmpeg worker to create a new H.264 MP4 asset.
+
+- 2–12 stored MP4 scene assets are supplied in final playback order.
+- Scenes are normalized to supported frame rates and 720p/1080p dimensions, then joined with hard cuts.
+- Source clips and soundtrack remain unchanged. The new output is validated and saved to shared Assets.
+- The worker has no network access and applies bounded file sizes, duration, execution time, and an unprivileged FFmpeg process.
+- Assembly is distinct from short text-to-video generation.
+
+This is sequential clip assembly, not a complete nonlinear editor: transitions, precision trimming, source-audio retention, overlays, subtitles, compositing, colour grading, and advanced sound mixing are not claimed.
+
+## Existing foundations confirmed in eco45
+
+- **Universal agent:** shared execution principles cover analysis, feasibility evaluation, planning, strategy, tool discovery, action, verification, broad task scope, and precise blocker reporting.
+- **Planning and tool routing:** tasks are mapped against live tool schemas and operation permissions rather than being restricted by specialty labels.
+- **Memory and workflows:** agent/session memory, workflow memory, resumable execution, checkpoints, connected workflow handoffs, and bounded child-agent creation exist in the backend.
+- **Software and products:** agents have private/shared repository operations, workspace product files, sandboxed build/check operations, Git and GitHub delivery paths.
+- **External tools:** native provider services, MCP discovery/connection, OpenAPI discovery/connection, and per-agent grants contribute to the live tool inventory.
+- **Media:** OpenAI still images/GIFs, fal.ai short MP4 generation, image editing, and local multi-clip assembly are separate executable paths.
+- **Commercial foundations:** opportunity discovery, business-model analysis, product validation, prospect/channel tracking, income ledger, and payment-event reconciliation are present.
+- **Communications and browser:** email and public-browser integrations exist. Their actual availability depends on credentials, grants, task intent and runtime configuration; browser access is not unrestricted desktop control.
+
+## Remaining capability work
+
+1. **Full video editing:** add source-footage trimming, clip-level in/out points, transitions, titles, overlays, subtitles, compositing, colour grading, and richer audio mixing.
+2. **Image-editing depth:** add masks/inpainting, multiple source images, and revision history after provider input validation and runtime tests support them.
+3. **Computer use:** implement and validate sandboxed computer interaction beyond public-page browser operations; do not imply unrestricted host desktop access.
+4. **Build-anything loop:** strengthen the full product lifecycle: inspect source, implement, test, repair, package, version, deploy when authorized, and verify the deployed result.
+5. **Operational readiness:** run provider preflights, supervised review/revision, multi-agent handoffs, long-run recovery and budget checks, production security, backup and restore validation.
+6. **Revenue evidence:** prove a product or service can be delivered to a real buyer and independently verify payment receipt. Forecasts, offers, invoices, or API acceptance alone are not revenue proof.
+
+## Validation added for image editing
+
+- OpenAI media tests cover multipart endpoint selection, request data, safe filenames, response parsing, rejected source types/formats, and file-size limits.
+- Native service tests verify image-edit registration and operation permission.
+- Orchestrator tests check explicit user intent, negation blocking, audited dispatch, derivative asset creation, and preservation of the original image.
+- Universal-agent tests confirm that editing an existing saved image is included in the shared agent contract.
+
+Run the focused backend suite from \`backend/\`:
+
+\`\`\`bash
+pytest tests/test_openai_media.py tests/test_universal_agent.py tests/test_native_services.py tests/test_integration_permissions.py tests/test_orchestrator.py
+\`\`\`
+
+The provider request is mocked in tests. These tests do not make a paid OpenAI request or prove that a production OpenAI credential is enabled. The film assembler also has existing tests in \`tests/test_media_editing.py\` and orchestration-level tests.
+
+## Documentation housekeeping
+
+The \`eco45\` branch had no \`docs/\` directory when reviewed. The current main-branch owner directive has therefore been restored verbatim at \`docs/direct-instructions-from-the-owner.md\`. There were no older branch-local progress records to delete. This file is the single maintained \`eco45\` status record.

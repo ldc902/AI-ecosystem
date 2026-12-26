@@ -137,7 +137,7 @@ from app.financial_analysis import (
     compare_investment_scenarios,
 )
 from app.openai_media import (
-    DEFAULT_IMAGE_MODEL, IMAGE_MODELS, generate_openai_images,
+    DEFAULT_IMAGE_MODEL, IMAGE_MODELS, edit_openai_image, generate_openai_images,
     supports_openai_image_generation,
 )
 from app.fal_video import (
@@ -813,6 +813,10 @@ def _render_delegation_acceptance_assessment(assessment: dict) -> str:
 
 
 _TASK_SCOPED_NATIVE_GENERATION_INTENTS = {
+    "edit_workspace_image": {
+        "name": "edit_image",
+        "description": ("Edit modify retouch enhance or transform an existing image photo picture or artwork."),
+    },
     "generate_workspace_image": {
         "name": "generate_image",
         "description": (
@@ -837,6 +841,9 @@ _TASK_SCOPED_NATIVE_GENERATION_INTENTS = {
 
 
 _NATIVE_GENERATION_NEGATION_TERMS = {
+    "edit_workspace_image": (
+        r"images?", r"pictures?", r"photos?", r"backgrounds?", r"artworks?",
+    ),
     "generate_workspace_image": (
         r"images?", r"pictures?", r"photos?", r"logos?", r"illustrations?",
         r"artworks?", r"graphics?", r"posters?", r"thumbnails?", r"drawings?",
@@ -1138,6 +1145,7 @@ _AGENT_CAPABILITY_TOOL_GROUPS = (
         "Image, animation and video creation",
         frozenset({
             "generate_workspace_image",
+            "edit_workspace_image",
             "generate_workspace_animation",
             "generate_workspace_video",
             "generate_image",
@@ -7500,6 +7508,51 @@ class AgentOrchestrator:
                     available_tools.append({
                         "type": "function",
                         "function": {
+                            "name": "edit_workspace_image",
+                            "description": (
+                                "Edit, retouch, enhance, or transform an existing PNG, JPEG, or WebP image saved in the shared workspace Assets collection using the configured official OpenAI Images API. "
+                                "First call list_workspace_assets to find a binary image and use its exact asset ID as source_asset_id. "
+                                "The source asset is never overwritten; the edited image is saved as a new shared asset. "
+                                "Only call this when the current user task explicitly asks to edit an existing image. This is a billable provider operation."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "source_asset_id": {
+                                        "type": "string", "minLength": 1, "maxLength": 36,
+                                        "description": "Exact ID of an existing binary PNG, JPEG, or WebP image returned by list_workspace_assets.",
+                                    },
+                                    "prompt": {
+                                        "type": "string", "minLength": 1, "maxLength": 32000,
+                                        "description": "Describe the requested changes and any visual details that must remain unchanged.",
+                                    },
+                                    "model": {
+                                        "type": "string", "enum": list(IMAGE_MODELS),
+                                        "default": DEFAULT_IMAGE_MODEL,
+                                    },
+                                    "size": {
+                                        "type": "string",
+                                        "enum": ["auto", "1024x1024", "1536x1024", "1024x1536"],
+                                        "default": "auto",
+                                    },
+                                    "quality": {
+                                        "type": "string", "enum": ["low", "medium", "high"],
+                                        "default": "high",
+                                    },
+                                    "output_format": {
+                                        "type": "string", "enum": ["png", "webp", "jpeg"],
+                                        "default": "png",
+                                    },
+                                },
+                                "required": ["source_asset_id", "prompt"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    })
+
+                    available_tools.append({
+                        "type": "function",
+                        "function": {
                             "name": "generate_workspace_animation",
                             "description": (
                                 "Generate a short animated GIF from a text prompt using the workspace's configured OpenAI Images API. "
@@ -12142,6 +12195,145 @@ class AgentOrchestrator:
                                                         "The fal.ai request may have been accepted or the job may still exist. "
                                                         "Inspect provider job history before retrying; the runtime did not automatically repeat it."
                                                     )
+                                        elif tool_name == "edit_workspace_image":
+                                            task_for_image_edit = explicit_user_task_text
+                                            edit_intent_allowed = _native_generation_tool_intent_allowed(
+                                                "edit_workspace_image",
+                                                task_for_image_edit,
+                                            )
+                                            source_asset_id = str(arguments.get("source_asset_id") or "").strip()
+                                            source_asset = (
+                                                await session.get(WorkspaceAsset, source_asset_id)
+                                                if source_asset_id else None
+                                            )
+                                            if not edit_intent_allowed:
+                                                tool_result = {
+                                                    "blocked": True,
+                                                    "message": "The current workflow query does not explicitly request editing an existing image. No image was edited.",
+                                                }
+                                                await record_product_action(
+                                                    tool_name, tool_name,
+                                                    {"source_asset_id": source_asset_id, "prompt": str(arguments.get("prompt") or "")[:1000]},
+                                                    "blocked",
+                                                    json.dumps(tool_result, ensure_ascii=False),
+                                                    "Image editing was not directly requested by the workflow query.",
+                                                    integration_id="openai-image-generator",
+                                                    integration_name="OpenAI GPT Image",
+                                                    path="/v1/images/edits",
+                                                )
+                                            elif image_provider is None or not supports_openai_image_generation(image_provider):
+                                                tool_result = {
+                                                    "error": "Native OpenAI image editing is unavailable because no eligible official OpenAI API credential is configured. Search the MCP Registry for another suitable image-editing service."
+                                                }
+                                            elif source_asset is None or not source_asset.data:
+                                                tool_result = {
+                                                    "error": "The source image asset was not found or has no stored binary data. Call list_workspace_assets and choose a binary image asset ID."
+                                                }
+                                            elif str(source_asset.mime_type or "").split(";", 1)[0].strip().lower() not in {"image/png", "image/jpeg", "image/webp"}:
+                                                tool_result = {
+                                                    "error": "The selected asset is not a supported PNG, JPEG, or WebP image. Choose a compatible image from list_workspace_assets."
+                                                }
+                                            elif generated_image_count >= 4:
+                                                tool_result = {
+                                                    "error": "This agent has reached its limit of four generated or edited images for this workflow step."
+                                                }
+                                            else:
+                                                edit_arguments = {
+                                                    "source_asset_id": source_asset.id,
+                                                    "model": str(arguments.get("model") or DEFAULT_IMAGE_MODEL),
+                                                    "size": str(arguments.get("size") or "auto"),
+                                                    "quality": str(arguments.get("quality") or "high"),
+                                                    "output_format": str(arguments.get("output_format") or "png"),
+                                                    "prompt": str(arguments.get("prompt") or "")[:1200],
+                                                }
+                                                edit_action = AgentToolAction(
+                                                    id=str(uuid4()),
+                                                    run_id=run.id,
+                                                    agent_id=agent.id,
+                                                    agent_name=agent.name,
+                                                    integration_id="openai-image-generator",
+                                                    integration_name="OpenAI GPT Image",
+                                                    tool_name=tool_name,
+                                                    operation_id=tool_name,
+                                                    http_method="POST",
+                                                    path="/v1/images/edits",
+                                                    arguments=edit_arguments,
+                                                    status="started",
+                                                )
+                                                session.add(edit_action)
+                                                await persist_external_action_start(edit_action)
+                                                try:
+                                                    edited_assets = await edit_openai_image(
+                                                        str(image_provider.api_key or ""),
+                                                        str(arguments.get("prompt") or ""),
+                                                        source_asset.data,
+                                                        source_asset.name,
+                                                        source_asset.mime_type,
+                                                        model=edit_arguments["model"],
+                                                        size=edit_arguments["size"],
+                                                        quality=edit_arguments["quality"],
+                                                        output_format=edit_arguments["output_format"],
+                                                        safety_identifier=hashlib.sha256(
+                                                            ("ai-ecosystem-agent:" + agent.id).encode("utf-8")
+                                                        ).hexdigest(),
+                                                    )
+                                                    saved_assets = []
+                                                    for media in edited_assets:
+                                                        asset_id = str(uuid4())
+                                                        asset = WorkspaceAsset(
+                                                            id=asset_id,
+                                                            name=media["name"],
+                                                            mime_type=media["mime_type"],
+                                                            data=media["data"],
+                                                            size_bytes=media["size_bytes"],
+                                                            run_id=run.id,
+                                                            agent_id=agent.id,
+                                                            agent_name=agent.name,
+                                                            integration_name="OpenAI GPT Image Edit",
+                                                        )
+                                                        session.add(asset)
+                                                        saved_assets.append({
+                                                            "id": asset_id,
+                                                            "name": media["name"],
+                                                            "mime_type": media["mime_type"],
+                                                            "size_bytes": media["size_bytes"],
+                                                            "content_endpoint": f"/api/v1/assets/{asset_id}/content",
+                                                            "revised_prompt": media.get("revised_prompt") or None,
+                                                            "source_asset_id": source_asset.id,
+                                                        })
+                                                    await session.flush()
+                                                    generated_image_count += len(saved_assets)
+                                                    tool_result = {
+                                                        "status": "saved",
+                                                        "message": "Image editing succeeded. The edited binary asset was saved as a new shared asset; the source image remains unchanged.",
+                                                        "model": edit_arguments["model"],
+                                                        "source_asset_id": source_asset.id,
+                                                        "assets": saved_assets,
+                                                    }
+                                                    edit_action.status = "executed"
+                                                    edit_action.result = json.dumps(tool_result, ensure_ascii=False, default=str)[:48_000]
+                                                    edit_action.completed_at = datetime.now(timezone.utc)
+                                                    await persist_external_action_result()
+                                                    research_notes.append(
+                                                        f"Edited workspace image asset {source_asset.id} and saved {len(saved_assets)} derivative asset(s) with {edit_arguments['model']}."
+                                                    )
+                                                except RunExecutionLeaseLost:
+                                                    raise
+                                                except Exception as edit_error:
+                                                    error_message = str(edit_error)[:1000]
+                                                    tool_result = {
+                                                        "error": error_message,
+                                                        "message": "OpenAI image editing failed. The source asset was not overwritten; inspect provider request history before retrying if the request outcome is uncertain.",
+                                                        "status": "outcome_unknown",
+                                                    }
+                                                    edit_action.status = "outcome_unknown"
+                                                    edit_action.error = (
+                                                        "The OpenAI image-edit request or asset import failed after dispatch; a derivative may exist. Inspect provider request history before retrying. "
+                                                        + error_message
+                                                    )[:1000]
+                                                    edit_action.result = json.dumps(tool_result, ensure_ascii=False, default=str)[:48_000]
+                                                    edit_action.completed_at = datetime.now(timezone.utc)
+                                                    await persist_external_action_result()
                                         elif tool_name in {"generate_workspace_image", "generate_workspace_animation"}:
                                             is_animation_tool = tool_name == "generate_workspace_animation"
                                             task_for_image = str(run.prompt or "") + "\n" + actual_prompt

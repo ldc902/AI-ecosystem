@@ -391,3 +391,12 @@ def test_external_connection_contract_only_appears_for_connection_intent():
         allow_auto_spawn=False,
     )
     assert "External integration and connection contract" not in unrelated_contract
+
+
+def test_universal_media_contract_includes_source_preserving_image_edits():
+    contract = build_universal_agent_contract(
+        "Edit the existing product photo and keep the original.",
+        allow_auto_spawn=False,
+    )
+    assert "edit_workspace_image" in contract
+    assert "never overwrites the source" in contract

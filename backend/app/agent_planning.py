@@ -1136,6 +1136,10 @@ _WORK_UNIT_TOOL_INTENT_PROFILES = {
     "publish_product": (
         "publish product", "deploy product", "release application",
     ),
+    "edit_workspace_image": (
+        "edit image", "edit photo", "edit picture", "modify image", "retouch image",
+        "retouch photo", "image editing", "photo editing", "change image background",
+    ),
     "generate_workspace_image": (
         "generate image", "create image", "illustration", "logo",
         "visual asset", "sprite", "texture", "cover art", "image asset",

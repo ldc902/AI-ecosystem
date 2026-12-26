@@ -7,6 +7,7 @@ import pytest
 
 from app.openai_media import (
     DEFAULT_IMAGE_MODEL,
+    edit_openai_image,
     generate_openai_images,
     supports_openai_image_generation,
 )
@@ -217,3 +218,88 @@ def test_animated_gif_requires_supported_model_and_frame_bounds(monkeypatch):
             output_format="gif", frame_count=1,
         ))
 
+
+
+def test_edit_openai_image_uses_official_multipart_endpoint_and_returns_a_derivative(monkeypatch):
+    captured = {}
+    payload = {
+        "data": [{
+            "b64_json": base64.b64encode(PNG_BYTES).decode("ascii"),
+            "revised_prompt": "Keep the product shape; use a neutral background.",
+        }]
+    }
+
+    class FakeResponse:
+        status_code = 200
+        headers = {"content-type": "application/json"}
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def aiter_bytes(self):
+            yield json.dumps(payload).encode("utf-8")
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            captured["client_kwargs"] = kwargs
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        def stream(self, method, url, headers=None, data=None, files=None):
+            captured.update({"method": method, "url": url, "headers": headers, "data": data, "files": files})
+            return FakeResponse()
+
+    monkeypatch.setattr("app.openai_media.httpx.AsyncClient", FakeClient)
+    assets = asyncio.run(edit_openai_image(
+        "test-secret",
+        "Replace the background with a clean studio backdrop; preserve the product.",
+        PNG_BYTES,
+        "../../original product.png",
+        "image/png",
+        size="1024x1024",
+        quality="high",
+        output_format="png",
+        safety_identifier="b" * 64,
+    ))
+    assert captured["method"] == "POST"
+    assert captured["url"] == "https://api.openai.com/v1/images/edits"
+    assert captured["headers"]["Authorization"] == "Bearer test-secret"
+    assert captured["data"]["model"] == DEFAULT_IMAGE_MODEL
+    assert captured["data"]["n"] == 1
+    filename, image_bytes, mime_type = captured["files"]["image"]
+    assert filename == "original-product.png"
+    assert image_bytes == PNG_BYTES
+    assert mime_type == "image/png"
+    assert len(assets) == 1
+    assert assets[0]["data"] == PNG_BYTES
+    assert assets[0]["mime_type"] == "image/png"
+    assert assets[0]["revised_prompt"].startswith("Keep the product shape")
+
+
+@pytest.mark.parametrize(("image", "mime_type", "output_format"), [
+    (b"not-an-image", "image/png", "png"),
+    (PNG_BYTES, "image/svg+xml", "png"),
+    (PNG_BYTES, "image/png", "gif"),
+    (PNG_BYTES, "image/png", "bmp"),
+])
+def test_edit_openai_image_rejects_unsupported_inputs_before_network(image, mime_type, output_format, monkeypatch):
+    def network_must_not_run(*args, **kwargs):
+        raise AssertionError("The API must not be called for invalid image-edit inputs.")
+    monkeypatch.setattr("app.openai_media.httpx.AsyncClient", network_must_not_run)
+    with pytest.raises(ValueError):
+        asyncio.run(edit_openai_image("key", "Make the background white.", image, "source.png", mime_type, output_format=output_format))
+
+
+def test_edit_openai_image_rejects_oversized_source_before_network(monkeypatch):
+    def network_must_not_run(*args, **kwargs):
+        raise AssertionError("The API must not be called for oversized source images.")
+    monkeypatch.setattr("app.openai_media.httpx.AsyncClient", network_must_not_run)
+    with pytest.raises(ValueError, match="24 MB"):
+        asyncio.run(edit_openai_image("key", "Retouch this photo.", b"x" * (24_000_001), "source.png", "image/png"))

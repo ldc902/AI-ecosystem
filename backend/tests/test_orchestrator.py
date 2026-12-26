@@ -16079,3 +16079,170 @@ def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_ro
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_native_image_edit_requires_direct_user_intent_and_rejects_negated_requests():
+    assert _native_generation_tool_intent_allowed(
+        "edit_workspace_image",
+        "Please edit the existing product photo and replace its background.",
+    )
+    assert not _native_generation_tool_intent_allowed(
+        "edit_workspace_image",
+        "Explain how product photos are usually edited.",
+    )
+    assert not _native_generation_tool_intent_allowed(
+        "edit_workspace_image",
+        "Please do not edit the product photo.",
+    )
+
+
+def test_agent_edits_existing_workspace_image_and_preserves_original_asset(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        source_bytes = b"\x89PNG\r\n\x1a\noriginal-test-image"
+        edited_bytes = b"\x89PNG\r\n\x1a\nedited-test-image"
+        agent = Agent(
+            id="image-edit-agent",
+            name="Image editor",
+            role="Visual designer",
+            query="Please edit the existing product photo to replace its background with a white studio background while preserving the product.",
+            model="stub/test-model",
+            system_prompt="You are a capable visual editor.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        openai_provider = Provider(
+            id="openai-provider",
+            provider_type="openai",
+            name="OpenAI",
+            api_base="https://api.openai.com/v1",
+            api_key_encrypted="encrypted-test-key",
+            enabled=True,
+        )
+        source_asset = WorkspaceAsset(
+            id="source-image-asset",
+            name="original-product.png",
+            mime_type="image/png",
+            data=source_bytes,
+            size_bytes=len(source_bytes),
+            agent_name="Uploader",
+            integration_name="Workspace upload",
+        )
+
+        class ImageEditLLM(VerifiedTestLLMMixin):
+            def __init__(self):
+                self.tools = []
+                self.turn = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.tools = kwargs["tools"]
+                names = {item["function"]["name"] for item in self.tools}
+                assert "edit_workspace_image" in names
+                if self.turn == 0:
+                    self.turn += 1
+                    call = {
+                        "id": "edit-image-call-1",
+                        "name": "edit_workspace_image",
+                        "arguments": json.dumps({
+                            "source_asset_id": "source-image-asset",
+                            "prompt": "Replace the background with a clean white studio backdrop; preserve the product's shape, color, and label.",
+                            "size": "1024x1024",
+                            "quality": "high",
+                            "output_format": "png",
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {"name": call["name"], "arguments": call["arguments"]},
+                            }],
+                        },
+                    }
+                return {
+                    "tool_calls": [],
+                    "content": "The product photo was edited and saved as a new asset. The original remains unchanged.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "The product photo was edited and saved as a new asset. The original remains unchanged.",
+                    },
+                }
+
+        async def fake_edit(api_key, prompt, image, filename, mime_type, **kwargs):
+            async with sessions() as audit_session:
+                action = await audit_session.scalar(
+                    select(AgentToolAction).where(
+                        AgentToolAction.integration_id == "openai-image-generator",
+                        AgentToolAction.operation_id == "edit_workspace_image",
+                    )
+                )
+                assert action is not None and action.status == "started"
+                assert action.completed_at is None
+            assert api_key == "decrypted-openai-key"
+            assert image == source_bytes
+            assert filename == "original-product.png"
+            assert mime_type == "image/png"
+            assert "white studio backdrop" in prompt
+            return [{
+                "name": "edited-product.png",
+                "mime_type": "image/png",
+                "data": edited_bytes,
+                "size_bytes": len(edited_bytes),
+                "revised_prompt": "A preserved product on a clean studio background.",
+                "model": "gpt-image-2.6-flare",
+            }]
+
+        monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda value: "decrypted-openai-key")
+        monkeypatch.setattr("app.orchestrator.edit_openai_image", fake_edit)
+        llm = ImageEditLLM()
+        async with sessions() as session:
+            session.add_all([agent, openai_provider, source_asset])
+            _grant_native_plugin_actions(
+                session,
+                agent_id=agent.id,
+                integration_id="openai-image-generator",
+                name="OpenAI GPT Image",
+                base_url="https://api.openai.com/v1",
+                operation_ids=[
+                    "generate_workspace_image",
+                    "generate_workspace_animation",
+                    "edit_workspace_image",
+                ],
+            )
+            session.add(_test_stub_model_provider())
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+            assert run.status == "completed"
+            assert "edited and saved" in run.result.lower()
+            asset_rows = list((await session.scalars(
+                select(WorkspaceAsset).order_by(WorkspaceAsset.id.asc())
+            )).all())
+            assert len(asset_rows) == 2
+            original = next(item for item in asset_rows if item.id == "source-image-asset")
+            derivative = next(item for item in asset_rows if item.id != "source-image-asset")
+            assert original.data == source_bytes
+            assert original.name == "original-product.png"
+            assert derivative.data == edited_bytes
+            assert derivative.name == "edited-product.png"
+            assert derivative.mime_type == "image/png"
+            assert derivative.integration_name == "OpenAI GPT Image Edit"
+            action = await session.scalar(
+                select(AgentToolAction).where(AgentToolAction.operation_id == "edit_workspace_image")
+            )
+            assert action is not None
+            assert action.status == "executed"
+            assert action.path == "/v1/images/edits"
+        await engine.dispose()
+
+    asyncio.run(scenario())
