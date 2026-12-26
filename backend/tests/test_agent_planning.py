@@ -32,6 +32,23 @@ def test_agent_execution_budget_preserves_defaults_for_a_simple_fallback_task():
     assert budget["max_external_tool_calls"] == 12
 
 
+def test_agent_execution_budget_scales_for_long_fallback_task_briefs():
+    from app.agent_planning import build_agent_execution_budget
+
+    plan = {
+        "source": "kernel_fallback",
+        "goal": "deliver " * 240,
+        "acceptance_criteria": ["Complete the requested task."],
+        "work_units": [],
+    }
+    budget = build_agent_execution_budget(plan)
+
+    assert budget["goal_word_count"] == 240
+    assert budget["complexity_units"] == 2
+    assert budget["max_tool_turns"] == 16
+    assert budget["max_external_tool_calls"] == 24
+
+
 def test_agent_execution_budget_scales_for_multi_deliverable_model_plans():
     from app.agent_planning import build_agent_execution_budget
 
