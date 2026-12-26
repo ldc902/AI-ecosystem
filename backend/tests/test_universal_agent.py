@@ -248,6 +248,10 @@ def test_market_assessments_route_to_research_tools_but_explanations_do_not():
         "Analyze the competitive landscape of battery recycling.",
         "Evaluate market conditions across battery recycling companies.",
         "Prepare a market assessment for the industrial robotics sector.",
+        "Estimate target customer segments and market demand.",
+        "Quantify the addressable market for battery storage.",
+        "Size the industrial robotics market.",
+        "Forecast demand across the electric vehicle charging market.",
     )
     for task in market_assessment_tasks:
         assert task_requires_tool_execution(task) is True, task
@@ -255,6 +259,7 @@ def test_market_assessments_route_to_research_tools_but_explanations_do_not():
 
     explanatory_requests = (
         "Explain how to assess the battery recycling market.",
+        "Explain how to estimate target customer segments and market demand.",
         "Describe common methods for industry analysis.",
         "Explain what a competitive landscape assessment contains.",
     )

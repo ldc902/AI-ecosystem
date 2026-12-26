@@ -8553,7 +8553,7 @@ def test_parent_synthesizes_specialist_assignments_and_results_without_tools():
             assert aggregations[0].status == "completed"
             assert aggregations[0].execution_plan["kind"] == "delegation_acceptance_assessment"
             assert aggregations[0].execution_plan["status"] == "assessed"
-            assert aggregations[0].execution_plan["criteria_count"] == 2, aggregations[0].execution_plan
+            assert aggregations[0].execution_plan["criteria_count"] == 2
             assert aggregations[0].execution_plan["verified_count"] == 2
             assert all(
                 criterion["status"] == "met"
