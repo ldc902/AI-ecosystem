@@ -528,3 +528,42 @@ def test_all_agent_task_preflight_rejects_negative_or_out_of_range_offsets():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+
+def test_all_agent_task_preflight_isolates_unexpected_agent_errors(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        called = []
+
+        async def run_one(session, *, agent_id=None, task=None, llm_service=None):
+            called.append(agent_id)
+            if agent_id == "agent-b":
+                raise RuntimeError("private provider diagnostic detail")
+            return {"status": "passed", "agent_id": agent_id}
+
+        monkeypatch.setattr(agent_task_preflight, "run_agent_task_preflight", run_one)
+        async with sessions() as session:
+            for agent_id in ("agent-c", "agent-a", "agent-b"):
+                agent = _agent()
+                agent.id = agent_id
+                agent.name = agent_id
+                session.add(agent)
+            await session.commit()
+
+            result = await agent_task_preflight.run_all_agents_task_preflight(session)
+
+            assert result["status"] == "partial"
+            assert result["selected_agent_count"] == 3
+            assert result["passed_agent_count"] == 2
+            assert result["failed_agent_count"] == 1
+            assert called == ["agent-a", "agent-b", "agent-c"]
+            failed = next(item for item in result["results"] if item["agent_id"] == "agent-b")
+            assert failed["code"] == "agent_task_preflight_internal_error"
+            assert failed["error_type"] == "RuntimeError"
+            assert "private provider diagnostic detail" not in str(result)
+        await engine.dispose()
+
+    asyncio.run(scenario())

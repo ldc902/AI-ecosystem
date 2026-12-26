@@ -1300,6 +1300,448 @@ class WorkspaceProductDetailOut(WorkspaceProductSummaryOut):
     files: dict[str, str]
 
 
+class WorkspaceProductValidationEvidenceIn(BaseModel):
+    event_type: Literal[
+        "problem_interview",
+        "prototype_demo",
+        "pricing_feedback",
+        "pilot_interest",
+        "pilot_proposal",
+        "delivery_feedback",
+    ]
+    outcome: Literal["positive", "neutral", "negative", "inconclusive"]
+    buyer_segment: str = Field(min_length=2, max_length=200)
+    buyer_count: int = Field(ge=1, le=1000)
+    evidence_note: str = Field(min_length=20, max_length=2000)
+    evidence_url: str | None = Field(default=None, max_length=2000)
+    occurred_at: datetime | None = None
+    owner_confirmed: bool
+
+    @field_validator("buyer_segment")
+    @classmethod
+    def clean_validation_buyer_segment(cls, value: str) -> str:
+        return _clean_text(value, "Buyer segment", 2)
+
+    @field_validator("evidence_note")
+    @classmethod
+    def clean_validation_evidence_note(cls, value: str) -> str:
+        return _clean_text(value, "Validation evidence note", 20)
+
+    @field_validator("evidence_url")
+    @classmethod
+    def validate_public_validation_evidence_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        try:
+            parsed = urlsplit(cleaned)
+            hostname = (parsed.hostname or "").rstrip(".").casefold()
+            port = parsed.port
+        except ValueError as exc:
+            raise ValueError("Evidence URL must be a valid public HTTPS URL.") from exc
+        if (
+            parsed.scheme != "https"
+            or not hostname
+            or parsed.username
+            or parsed.password
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(
+                "Evidence URL must use public HTTPS without credentials, query parameters or fragments."
+            )
+        if hostname == "localhost" or hostname.endswith((".localhost", ".local", ".internal")):
+            raise ValueError("Private or local evidence URLs are not accepted.")
+        try:
+            address = ipaddress.ip_address(hostname)
+        except ValueError:
+            address = None
+        if address is not None and (
+            address.is_private or address.is_loopback or address.is_link_local
+            or address.is_multicast or address.is_reserved or address.is_unspecified
+        ):
+            raise ValueError("Private or non-public evidence IP addresses are not accepted.")
+        if port is not None and not 1 <= port <= 65535:
+            raise ValueError("Evidence URL contains an invalid port.")
+        return cleaned
+
+    @field_validator("occurred_at")
+    @classmethod
+    def normalize_validation_occurred_at(cls, value: datetime | None) -> datetime | None:
+        if value is None:
+            return None
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Evidence occurrence time must include a timezone.")
+        return value.astimezone(timezone.utc)
+
+
+class WorkspaceProductValidationEvidenceOut(BaseModel):
+    id: str
+    product_id: str
+    event_type: str
+    outcome: str
+    buyer_segment: str
+    buyer_count: int
+    evidence_note: str
+    evidence_url: str | None
+    occurred_at: datetime
+    recorded_at: datetime
+    owner_confirmed: bool
+    event_source: str
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class WorkspaceProductChannelPerformanceSnapshotIn(BaseModel):
+    plan_id: str = Field(min_length=16, max_length=16, pattern=r"^[0-9a-f]{16}$")
+    measurement_reference: str = Field(min_length=2, max_length=120)
+    channel_id: Literal[
+        "search_content", "communities", "marketplaces", "partnerships", "referrals",
+        "direct_sales", "paid_acquisition", "integrations", "launch_platforms",
+    ]
+    observed_at: datetime
+    impressions: int | None = Field(default=None, ge=0, le=1_000_000_000)
+    visits: int | None = Field(default=None, ge=0, le=1_000_000_000)
+    qualified_leads: int | None = Field(default=None, ge=0, le=1_000_000_000)
+    trials: int | None = Field(default=None, ge=0, le=1_000_000_000)
+    reported_sales: int | None = Field(default=None, ge=0, le=1_000_000_000)
+    spend_amount: Decimal | None = Field(default=None, ge=Decimal("0"), max_digits=24, decimal_places=6)
+    spend_currency: str | None = Field(default=None, min_length=3, max_length=3)
+    evidence_note: str = Field(min_length=20, max_length=2000)
+    evidence_url: str | None = Field(default=None, max_length=2000)
+    owner_confirmed: bool
+
+    @model_validator(mode="after")
+    def require_at_least_one_reported_metric(self):
+        metrics = (
+            self.impressions, self.visits, self.qualified_leads,
+            self.trials, self.reported_sales, self.spend_amount,
+        )
+        if all(value is None for value in metrics):
+            raise ValueError("Provide at least one measured funnel metric or spend observation.")
+        return self
+
+    @field_validator("measurement_reference", "evidence_note")
+    @classmethod
+    def clean_channel_measurement_text(cls, value: str, info) -> str:
+        minimum = 2 if info.field_name == "measurement_reference" else 20
+        cleaned = _clean_text(value, info.field_name.replace("_", " ").title(), minimum)
+        if any(ord(char) < 32 for char in cleaned):
+            raise ValueError(f"{info.field_name.replace('_', ' ').title()} cannot contain control characters.")
+        if info.field_name == "evidence_note" and (
+            re.search(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b", cleaned)
+            or re.search(r"(?:\+?\d[\d .()/-]{6,}\d)", cleaned)
+        ):
+            raise ValueError("Use anonymised evidence notes; do not store buyer contact details.")
+        return cleaned
+
+    @field_validator("observed_at")
+    @classmethod
+    def channel_measurement_has_timezone(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Channel measurement time must include a timezone.")
+        return value.astimezone(timezone.utc)
+
+    @field_validator("spend_currency")
+    @classmethod
+    def normalize_channel_spend_currency(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().upper()
+        if len(cleaned) != 3 or not cleaned.isalpha():
+            raise ValueError("Spend currency must be a three-letter currency code.")
+        return cleaned
+
+    @field_validator("evidence_url")
+    @classmethod
+    def validate_channel_evidence_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        try:
+            parsed = urlsplit(cleaned)
+            hostname = (parsed.hostname or "").rstrip(".").casefold()
+            _ = parsed.port
+        except ValueError as exc:
+            raise ValueError("Evidence URL must be a safe public HTTPS URL.") from exc
+        if (
+            parsed.scheme != "https" or not hostname or parsed.username or parsed.password
+            or parsed.query or parsed.fragment or hostname == "localhost"
+            or hostname.endswith((".localhost", ".local", ".internal"))
+        ):
+            raise ValueError("Evidence URL must use public HTTPS without credentials, query strings or fragments.")
+        try:
+            address = ipaddress.ip_address(hostname)
+        except ValueError:
+            address = None
+        if address is not None and (
+            address.is_private or address.is_loopback or address.is_link_local
+            or address.is_multicast or address.is_reserved or address.is_unspecified
+        ):
+            raise ValueError("Private or non-public evidence IP addresses are not accepted.")
+        return cleaned
+
+    @model_validator(mode="after")
+    def channel_spend_requires_currency_pair(self):
+        if (self.spend_amount is None) != (self.spend_currency is None):
+            raise ValueError("Provide both spend_amount and spend_currency, or leave both unknown.")
+        return self
+
+
+class WorkspaceProductChannelPerformanceSnapshotOut(BaseModel):
+    id: str
+    product_id: str
+    plan_id: str
+    measurement_reference: str
+    channel_id: str
+    observed_at: datetime
+    impressions: int
+    visits: int
+    qualified_leads: int
+    trials: int
+    reported_sales: int
+    spend_amount: Decimal | None
+    spend_currency: str | None
+    evidence_note: str
+    evidence_url: str | None
+    owner_confirmed: bool
+    event_source: str
+    recorded_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class WorkspaceProductProspectStageEventIn(BaseModel):
+    plan_id: str = Field(min_length=16, max_length=16, pattern=r"^[0-9a-f]{16}$")
+    prospect_reference: str = Field(min_length=11, max_length=80)
+    event_reference: str = Field(min_length=2, max_length=120)
+    channel_id: Literal[
+        "search_content", "communities", "marketplaces", "partnerships", "referrals",
+        "direct_sales", "paid_acquisition", "integrations", "launch_platforms",
+    ]
+    stage: Literal[
+        "identified", "qualified", "demo_completed", "proposal_prepared", "proposal_sent", "lost",
+    ]
+    buyer_segment: str = Field(min_length=2, max_length=200)
+    observed_at: datetime
+    evidence_note: str = Field(min_length=20, max_length=2000)
+    evidence_url: str | None = Field(default=None, max_length=2000)
+    owner_confirmed: bool
+
+    @field_validator("prospect_reference")
+    @classmethod
+    def clean_opaque_prospect_reference(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if not re.fullmatch(r"(?:prospect|lead)-[a-z0-9][a-z0-9_-]{1,60}", cleaned):
+            raise ValueError("Use an opaque reference such as prospect-001; do not store names or contact details.")
+        return cleaned
+
+    @field_validator("event_reference", "buyer_segment", "evidence_note")
+    @classmethod
+    def clean_prospect_event_text(cls, value: str, info) -> str:
+        minimums = {"event_reference": 2, "buyer_segment": 2, "evidence_note": 20}
+        cleaned = _clean_text(value, info.field_name.replace("_", " ").title(), minimums[info.field_name])
+        if any(ord(char) < 32 for char in cleaned):
+            raise ValueError("Prospect-stage text cannot contain control characters.")
+        if info.field_name in {"buyer_segment", "evidence_note"} and (
+            re.search(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b", cleaned)
+            or re.search(r"(?:\+?\d[\d .()/-]{6,}\d)", cleaned)
+        ):
+            raise ValueError("Use anonymised prospect evidence; do not store names, email addresses or phone numbers.")
+        return cleaned
+
+    @field_validator("observed_at")
+    @classmethod
+    def prospect_event_requires_timezone(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Prospect-stage observation time must include a timezone.")
+        return value.astimezone(timezone.utc)
+
+    @field_validator("evidence_url")
+    @classmethod
+    def validate_prospect_evidence_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        try:
+            parsed = urlsplit(cleaned)
+            hostname = (parsed.hostname or "").rstrip(".").casefold()
+            _ = parsed.port
+        except ValueError as exc:
+            raise ValueError("Prospect evidence URL must be a safe public HTTPS URL.") from exc
+        if (
+            parsed.scheme != "https" or not hostname or parsed.username or parsed.password
+            or parsed.query or parsed.fragment or hostname == "localhost"
+            or hostname.endswith((".localhost", ".local", ".internal"))
+        ):
+            raise ValueError("Prospect evidence URL must be HTTPS without credentials, query strings or fragments.")
+        try:
+            address = ipaddress.ip_address(hostname)
+        except ValueError:
+            address = None
+        if address is not None and (
+            address.is_private or address.is_loopback or address.is_link_local
+            or address.is_multicast or address.is_reserved or address.is_unspecified
+        ):
+            raise ValueError("Private or non-public prospect evidence URLs are not accepted.")
+        return cleaned
+
+
+class WorkspaceProductProspectStageEventOut(BaseModel):
+    id: str
+    product_id: str
+    plan_id: str
+    prospect_reference: str
+    event_reference: str
+    channel_id: str
+    stage: str
+    buyer_segment: str
+    observed_at: datetime
+    evidence_note: str
+    evidence_url: str | None
+    owner_confirmed: bool
+    event_source: str
+    commercial_pilot_id: str | None
+    recorded_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class WorkspaceProductCommercialPilotIn(BaseModel):
+    agreement_reference: str = Field(min_length=2, max_length=120)
+    title: str = Field(min_length=3, max_length=240)
+    buyer_segment: str = Field(min_length=2, max_length=200)
+    scope_of_work: str = Field(min_length=20, max_length=5000)
+    amount: Decimal = Field(gt=0, le=Decimal("1000000000000000"), max_digits=24, decimal_places=6)
+    currency: str = Field(min_length=3, max_length=3)
+    payment_terms: str = Field(min_length=5, max_length=1000)
+    milestones: list[str] = Field(min_length=1, max_length=12)
+    accepted_at: datetime
+    evidence_note: str = Field(min_length=20, max_length=2000)
+    evidence_url: str | None = Field(default=None, max_length=2000)
+    owner_confirmed: bool
+    prospect_reference: str | None = Field(default=None, min_length=11, max_length=80)
+    source_plan_id: str | None = Field(default=None, min_length=16, max_length=16, pattern=r"^[0-9a-f]{16}$")
+    source_channel_id: Literal[
+        "search_content", "communities", "marketplaces", "partnerships", "referrals",
+        "direct_sales", "paid_acquisition", "integrations", "launch_platforms",
+    ] | None = None
+
+    @field_validator("prospect_reference")
+    @classmethod
+    def clean_commercial_pilot_prospect_reference(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().lower()
+        if not re.fullmatch(r"(?:prospect|lead)-[a-z0-9][a-z0-9_-]{1,60}", cleaned):
+            raise ValueError("Use an opaque prospect reference such as prospect-001.")
+        return cleaned
+
+    @model_validator(mode="after")
+    def prospect_link_requires_plan_and_channel(self):
+        supplied = (self.prospect_reference is not None, self.source_plan_id is not None, self.source_channel_id is not None)
+        if any(supplied) and not all(supplied):
+            raise ValueError("A prospect-linked paid pilot requires prospect_reference, source_plan_id and source_channel_id together.")
+        return self
+
+    @field_validator("agreement_reference")
+    @classmethod
+    def clean_commercial_pilot_reference(cls, value: str) -> str:
+        return _clean_text(value, "Agreement reference", 2)
+
+    @field_validator("title", "buyer_segment", "scope_of_work", "payment_terms", "evidence_note")
+    @classmethod
+    def clean_commercial_pilot_text(cls, value: str, info) -> str:
+        minimums = {
+            "title": 3, "buyer_segment": 2, "scope_of_work": 20,
+            "payment_terms": 5, "evidence_note": 20,
+        }
+        cleaned = _clean_text(value, info.field_name.replace("_", " ").title(), minimums[info.field_name])
+        if info.field_name == "buyer_segment" and (
+            re.search(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b", cleaned)
+            or re.search(r"(?:\+?\d[\d .()/-]{6,}\d)", cleaned)
+        ):
+            raise ValueError("Use an anonymised buyer segment; do not store buyer contact details.")
+        return cleaned
+
+    @field_validator("currency")
+    @classmethod
+    def normalize_commercial_pilot_currency(cls, value: str) -> str:
+        cleaned = value.strip().upper()
+        if len(cleaned) != 3 or not cleaned.isalpha():
+            raise ValueError("Commercial pilot currency must be a three-letter code.")
+        return cleaned
+
+    @field_validator("milestones")
+    @classmethod
+    def clean_commercial_pilot_milestones(cls, value: list[str]) -> list[str]:
+        cleaned = [" ".join(item.split()) for item in value if isinstance(item, str) and item.strip()]
+        if not cleaned or len(cleaned) > 12 or any(len(item) > 240 for item in cleaned):
+            raise ValueError("Provide 1 to 12 non-empty milestones, each no longer than 240 characters.")
+        return cleaned
+
+    @field_validator("accepted_at")
+    @classmethod
+    def commercial_pilot_acceptance_has_timezone(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Paid-pilot acceptance time must include a timezone.")
+        return value.astimezone(timezone.utc)
+
+    @field_validator("evidence_url")
+    @classmethod
+    def validate_commercial_pilot_evidence_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        try:
+            parsed = urlsplit(cleaned)
+            hostname = (parsed.hostname or "").rstrip(".").casefold()
+            _ = parsed.port
+        except ValueError as exc:
+            raise ValueError("Agreement evidence URL must be a safe public HTTPS URL.") from exc
+        if (
+            parsed.scheme != "https" or not hostname or parsed.username or parsed.password
+            or parsed.query or parsed.fragment or hostname == "localhost"
+            or hostname.endswith((".localhost", ".local", ".internal"))
+        ):
+            raise ValueError("Agreement evidence URL must be HTTPS without credentials, query strings or fragments.")
+        try:
+            address = ipaddress.ip_address(hostname)
+        except ValueError:
+            address = None
+        if address is not None and (
+            address.is_private or address.is_loopback or address.is_link_local
+            or address.is_multicast or address.is_reserved or address.is_unspecified
+        ):
+            raise ValueError("Private or non-public agreement evidence URLs are not accepted.")
+        return cleaned
+
+
+class WorkspaceProductCommercialPilotOut(BaseModel):
+    id: str
+    product_id: str
+    income_opportunity_id: str
+    agreement_reference: str
+    title: str
+    buyer_segment: str
+    scope_of_work: str
+    amount: Decimal
+    currency: str
+    payment_terms: str
+    milestones: list[str]
+    accepted_at: datetime
+    evidence_note: str
+    evidence_url: str | None
+    owner_confirmed: bool
+    event_source: str
+    recorded_at: datetime
+    prospect_reference: str | None
+    source_plan_id: str | None
+    source_channel_id: str | None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class WorkspaceProductFileDeleteItem(BaseModel):
     product_id: str = Field(min_length=1, max_length=36)
     path: str = Field(min_length=1, max_length=240)

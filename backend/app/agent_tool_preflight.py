@@ -14,15 +14,28 @@ import argparse
 import asyncio
 import json
 import time
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.database import SessionLocal
-from app.models import Agent, AgentExecution, AgentToolAction, Provider
+from app.google_workspace import GOOGLE_DATA_SCOPES
+from app.integration_permissions import (
+    integration_operation_details,
+    is_github_oauth_integration,
+    is_google_workspace_oauth_integration,
+)
+from app.models import (
+    Agent, AgentExecution, AgentIntegrationAccess, AgentToolAction,
+    IntegrationConnection, Provider, WorkspaceOAuthAccount,
+)
+from app.native_services import discover_native_services
 from app.orchestrator import AgentOrchestrator
 from app.schemas import RunCreate
+from app.security import decrypt_secret
 
 
 DEFAULT_TASK = (
@@ -66,6 +79,324 @@ def _failure(
     if error_type:
         result["error_type"] = error_type[:100]
     return result
+
+
+def _google_oauth_readiness(
+    account: WorkspaceOAuthAccount | None,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Assess stored Google grants and refresh readiness without network access."""
+    if account is None:
+        return {
+            "credential_state": "missing",
+            "scope_state": "unknown",
+            "missing_scopes": [],
+            "access_token_state": "unknown",
+            "token_expires_at": None,
+        }
+
+    raw_scopes = account.granted_scopes
+    granted_scopes = (
+        {str(scope).strip() for scope in raw_scopes if str(scope).strip()}
+        if isinstance(raw_scopes, (list, tuple, set))
+        else set()
+    )
+    missing_scopes = sorted(set(GOOGLE_DATA_SCOPES) - granted_scopes)
+
+    try:
+        credentials = json.loads(decrypt_secret(account.credential_encrypted) or "{}")
+    except (ValueError, TypeError, RuntimeError):
+        credential_state = "unreadable"
+    else:
+        credential_state = (
+            "available"
+            if isinstance(credentials, dict) and credentials.get("refresh_token")
+            else "incomplete"
+        )
+
+    expires_at = account.token_expires_at
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    if isinstance(expires_at, datetime):
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if expires_at <= current:
+            access_token_state = "expired"
+        elif expires_at <= current + timedelta(seconds=90):
+            access_token_state = "refresh_due"
+        else:
+            access_token_state = "valid"
+        expires_at_value = expires_at.isoformat()
+    else:
+        access_token_state = "unknown"
+        expires_at_value = None
+
+    return {
+        "credential_state": credential_state,
+        "scope_state": "sufficient" if not missing_scopes else "insufficient",
+        "missing_scopes": missing_scopes,
+        "access_token_state": access_token_state,
+        "token_expires_at": expires_at_value,
+    }
+
+
+def _stored_credential_state(
+    integration: IntegrationConnection,
+    *,
+    providers_by_type: dict[str, Provider],
+    oauth_accounts_by_provider: dict[str, WorkspaceOAuthAccount],
+) -> str:
+    """Check local credential availability without returning credential material."""
+    connector_type = str(integration.connector_type or "").strip().lower()
+    auth_type = str(integration.auth_type or "none").strip().lower()
+
+    if connector_type == "builtin":
+        service = next(
+            (
+                item for item in discover_native_services()
+                if item.integration_id == integration.id
+            ),
+            None,
+        )
+        if service is None:
+            return "unsupported"
+
+        provider = next(
+            (
+                providers_by_type.get(provider_type.lower())
+                for provider_type in service.provider_types
+                if providers_by_type.get(provider_type.lower()) is not None
+            ),
+            None,
+        )
+        if provider is None:
+            return "missing"
+        if not provider.enabled:
+            return "provider_disabled"
+        if not provider.api_key_encrypted:
+            return "missing"
+        try:
+            api_key = decrypt_secret(provider.api_key_encrypted)
+        except (ValueError, TypeError, RuntimeError):
+            return "unreadable"
+        if not api_key:
+            return "incomplete"
+
+        runtime_provider = SimpleNamespace(
+            provider_type=str(provider.provider_type or "").lower(),
+            name=provider.name,
+            api_base=provider.api_base,
+            api_key=api_key,
+            enabled=bool(provider.enabled),
+        )
+        try:
+            supported = bool(service.supports(runtime_provider))
+        except Exception:
+            supported = False
+        return "available" if supported else "invalid_provider_configuration"
+    if is_google_workspace_oauth_integration(integration):
+        return _google_oauth_readiness(
+            oauth_accounts_by_provider.get("google")
+        )["credential_state"]
+    if is_github_oauth_integration(integration):
+        provider = providers_by_type.get("github")
+        if provider is None or not provider.enabled or not provider.api_key_encrypted:
+            return "missing"
+        try:
+            return "available" if decrypt_secret(provider.api_key_encrypted) else "incomplete"
+        except (ValueError, TypeError, RuntimeError):
+            return "unreadable"
+    if auth_type in {"", "none"}:
+        return "not_required"
+    if not integration.credential_encrypted:
+        return "missing"
+    try:
+        return "available" if decrypt_secret(integration.credential_encrypted) else "incomplete"
+    except (ValueError, TypeError, RuntimeError):
+        return "unreadable"
+
+
+async def summarize_agent_integration_readiness(
+    session: AsyncSession,
+    *,
+    agent_id: str,
+    max_integrations: int = 100,
+) -> dict[str, Any]:
+    """Report saved connector configuration and grants for one agent.
+
+    This is intentionally a local-only inventory check: it performs no network
+    requests, refreshes no tokens, changes no grants, and invokes no tool.
+    """
+    if type(max_integrations) is not int or not 1 <= max_integrations <= 500:
+        raise ValueError("max_integrations must be an integer from 1 to 500")
+
+    total_count = int(await session.scalar(
+        select(func.count(IntegrationConnection.id))
+    ) or 0)
+    integrations = list((await session.scalars(
+        select(IntegrationConnection)
+        .order_by(IntegrationConnection.name.asc(), IntegrationConnection.id.asc())
+        .limit(max_integrations)
+    )).all())
+    if not integrations:
+        return {
+            "status": "none_configured",
+            "assessment_scope": "saved_configuration_and_agent_grants_only",
+            "external_connectivity_tested": False,
+            "write_actions_executed": False,
+            "credential_material_returned": False,
+            "integration_count": 0,
+            "ready_count": 0,
+            "blocked_count": 0,
+            "has_more_integrations": total_count > 0,
+            "integrations": [],
+            "message": "No connector records are configured for this agent's workspace.",
+        }
+
+    access_rows = list((await session.scalars(
+        select(AgentIntegrationAccess).where(
+            AgentIntegrationAccess.agent_id == agent_id,
+            AgentIntegrationAccess.integration_id.in_([item.id for item in integrations]),
+        )
+    )).all())
+    access_by_integration = {item.integration_id: item for item in access_rows}
+    provider_rows = list((await session.scalars(select(Provider))).all())
+    providers_by_type = {
+        str(item.provider_type or "").strip().lower(): item
+        for item in provider_rows
+    }
+    oauth_rows = list((await session.scalars(select(WorkspaceOAuthAccount))).all())
+    oauth_accounts_by_provider = {
+        str(item.provider or "").strip().lower(): item
+        for item in oauth_rows
+    }
+
+    reports: list[dict[str, Any]] = []
+    for integration in integrations:
+        reasons: list[str] = []
+        try:
+            operations = integration_operation_details(integration)
+        except (TypeError, ValueError, RuntimeError):
+            operations = []
+            reasons.append("connector_configuration_invalid")
+
+        access = access_by_integration.get(integration.id)
+        allowed = set(access.allowed_operations or []) if access is not None else set()
+        allowed_write = set(access.allowed_write_operations or []) if access is not None else set()
+        allow_all_operations = "*" in allowed
+        allow_all_writes = "*" in allowed_write
+        authorized_reads = [
+            item["operation_id"]
+            for item in operations
+            if item.get("permission") == "read"
+            and (allow_all_operations or item["operation_id"] in allowed)
+        ]
+        authorized_generations = [
+            item["operation_id"]
+            for item in operations
+            if item.get("permission") == "generate"
+            and (allow_all_operations or item["operation_id"] in allowed)
+        ]
+        owner_grant_permissions = {"write", "update", "delete"}
+        authorized_writes = [
+            item["operation_id"]
+            for item in operations
+            if item.get("permission") in owner_grant_permissions
+            and access is not None
+            and bool(access.allow_write)
+            and (allow_all_operations or item["operation_id"] in allowed)
+            and (allow_all_writes or item["operation_id"] in allowed_write)
+        ]
+        unapproved_writes = [
+            item["operation_id"]
+            for item in operations
+            if item.get("permission") in owner_grant_permissions
+            and (allow_all_operations or item["operation_id"] in allowed)
+            and item["operation_id"] not in authorized_writes
+        ]
+
+        google_readiness = None
+        if is_google_workspace_oauth_integration(integration):
+            google_readiness = _google_oauth_readiness(
+                oauth_accounts_by_provider.get("google")
+            )
+            credential_state = google_readiness["credential_state"]
+        else:
+            credential_state = _stored_credential_state(
+                integration,
+                providers_by_type=providers_by_type,
+                oauth_accounts_by_provider=oauth_accounts_by_provider,
+            )
+        if not integration.enabled:
+            reasons.append("integration_disabled")
+        if str(integration.connection_status or "").lower() != "connected":
+            reasons.append("connection_not_confirmed")
+        if not operations:
+            reasons.append("no_supported_operations_discovered")
+        if access is None or not allowed:
+            reasons.append("agent_operations_not_granted")
+        if credential_state in {
+            "missing",
+            "incomplete",
+            "unreadable",
+            "provider_disabled",
+            "invalid_provider_configuration",
+            "unsupported",
+        }:
+            reasons.append("credential_" + credential_state)
+        if google_readiness and google_readiness["scope_state"] == "insufficient":
+            reasons.append("oauth_scopes_insufficient")
+        if not authorized_reads and not authorized_generations and not authorized_writes:
+            reasons.append("no_authorized_operations_available")
+
+        unique_reasons = list(dict.fromkeys(reasons))
+        reports.append({
+            "integration_id": integration.id,
+            "name": integration.name,
+            "connector_type": integration.connector_type,
+            "enabled": bool(integration.enabled),
+            "connection_status": integration.connection_status,
+            "credential_state": credential_state,
+            "oauth_scope_state": google_readiness["scope_state"] if google_readiness else None,
+            "oauth_missing_scopes": google_readiness["missing_scopes"] if google_readiness else [],
+            "oauth_access_token_state": google_readiness["access_token_state"] if google_readiness else None,
+            "oauth_token_expires_at": google_readiness["token_expires_at"] if google_readiness else None,
+            "operation_count": len(operations),
+            "authorized_read_operation_count": len(authorized_reads),
+            "authorized_generate_operation_count": len(authorized_generations),
+            "authorized_write_operation_count": len(authorized_writes),
+            "write_operations_requiring_owner_grant_count": len(unapproved_writes),
+            "read_operation_ids": authorized_reads[:50],
+            "generate_operation_ids": authorized_generations[:50],
+            "write_operation_ids": authorized_writes[:50],
+            "readiness_status": "ready" if not unique_reasons else "blocked",
+            "blockers": unique_reasons,
+        })
+
+    ready_count = sum(item["readiness_status"] == "ready" for item in reports)
+    blocked_count = len(reports) - ready_count
+    status = "ready" if blocked_count == 0 else "partial" if ready_count else "blocked"
+    return {
+        "status": status,
+        "assessment_scope": "saved_configuration_and_agent_grants_only",
+        "external_connectivity_tested": False,
+        "write_actions_executed": False,
+        "credential_material_returned": False,
+        "integration_count": len(reports),
+        "ready_count": ready_count,
+        "blocked_count": blocked_count,
+        "has_more_integrations": total_count > len(reports),
+        "integrations": reports,
+        "message": (
+            "Every listed connector has saved configuration and at least one authorized operation. "
+            "Remote service reachability is not tested."
+            if status == "ready"
+            else "Review the per-connector blockers before relying on external tool access. "
+            "This local-only report does not test remote service reachability."
+        ),
+    }
 
 
 async def run_agent_tool_preflight(
@@ -245,6 +576,10 @@ async def run_agent_tool_preflight(
         "model_tool_selection_tested": bool(model_tool_selection),
         "external_services_used": False,
         "workspace_products_mutated": False,
+        "integration_readiness": await summarize_agent_integration_readiness(
+            session,
+            agent_id=selected_agent.id,
+        ),
         "duration_ms": round((time.perf_counter() - started) * 1000),
     }
 
@@ -309,12 +644,26 @@ async def run_all_agents_tool_preflight(
     selected_agent_ids = enabled_agent_ids[offset:offset + max_agents]
     results = []
     for selected_id in selected_agent_ids:
-        results.append(await run_agent_tool_preflight(
-            session,
-            agent_id=selected_id,
-            model_tool_selection=model_tool_selection,
-            llm_service=llm_service,
-        ))
+        try:
+            result = await run_agent_tool_preflight(
+                session,
+                agent_id=selected_id,
+                model_tool_selection=model_tool_selection,
+                llm_service=llm_service,
+            )
+        except Exception as exc:
+            # Preserve batch progress if one agent fails unexpectedly. Raw
+            # provider/database exception text may contain sensitive details.
+            result = _failure(
+                code="agent_tool_preflight_internal_error",
+                message=(
+                    "This agent's tool preflight raised an unexpected error. "
+                    "The remaining agents will still be checked; raw error details are omitted."
+                ),
+                error_type=exc.__class__.__name__,
+            )
+            result["agent_id"] = selected_id
+        results.append(result)
 
     passed_count = sum(item.get("status") == "passed" for item in results)
     partial_count = sum(item.get("status") == "partial" for item in results)

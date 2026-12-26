@@ -9,29 +9,56 @@ import hashlib
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping
-from urllib.parse import urlsplit, urlunsplit
 
+from sqlalchemy import case, func, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.income_discovery_runtime import normalize_income_lead
+from app.income_discovery_runtime import (
+    canonicalize_income_source_url,
+    income_expiry_at,
+    income_expiry_is_past,
+    normalize_income_lead,
+)
 from app.models import IncomeOpportunityLead
+
+
+_EXPIRABLE_INCOME_STATES = ("discovered", "assessed", "eligible", "applied")
+
+
+async def expire_due_income_opportunities(
+    session: AsyncSession,
+    *,
+    now: datetime | None = None,
+) -> int:
+    """Expire due open leads using the indexed UTC deadline, without regressing work.
+
+    The update is atomic and only targets research/submission states. Once work is
+    accepted or underway, a source listing deadline cannot roll it backward.
+    """
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        raise ValueError("Income expiry sweep time must be timezone-aware.")
+    current = current.astimezone(timezone.utc)
+    result = await session.execute(
+        update(IncomeOpportunityLead)
+        .where(
+            IncomeOpportunityLead.expires_at_utc.is_not(None),
+            IncomeOpportunityLead.expires_at_utc <= current,
+            IncomeOpportunityLead.status.in_(_EXPIRABLE_INCOME_STATES),
+        )
+        .values(status="expired", updated_at=current)
+        .execution_options(synchronize_session=False)
+    )
+    return max(0, int(result.rowcount or 0))
 
 
 MAX_INCOME_LEADS_PER_RUN = 50
 
 
 def _canonical_source_url(value: str) -> str:
-    parsed = urlsplit(value)
-    hostname = (parsed.hostname or "").casefold()
-    if not hostname:
-        raise ValueError("Income lead source URL must contain a public hostname.")
-    netloc = hostname
-    if parsed.port:
-        netloc = f"{hostname}:{parsed.port}"
-    path = parsed.path.rstrip("/") or "/"
-    return urlunsplit((parsed.scheme.casefold(), netloc, path, parsed.query, ""))
+    return canonicalize_income_source_url(value)
 
 
 def _decimal_or_none(value: Any, *, positive: bool = False) -> Decimal | None:
@@ -100,6 +127,24 @@ async def persist_income_discovery_leads(
 
         lead_id = hashlib.sha256(canonical_url.encode("utf-8")).hexdigest()
         existing = await session.get(IncomeOpportunityLead, lead_id)
+        # Keep a typed, indexed UTC instant for scheduled expiry maintenance.
+        # Partial or malformed refreshes cannot erase a previously known deadline.
+        expiry_value = normalized.get("expires_at") or (
+            existing.expires_at if existing is not None else None
+        )
+        existing_expiry_at = existing.expires_at_utc if existing is not None else None
+        if existing_expiry_at is not None and existing_expiry_at.tzinfo is None:
+            # SQLite returns timezone-aware DateTime columns as naive datetimes.
+            # This column is normalized to UTC before persistence, so restore UTC
+            # only for this trusted database value (never for source input).
+            existing_expiry_at = existing_expiry_at.replace(tzinfo=timezone.utc)
+        expiry_at = normalized.get("expires_at_utc") or (
+            (existing_expiry_at or income_expiry_at(existing.expires_at))
+            if existing is not None else income_expiry_at(expiry_value)
+        )
+        normalized["status"] = (
+            "expired" if income_expiry_is_past(expiry_at or expiry_value, now=current) else "discovered"
+        )
         payout = _decimal_or_none(normalized.get("gross_payout"))
         hours = _decimal_or_none(normalized.get("estimated_hours"), positive=True)
         capabilities = normalized.get("required_capabilities")
@@ -116,6 +161,7 @@ async def persist_income_discovery_leads(
             "evidence_excerpt": normalized.get("evidence_excerpt") or "",
             "published_at": normalized.get("published_at"),
             "expires_at": normalized.get("expires_at"),
+            "expires_at_utc": expiry_at,
             "gross_payout": payout,
             "payout_currency": normalized.get("payout_currency"),
             "estimated_hours": hours,
@@ -127,7 +173,7 @@ async def persist_income_discovery_leads(
             "economics_complete": bool(
                 payout is not None and hours is not None and normalized.get("payout_currency")
             ),
-            "status": "discovered",
+            "status": normalized["status"],
             "actual_income_verified": False,
             "first_run_id": run_id,
             "last_run_id": run_id,
@@ -148,30 +194,57 @@ async def persist_income_discovery_leads(
             raise RuntimeError(f"Income lead persistence is not supported for database dialect '{dialect}'.")
 
         excluded = statement.excluded
-        statement = statement.on_conflict_do_update(
-            index_elements=[IncomeOpportunityLead.id],
-            set_={
+        updates = {
                 "source_name": excluded.source_name,
-                "evidence_id": excluded.evidence_id,
-                "evidence_title": excluded.evidence_title,
-                "evidence_excerpt": excluded.evidence_excerpt,
-                "published_at": excluded.published_at,
-                "expires_at": excluded.expires_at,
+                # A partial search hit must not erase facts/evidence already captured
+                # from a prior source response. Non-empty new observations still win.
+                "evidence_id": func.coalesce(excluded.evidence_id, IncomeOpportunityLead.evidence_id),
+                "evidence_title": func.coalesce(
+                    func.nullif(excluded.evidence_title, ""),
+                    IncomeOpportunityLead.evidence_title,
+                ),
+                "evidence_excerpt": func.coalesce(
+                    func.nullif(excluded.evidence_excerpt, ""),
+                    IncomeOpportunityLead.evidence_excerpt,
+                ),
+                "published_at": func.coalesce(excluded.published_at, IncomeOpportunityLead.published_at),
+                "expires_at": func.coalesce(excluded.expires_at, IncomeOpportunityLead.expires_at),
+                "expires_at_utc": func.coalesce(
+                    excluded.expires_at_utc, IncomeOpportunityLead.expires_at_utc
+                ),
                 "gross_payout": excluded.gross_payout if payout is not None else IncomeOpportunityLead.gross_payout,
                 "payout_currency": excluded.payout_currency if normalized.get("payout_currency") else IncomeOpportunityLead.payout_currency,
                 "estimated_hours": excluded.estimated_hours if hours is not None else IncomeOpportunityLead.estimated_hours,
-                "payment_terms": excluded.payment_terms,
-                "payment_timing": excluded.payment_timing,
-                "eligibility": excluded.eligibility,
-                "location": excluded.location,
-                "required_capabilities": excluded.required_capabilities,
+                "payment_terms": func.coalesce(excluded.payment_terms, IncomeOpportunityLead.payment_terms),
+                "payment_timing": func.coalesce(excluded.payment_timing, IncomeOpportunityLead.payment_timing),
+                "eligibility": func.coalesce(excluded.eligibility, IncomeOpportunityLead.eligibility),
+                "location": func.coalesce(excluded.location, IncomeOpportunityLead.location),
+                "required_capabilities": (
+                    excluded.required_capabilities
+                    if capabilities else IncomeOpportunityLead.required_capabilities
+                ),
                 "economics_complete": (
                     excluded.economics_complete | IncomeOpportunityLead.economics_complete
                 ),
                 "last_run_id": excluded.last_run_id,
                 "last_seen_at": excluded.last_seen_at,
                 "updated_at": excluded.updated_at,
-            },
+        }
+        if normalized["status"] == "expired":
+            # An explicit deadline may close an open lead, but must never roll
+            # accepted or in-progress work back to an expired research record.
+            updates["status"] = case(
+                (
+                    IncomeOpportunityLead.status.in_(
+                        ("discovered", "assessed", "eligible", "applied")
+                    ),
+                    "expired",
+                ),
+                else_=IncomeOpportunityLead.status,
+            )
+        statement = statement.on_conflict_do_update(
+            index_elements=[IncomeOpportunityLead.id],
+            set_=updates,
         )
         await session.execute(statement)
         if existing is None:

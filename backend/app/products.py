@@ -1,6 +1,8 @@
 import base64
 import binascii
+import hashlib
 import io
+import json
 import re
 import zipfile
 from typing import Any
@@ -40,6 +42,121 @@ def product_file_size(content: str, *, path: str = "file") -> int:
     if is_binary_product_file(content):
         return len(decode_binary_product_file(content, path=path))
     return len(content.encode("utf-8"))
+
+
+def product_revision_sha256(files: dict[str, str]) -> str:
+    """Fingerprint a validated product tree using the handoff revision contract.
+
+    Binary entries retain their internal prefix-plus-Base64 representation so
+    this digest remains identical before and after a read-only product handoff.
+    """
+    canonical = json.dumps(
+        {str(path): str(content) for path, content in files.items()},
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+PRODUCT_CHECK_ACTIONS = frozenset({
+    "python_compile",
+    "python_tests",
+    "python_run",
+    "node_check",
+    "node_run",
+    "npm_build",
+    "html_check",
+    "node_dependency_check",
+    "openapi_check",
+    "document_check",
+    "api_smoke_test",
+})
+PRODUCT_CHECK_FINGERPRINT_ALGORITHM = "sha256-canonical-json-v1"
+
+
+def classify_product_check_evidence(
+    *,
+    product_id: str,
+    current_revision_sha256: str,
+    audit_status: str,
+    arguments: Any,
+    result: Any,
+) -> dict[str, Any]:
+    """Classify one saved sandbox-check receipt against the exact current product revision.
+
+    The action audit, tool identity, revision algorithm, artifact fingerprint,
+    file count, sandbox result and zero exit code must agree before a check
+    counts as verified for the current saved revision.
+    """
+    recorded = arguments if isinstance(arguments, dict) else {}
+    payload = result if isinstance(result, dict) else {}
+    fingerprint = recorded.get("artifact_revision_sha256")
+    recorded_algorithm = recorded.get("artifact_fingerprint_algorithm")
+    result_fingerprint = payload.get("artifact_revision_sha256")
+    result_algorithm = payload.get("artifact_fingerprint_algorithm")
+
+    if not isinstance(fingerprint, str) or not fingerprint or not recorded_algorithm:
+        state = "legacy_unknown"
+        matches_current_revision = None
+    elif not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+        state = "invalid_evidence"
+        matches_current_revision = None
+    elif recorded_algorithm != PRODUCT_CHECK_FINGERPRINT_ALGORITHM:
+        state = "invalid_evidence"
+        matches_current_revision = None
+    elif not isinstance(current_revision_sha256, str) or not re.fullmatch(
+        r"[0-9a-f]{64}", current_revision_sha256
+    ):
+        state = "invalid_evidence"
+        matches_current_revision = None
+    elif fingerprint != current_revision_sha256:
+        state = "stale"
+        matches_current_revision = False
+    else:
+        matches_current_revision = True
+        action = recorded.get("action")
+        file_count = recorded.get("artifact_file_count")
+        result_file_count = payload.get("artifact_file_count")
+        file_count_valid = (
+            type(file_count) is int
+            and file_count >= 1
+            and type(result_file_count) is int
+            and result_file_count == file_count
+        )
+        evidence_identity_valid = (
+            recorded.get("product_id") == product_id
+            and payload.get("product_id") == product_id
+            and isinstance(action, str)
+            and action in PRODUCT_CHECK_ACTIONS
+            and payload.get("action") == action
+            and result_fingerprint == fingerprint
+            and result_algorithm == recorded_algorithm
+            and file_count_valid
+        )
+        if not evidence_identity_valid:
+            state = "invalid_evidence"
+        elif (
+            str(audit_status or "").strip().lower() == "failed"
+            or str(payload.get("status") or "").strip().lower() == "failed"
+            or (type(payload.get("exit_code")) is int and payload.get("exit_code") != 0)
+        ):
+            state = "current_failed"
+        elif (
+            str(audit_status or "").strip().lower() == "executed"
+            and str(payload.get("status") or "").strip().lower() == "passed"
+            and type(payload.get("exit_code")) is int
+            and payload.get("exit_code") == 0
+        ):
+            state = "current_passed"
+        else:
+            state = "current_unverified"
+
+    return {
+        "verification_state": state,
+        "matches_current_revision": matches_current_revision,
+        "verified_for_current_revision": state == "current_passed",
+    }
 
 
 def validate_product_files(
@@ -154,7 +271,7 @@ def build_product_archive(
 
 
 def product_check_matches_task(query: str) -> bool:
-    """Require an explicit software task before spending sandbox resources."""
+    """Require an explicit product/artifact verification task before sandbox use."""
     task = " ".join(str(query or "").lower().split())
     if not task:
         return False
@@ -171,7 +288,9 @@ def product_check_matches_task(query: str) -> bool:
     product_terms = {
         "product", "project", "code", "app", "application", "website",
         "webpage", "site", "game", "dashboard", "api", "script", "software",
-        "program", "prototype", "tool",
+        "program", "prototype", "tool", "document", "file", "dataset",
+        "data", "spreadsheet", "report", "markdown", "csv", "json", "yaml",
+        "xml", "toml", "configuration", "config",
     }
     words = set(re.findall(r"[a-z0-9]+", task))
     return bool(words.intersection(action_terms) and words.intersection(product_terms))

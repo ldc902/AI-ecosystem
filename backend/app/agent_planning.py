@@ -6,6 +6,11 @@ analysis contract can be tested without running workflow side effects.
 
 import re
 
+from app.products import (
+    PRODUCT_CHECK_ACTIONS,
+    PRODUCT_CHECK_FINGERPRINT_ALGORITHM,
+    classify_product_check_evidence,
+)
 from app.universal_agent import classify_capability_domains
 from app.income_opportunities import is_income_related_task
 
@@ -25,6 +30,7 @@ TASK_PLAN_OPTIONAL_SECTIONS = (
     "Work-unit contracts",
 )
 MAX_TASK_PLAN_WORK_UNITS = 8
+MAX_EXECUTION_ACCEPTANCE_CRITERIA = 32
 _TASK_PLAN_SECTIONS = TASK_PLAN_REQUIRED_SECTIONS + TASK_PLAN_OPTIONAL_SECTIONS
 
 def task_plan_token_budget(task: str, configured_max_tokens: int = 1024) -> int:
@@ -58,6 +64,8 @@ def task_plan_token_budget(task: str, configured_max_tokens: int = 1024) -> int:
 INCOME_TASK_REQUIRED_ACCEPTANCE_CRITERIA = (
     "Identify current, actionable income opportunities supported by credible sources; do not substitute a film, book, or other title that merely matches the wording of the goal.",
     "Compare relevant options using the actual work, required skills, eligibility, deliverables, payer, compensation, fees and upfront costs, time-to-payment, payout methods, effort, and material risks; label unknowns and estimates.",
+    "For business-building goals, compare 2-8 materially different models with the business-model evaluator when enough inputs exist; use one currency and operating period, and leave incomplete models unscored.",
+    "Calculate unit contribution margin and break-even from explicit price, variable-cost, fixed-cost and sales-volume assumptions; never treat modelled volume or profit as observed demand or earnings.",
     "Recommend a realistic next step that advances earning potential without assuming unavailable skills, credentials, capital, eligibility, or user consent.",
     "Distinguish advertised and estimated compensation from amounts earned, approved, and actually received; never claim income without trustworthy payment evidence.",
     "Cite the sources that support current opportunity availability and eligibility, and report evidence gaps rather than fabricating them.",
@@ -350,7 +358,10 @@ def enforce_verification_coverage(
     adapter's self-reported `verified` flag. Every extracted required
     criterion needs an exact, evidence-backed check before a work step can pass.
     """
-    required = extract_acceptance_criteria(task_plan, max_items=25)
+    required = extract_execution_acceptance_criteria(
+        task_plan,
+        max_items=MAX_EXECUTION_ACCEPTANCE_CRITERIA + 1,
+    )
 
     def incomplete(summary: str, blocker: str) -> dict:
         return {
@@ -361,15 +372,15 @@ def enforce_verification_coverage(
             "blockers": [blocker],
         }
 
-    if len(required) > 24:
+    if len(required) > MAX_EXECUTION_ACCEPTANCE_CRITERIA:
         return incomplete(
             "The plan exceeds the kernel's bounded acceptance-criteria verification capacity.",
-            "More than 24 acceptance criteria require verification; split the task into bounded deliverables.",
+            "More than 32 execution acceptance criteria require verification; split the task into bounded deliverables.",
         )
-    if any(len(criterion) > 500 for criterion in required):
+    if any(len(criterion) > 700 for criterion in required):
         return incomplete(
             "At least one acceptance criterion exceeds the kernel's exact-match verification bound.",
-            "Split acceptance criteria longer than 500 characters into concise, independently verifiable items.",
+            "Split acceptance criteria longer than 700 characters into concise, independently verifiable items.",
         )
     if not required:
         return incomplete(
@@ -381,7 +392,7 @@ def enforce_verification_coverage(
     raw_checks = payload.get("checks")
     parsed_checks: list[dict] = []
     if isinstance(raw_checks, list):
-        for item in raw_checks[:24]:
+        for item in raw_checks[:MAX_EXECUTION_ACCEPTANCE_CRITERIA]:
             if not isinstance(item, dict):
                 continue
             criterion = " ".join(str(item.get("criterion") or "").split())
@@ -453,7 +464,7 @@ def enforce_verification_coverage(
         raw_blockers = [raw_blockers] if raw_blockers.strip() else []
     blockers = []
     if isinstance(raw_blockers, list):
-        for item in raw_blockers[:24]:
+        for item in raw_blockers[:MAX_EXECUTION_ACCEPTANCE_CRITERIA]:
             blocker = " ".join(str(item).split())[:500]
             if not blocker:
                 continue
@@ -503,8 +514,8 @@ def enforce_verification_coverage(
         "verified": verified,
         "decision": "VERIFIED" if verified else "INCOMPLETE",
         "summary": summary,
-        "checks": ordered_checks[:24],
-        "blockers": blockers[:24],
+        "checks": ordered_checks[:MAX_EXECUTION_ACCEPTANCE_CRITERIA],
+        "blockers": blockers[:MAX_EXECUTION_ACCEPTANCE_CRITERIA],
     }
 
 
@@ -944,6 +955,97 @@ def build_task_plan_record(
 
 
 
+DEFAULT_AGENT_TOOL_TURN_BUDGET = 8
+DEFAULT_AGENT_EXTERNAL_TOOL_CALL_BUDGET = 12
+MAX_AGENT_TOOL_TURN_BUDGET = 64
+MAX_AGENT_EXTERNAL_TOOL_CALL_BUDGET = 96
+
+
+def build_agent_execution_budget(execution_plan: dict | None) -> dict:
+    """Scale tool/model iteration capacity to the validated task's actual complexity."""
+    record = execution_plan if isinstance(execution_plan, dict) else {}
+    raw_criteria = record.get("acceptance_criteria")
+    acceptance_criteria = raw_criteria if isinstance(raw_criteria, list) else []
+    raw_work_units = record.get("work_units")
+    work_units = raw_work_units if isinstance(raw_work_units, list) else []
+    source = str(record.get("source") or "").strip().casefold()
+    goal = str(record.get("goal") or "")
+    goal_word_count = len(re.findall(r"\b[\w'-]+\b", goal))
+    criterion_count = min(MAX_EXECUTION_ACCEPTANCE_CRITERIA, len(acceptance_criteria))
+    work_unit_count = min(MAX_TASK_PLAN_WORK_UNITS, len(work_units))
+
+    # Keep the historical budgets for short fallback tasks. Model-authored
+    # decomposition, large acceptance contracts, and genuinely long briefs
+    # receive proportionally more execution iterations, not a narrow task cap.
+    criterion_units = (criterion_count + 3) // 4
+    brief_units = (goal_word_count + 119) // 120
+    model_plan_units = (
+        work_unit_count
+        if source in {"model", "kernel_income_enriched"}
+        else 1
+    )
+    complexity_units = min(
+        MAX_TASK_PLAN_WORK_UNITS,
+        max(1, criterion_units, brief_units, model_plan_units),
+    )
+    max_tool_turns = min(
+        MAX_AGENT_TOOL_TURN_BUDGET,
+        DEFAULT_AGENT_TOOL_TURN_BUDGET * complexity_units,
+    )
+    max_external_tool_calls = min(
+        MAX_AGENT_EXTERNAL_TOOL_CALL_BUDGET,
+        DEFAULT_AGENT_EXTERNAL_TOOL_CALL_BUDGET * complexity_units,
+    )
+    return {
+        "strategy": "adaptive_task_complexity",
+        "complexity_units": complexity_units,
+        "goal_word_count": goal_word_count,
+        "acceptance_criterion_count": criterion_count,
+        "work_unit_count": work_unit_count,
+        "max_tool_turns": max_tool_turns,
+        "max_external_tool_calls": max_external_tool_calls,
+    }
+
+
+def extract_execution_acceptance_criteria(
+    plan: str | None,
+    *,
+    max_items: int = MAX_EXECUTION_ACCEPTANCE_CRITERIA + 1,
+) -> list[str]:
+    """Combine task-wide criteria with every valid work-unit acceptance contract.
+
+    Unit checks are namespaced by their stable work-unit IDs so a verifier
+    cannot satisfy one stage's requirement using evidence from a different
+    deliverable. Incomplete contract sets are ignored as a whole, preserving
+    the planner's all-or-none contract validation.
+    """
+    if type(max_items) is not int or not 1 <= max_items <= 100:
+        raise ValueError("max_items must be an integer from 1 to 100.")
+
+    criteria = extract_acceptance_criteria(plan, max_items=max_items)
+    seen = {" ".join(item.split()).casefold() for item in criteria}
+    record = build_task_plan_record(plan)
+    work_units = record.get("work_units") if isinstance(record, dict) else []
+    if isinstance(work_units, list):
+        for unit in work_units[:MAX_TASK_PLAN_WORK_UNITS]:
+            if not isinstance(unit, dict):
+                continue
+            unit_id = " ".join(str(unit.get("unit_id") or "").split())[:48]
+            acceptance_checks = " ".join(
+                str(unit.get("acceptance_checks") or "").split()
+            )
+            if not unit_id or not acceptance_checks:
+                continue
+            criterion = f"{unit_id}: {acceptance_checks}"
+            key = " ".join(criterion.split()).casefold()
+            if key in seen:
+                continue
+            seen.add(key)
+            criteria.append(criterion)
+
+    return criteria[:max_items]
+
+
 _WORK_UNIT_TOOL_INTENT_PROFILES = {
     "browser_open_public_page": (
         "research", "documentation", "market research", "competitor research",
@@ -1034,6 +1136,10 @@ _WORK_UNIT_TOOL_INTENT_PROFILES = {
     "publish_product": (
         "publish product", "deploy product", "release application",
     ),
+    "edit_workspace_image": (
+        "edit image", "edit photo", "edit picture", "modify image", "retouch image",
+        "retouch photo", "image editing", "photo editing", "change image background",
+    ),
     "generate_workspace_image": (
         "generate image", "create image", "illustration", "logo",
         "visual asset", "sprite", "texture", "cover art", "image asset",
@@ -1082,6 +1188,9 @@ _WORK_UNIT_TOOL_INTENT_PROFILES = {
         "shared repository", "group repository", "share workflow file",
         "shared project data", "share team document", "publish shared artifact",
         "team knowledge base", "shared working files",
+        "revoke shared repository access", "remove group repository member",
+        "revoke handoff recipient", "remove recipient access",
+        "withdraw access to shared artifact", "revoke product handoff access",
     ),
     "search_workflow_memory": (
         "search workflow memory", "previous workflow context",
@@ -1284,6 +1393,137 @@ def _rank_work_unit_tools(
 
     ranked.sort(key=lambda item: (-item["score"], item["tool_name"]))
     return ranked[:max(1, min(int(limit or 5), 10))]
+
+
+def summarize_execution_capability_coverage(routed_work_units: list[dict] | None) -> dict:
+    """Summarize live capability routing across the whole plan without implying execution.
+
+    This is an aggregate planning aid for the universal agent kernel. It keeps
+    mapped, missing, and uncatalogued work visible together so the agent does
+    not mistake one successful route for coverage of the complete task.
+    """
+    units = [
+        item for item in (routed_work_units or [])
+        if isinstance(item, dict)
+    ]
+    required_domains: list[str] = []
+    mapped_domains: list[str] = []
+    missing_domains: list[str] = []
+    required_routes: set[tuple[str, str]] = set()
+    mapped_routes: set[tuple[str, str]] = set()
+    missing_routes: set[tuple[str, str]] = set()
+    unclassified_unit_ids: list[str] = []
+    mapped_units = 0
+    partial_units = 0
+    gap_units = 0
+    recommended_units = 0
+    unclassified_units_with_candidates = 0
+    discovery_units = 0
+    candidate_names: set[str] = set()
+
+    for unit_index, unit in enumerate(units, start=1):
+        unit_id = str(unit.get("work_unit_id") or f"unit-{unit_index}")[:48]
+        domains = unit.get("capability_domains")
+        normalized_domains = list(dict.fromkeys(
+            str(domain).strip().casefold()
+            for domain in domains
+            if isinstance(domain, str) and str(domain).strip()
+        )) if isinstance(domains, list) else []
+        if not normalized_domains:
+            unclassified_unit_ids.append(unit_id)
+
+        unit_mapped = {
+            str(domain or "").strip().casefold()
+            for domain in (unit.get("mapped_domains") or [])
+            if str(domain or "").strip()
+        }
+        unit_missing = {
+            str(domain or "").strip().casefold()
+            for domain in (unit.get("missing_domains") or [])
+            if str(domain or "").strip()
+        }
+        for domain in normalized_domains:
+            if domain not in required_domains:
+                required_domains.append(domain)
+            route_key = (unit_id, domain)
+            required_routes.add(route_key)
+            if domain in unit_mapped:
+                mapped_routes.add(route_key)
+            if domain in unit_missing:
+                missing_routes.add(route_key)
+            if domain in unit_mapped and domain not in mapped_domains:
+                mapped_domains.append(domain)
+            if domain in unit_missing and domain not in missing_domains:
+                missing_domains.append(domain)
+
+        status = str(unit.get("status") or "").strip().casefold()
+        if status == "mapped":
+            mapped_units += 1
+        elif status in {"partially_mapped", "inspect_connected_operations"}:
+            partial_units += 1
+        elif status == "capability_gap":
+            gap_units += 1
+
+        recommendations = unit.get("recommended_tools")
+        if isinstance(recommendations, list) and recommendations:
+            recommended_units += 1
+            for candidate in recommendations:
+                if isinstance(candidate, dict):
+                    name = str(candidate.get("tool_name") or "").strip()
+                    if name:
+                        candidate_names.add(name)
+            if not normalized_domains:
+                unclassified_units_with_candidates += 1
+
+        discovery = unit.get("capability_discovery_tools")
+        if isinstance(discovery, list) and discovery:
+            discovery_units += 1
+
+    required_route_count = len(required_routes)
+    mapped_route_count = len(mapped_routes)
+    missing_route_count = len(missing_routes)
+    domain_coverage = (
+        round(mapped_route_count * 100 / required_route_count)
+        if required_route_count else None
+    )
+    if not units:
+        status = "no_work_units"
+    elif not required_domains:
+        status = "unclassified"
+    elif missing_route_count and mapped_route_count:
+        status = "partial"
+    elif missing_route_count:
+        status = "capability_gap"
+    elif unclassified_unit_ids:
+        status = "partial"
+    else:
+        status = "routes_available"
+
+    return {
+        "status": status,
+        "work_unit_count": len(units),
+        "mapped_work_unit_count": mapped_units,
+        "partially_mapped_work_unit_count": partial_units,
+        "capability_gap_work_unit_count": gap_units,
+        "unclassified_work_unit_count": len(unclassified_unit_ids),
+        "unclassified_work_unit_ids": unclassified_unit_ids[:MAX_TASK_PLAN_WORK_UNITS],
+        "work_units_with_recommended_tools": recommended_units,
+        "unclassified_units_with_candidates": unclassified_units_with_candidates,
+        "work_units_with_capability_discovery": discovery_units,
+        "required_domains": required_domains[:40],
+        "mapped_domains": mapped_domains[:40],
+        "missing_domains": missing_domains[:40],
+        "required_domain_route_count": required_route_count,
+        "mapped_domain_route_count": mapped_route_count,
+        "missing_domain_route_count": missing_route_count,
+        "domain_coverage_percent": domain_coverage,
+        "recommended_tool_names": sorted(candidate_names)[:40],
+        "evidence_boundary": (
+            "Routing availability only. A mapped domain or recommended tool does not prove "
+            "the schema is suitable, authorize an action, establish that execution occurred, "
+            "or satisfy a work-unit acceptance check."
+        ),
+    }
 
 
 def build_execution_capability_routes(
@@ -1501,12 +1741,15 @@ def build_execution_capability_routes(
             "next_action": next_action,
         })
 
+    coverage_summary = summarize_execution_capability_coverage(routed_units)
+
     return {
         "version": 2,
         "inventory_scope": (
             "The exact tools currently exposed to this agent after runtime permission filtering. "
             "Tool presence is not write authorization or owner approval."
         ),
+        "coverage_summary": coverage_summary,
         "tool_selection_policy": (
             "Recommendations are ranked hints based on each work unit's objective and artifact contract; "
             "they do not restrict the agent to those routes, and the full permission-filtered tool inventory remains available for any task. "
@@ -1777,7 +2020,7 @@ def enforce_income_task_acceptance_criteria(task: str, plan: str | None) -> str:
     if (
         len(enriched) > 7000
         or not _task_plan_has_required_sections(enriched)
-        or len(extract_acceptance_criteria(enriched, max_items=25)) > 24
+        or len(extract_execution_acceptance_criteria(enriched, max_items=MAX_EXECUTION_ACCEPTANCE_CRITERIA + 1)) > MAX_EXECUTION_ACCEPTANCE_CRITERIA
     ):
         return build_fallback_task_plan(task)
     return enriched
@@ -1908,6 +2151,154 @@ def _normalize_work_unit_delegation_review(value: object) -> dict | None:
     }
 
 
+_WORK_UNIT_PRODUCT_CHECK_STATES = {
+    "passed_for_revision",
+    "failed_for_revision",
+    "unverified_for_revision",
+    "legacy_unknown",
+    "invalid_evidence",
+    "superseded",
+}
+
+
+def _work_unit_product_check_receipt(
+    tool_name: str,
+    result: object,
+    *,
+    failed: bool,
+    tool_call_id: str,
+) -> dict | None:
+    """Build a metadata-only check receipt bound to the sandbox-tested revision."""
+    if tool_name != "run_workspace_product_check" or not isinstance(result, dict):
+        return None
+
+    product_id = " ".join(str(result.get("product_id") or "").split())[:36]
+    if not product_id:
+        return None
+
+    action = " ".join(str(result.get("action") or "").split())[:64]
+    fingerprint = str(result.get("artifact_revision_sha256") or "").strip().lower()
+    algorithm = str(result.get("artifact_fingerprint_algorithm") or "").strip()[:80]
+    raw_file_count = result.get("artifact_file_count")
+    file_count = (
+        max(0, min(100, raw_file_count))
+        if type(raw_file_count) is int else 0
+    )
+    audit_arguments = {
+        "product_id": product_id,
+        "action": action,
+        "artifact_revision_sha256": fingerprint,
+        "artifact_fingerprint_algorithm": algorithm,
+        "artifact_file_count": file_count,
+    }
+    classification = classify_product_check_evidence(
+        product_id=product_id,
+        current_revision_sha256=fingerprint,
+        audit_status="failed" if failed else "executed",
+        arguments=audit_arguments,
+        result=result,
+    )
+    state_map = {
+        "current_passed": "passed_for_revision",
+        "current_failed": "failed_for_revision",
+        "current_unverified": "unverified_for_revision",
+        "legacy_unknown": "legacy_unknown",
+        "invalid_evidence": "invalid_evidence",
+        "stale": "superseded",
+    }
+    state = state_map.get(
+        str(classification.get("verification_state") or ""),
+        "invalid_evidence",
+    )
+    if action not in PRODUCT_CHECK_ACTIONS and state == "passed_for_revision":
+        state = "invalid_evidence"
+    return {
+        "product_id": product_id,
+        "action": action,
+        "artifact_revision_sha256": (
+            fingerprint if re.fullmatch(r"[0-9a-f]{64}", fingerprint) else ""
+        ),
+        "artifact_fingerprint_algorithm": algorithm,
+        "artifact_file_count": file_count,
+        "status": state,
+        "verified_for_revision": state == "passed_for_revision",
+        "tool_call_id": " ".join(str(tool_call_id or "").split())[:120],
+    }
+
+
+def _restore_work_unit_product_check_receipts(value: object) -> list[dict]:
+    """Restore only bounded check metadata; never resume raw sandbox output."""
+    if not isinstance(value, list):
+        return []
+    restored: list[dict] = []
+    for item in value[-8:]:
+        if not isinstance(item, dict):
+            continue
+        product_id = " ".join(str(item.get("product_id") or "").split())[:36]
+        if not product_id:
+            continue
+        action = " ".join(str(item.get("action") or "").split())[:64]
+        fingerprint = str(item.get("artifact_revision_sha256") or "").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+            fingerprint = ""
+        algorithm = str(item.get("artifact_fingerprint_algorithm") or "").strip()[:80]
+        raw_count = item.get("artifact_file_count")
+        file_count = (
+            max(0, min(100, raw_count))
+            if type(raw_count) is int else 0
+        )
+        status = str(item.get("status") or "").casefold()
+        if status not in _WORK_UNIT_PRODUCT_CHECK_STATES:
+            status = "invalid_evidence"
+        if status == "passed_for_revision" and not (
+            action in PRODUCT_CHECK_ACTIONS
+            and fingerprint
+            and algorithm == PRODUCT_CHECK_FINGERPRINT_ALGORITHM
+            and file_count >= 1
+        ):
+            status = "invalid_evidence"
+        receipt = {
+            "product_id": product_id,
+            "action": action,
+            "artifact_revision_sha256": fingerprint,
+            "artifact_fingerprint_algorithm": algorithm,
+            "artifact_file_count": file_count,
+            "status": status,
+            "verified_for_revision": status == "passed_for_revision",
+            "tool_call_id": " ".join(str(item.get("tool_call_id") or "").split())[:120],
+        }
+        superseded_by_tool = " ".join(
+            str(item.get("superseded_by_tool") or "").split()
+        )[:120]
+        superseded_by_call = " ".join(
+            str(item.get("superseded_by_tool_call_id") or "").split()
+        )[:120]
+        prior_status = str(item.get("prior_status") or "").casefold()
+        if status == "superseded":
+            if superseded_by_tool:
+                receipt["superseded_by_tool"] = superseded_by_tool
+            if superseded_by_call:
+                receipt["superseded_by_tool_call_id"] = superseded_by_call
+            if prior_status in _WORK_UNIT_PRODUCT_CHECK_STATES - {"superseded"}:
+                receipt["prior_status"] = prior_status
+        restored.append(receipt)
+    return restored
+
+
+def _product_mutation_revision(result: dict) -> tuple[str, str] | None:
+    """Read a product's post-operation revision digest without retaining tool data."""
+    product_id = " ".join(str(result.get("product_id") or "").split())[:36]
+    fingerprint = str(result.get("artifact_revision_sha256") or "").strip().lower()
+    algorithm = str(result.get("artifact_fingerprint_algorithm") or "").strip()[:80]
+    if not product_id:
+        return None
+    if not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+        return product_id, ""
+    if algorithm != PRODUCT_CHECK_FINGERPRINT_ALGORITHM:
+        return product_id, ""
+    return product_id, fingerprint
+
+
 def build_work_unit_progress(
     execution_plan: dict | None,
     existing_progress: dict | None = None,
@@ -1976,6 +2367,67 @@ def build_work_unit_progress(
             ),
             "events": events,
         }
+        current_acceptance_checks = " ".join(
+            str(raw_unit.get("acceptance_checks") or "").split()
+        )
+        current_output_deliverable = " ".join(
+            str(raw_unit.get("output_deliverables") or "").split()
+        )[:600]
+        expected_acceptance_criterion = (
+            f"{unit_id}: {current_acceptance_checks}"
+            if current_acceptance_checks else ""
+        )
+        saved_acceptance = saved.get("acceptance_verification")
+        saved_acceptance_matches = bool(
+            current_acceptance_checks
+            and isinstance(saved_acceptance, dict)
+            and " ".join(str(saved_acceptance.get("criterion") or "").split())
+            == expected_acceptance_criterion
+            and " ".join(str(saved_acceptance.get("objective") or "").split())
+            == objective
+            and " ".join(str(saved_acceptance.get("output_deliverable") or "").split())
+            == current_output_deliverable
+        )
+        if saved_status == "verified" and (
+            (current_acceptance_checks and not (
+                saved_acceptance_matches
+                and str(saved_acceptance.get("status") or "").casefold() == "verified"
+                and saved_acceptance.get("verified_criteria_count") == 1
+            ))
+            or (not current_acceptance_checks and isinstance(saved_acceptance, dict))
+        ):
+            # A verified marker is revision-bound to the exact unit objective,
+            # output and acceptance check. Never carry it to a changed contract.
+            saved_status = (
+                "needs_attention"
+                if saved_acceptance_matches
+                and str(saved_acceptance.get("status") or "").casefold() == "incomplete"
+                else "awaiting_verification"
+            )
+            unit_state["status"] = saved_status
+        if saved_acceptance_matches:
+            acceptance_status = str(saved_acceptance.get("status") or "").casefold()
+            if acceptance_status in {"verified", "incomplete", "unavailable"}:
+                raw_count = saved_acceptance.get("criteria_count", 1)
+                raw_verified = saved_acceptance.get("verified_criteria_count", 0)
+                criteria_count = max(0, min(1, raw_count)) if type(raw_count) is int else 1
+                verified_count = (
+                    max(0, min(criteria_count, raw_verified))
+                    if type(raw_verified) is int else 0
+                )
+                unit_state["acceptance_verification"] = {
+                    "criterion": expected_acceptance_criterion,
+                    "objective": objective,
+                    "output_deliverable": current_output_deliverable,
+                    "status": acceptance_status,
+                    "criteria_count": criteria_count,
+                    "verified_criteria_count": verified_count,
+                }
+        product_check_evidence = _restore_work_unit_product_check_receipts(
+            saved.get("product_check_evidence")
+        )
+        if product_check_evidence:
+            unit_state["product_check_evidence"] = product_check_evidence
         if saved.get("delegated_agent_id"):
             unit_state["delegated_agent_id"] = str(saved["delegated_agent_id"])[:64]
         saved_delegation_review = _normalize_work_unit_delegation_review(
@@ -2149,6 +2601,61 @@ def record_work_unit_tool_result(
         payload.get("duplicate") is True and payload.get("executed") is False
     )
     result_failed = bool(failed)
+
+    if not duplicate_suppressed:
+        mutation_tools = {
+            "create_or_update_workspace_product",
+            "build_product_go_to_market_pack",
+        }
+        product_mutation = normalized_tool in mutation_tools
+        if normalized_tool == "run_workspace_powershell":
+            changes = payload.get("workspace_changes")
+            product_mutation = bool(
+                isinstance(changes, dict)
+                and any(
+                    isinstance(changes.get(key), list) and changes.get(key)
+                    for key in ("added", "modified", "removed")
+                )
+            )
+        if product_mutation:
+            mutation_revision = _product_mutation_revision(payload)
+            if mutation_revision is not None:
+                changed_product_id, new_fingerprint = mutation_revision
+                for unit in current["units"]:
+                    receipts = unit.get("product_check_evidence")
+                    if not isinstance(receipts, list):
+                        continue
+                    for receipt in receipts:
+                        if (
+                            not isinstance(receipt, dict)
+                            or receipt.get("product_id") != changed_product_id
+                            or receipt.get("status") in {
+                                "superseded", "legacy_unknown", "invalid_evidence"
+                            }
+                        ):
+                            continue
+                        same_revision = bool(
+                            new_fingerprint
+                            and receipt.get("artifact_revision_sha256") == new_fingerprint
+                            and receipt.get("artifact_fingerprint_algorithm")
+                            == PRODUCT_CHECK_FINGERPRINT_ALGORITHM
+                        )
+                        if same_revision:
+                            continue
+                        receipt["prior_status"] = str(receipt.get("status") or "")[:40]
+                        receipt["status"] = "superseded"
+                        receipt["verified_for_revision"] = False
+                        receipt["superseded_by_tool"] = normalized_tool
+                        receipt["superseded_by_tool_call_id"] = (
+                            " ".join(str(tool_call_id or "").split())[:120]
+                        )
+
+    result_receipt = _work_unit_product_check_receipt(
+        normalized_tool,
+        payload,
+        failed=result_failed,
+        tool_call_id=tool_call_id,
+    ) if not duplicate_suppressed else None
     if duplicate_suppressed:
         outcome = "duplicate_suppressed"
         next_status = target["status"]
@@ -2177,9 +2684,15 @@ def record_work_unit_tool_result(
         failure_category, ""
     )
     if not duplicate_suppressed:
-        # Any new confirmed action invalidates a previously finalized task-level
-        # verification marker; the next finalizer must verify the updated state.
+        # Any new confirmed action invalidates prior task and unit acceptance
+        # evidence for the affected deliverable; it must be checked again.
         current["verification_status"] = "pending"
+        target.pop("acceptance_verification", None)
+
+    if result_receipt is not None:
+        receipts = list(target.get("product_check_evidence") or [])
+        receipts.append(result_receipt)
+        target["product_check_evidence"] = receipts[-8:]
 
     target["last_tool"] = normalized_tool
     target["last_tool_call_id"] = " ".join(str(tool_call_id or "").split())[:120]
@@ -2207,17 +2720,96 @@ def finalize_work_unit_progress(
     progress: dict | None,
     *,
     verification_status: str,
+    execution_plan: dict | None = None,
+    verification: object = None,
 ) -> dict:
-    """Attach the independent task-verification outcome without overstating unit completion."""
-    current = dict(progress) if isinstance(progress, dict) else {
-        "version": 1,
-        "unit_count": 0,
-        "units": [],
-    }
+    """Attach task and per-unit acceptance outcomes without persisting raw evidence."""
+    current = (
+        build_work_unit_progress(execution_plan, progress)
+        if isinstance(execution_plan, dict)
+        else dict(progress) if isinstance(progress, dict)
+        else {"version": 1, "unit_count": 0, "units": []}
+    )
     normalized = str(verification_status or "unavailable").strip().casefold()
     if normalized not in {"verified", "incomplete", "unavailable"}:
         normalized = "unavailable"
     current["verification_status"] = normalized
+
+    if not isinstance(execution_plan, dict):
+        return current
+
+    raw_checks = verification.get("checks") if isinstance(verification, dict) else None
+    checks_by_criterion: dict[str, list[dict]] = {}
+    if isinstance(raw_checks, list):
+        for item in raw_checks[:MAX_EXECUTION_ACCEPTANCE_CRITERIA]:
+            if not isinstance(item, dict):
+                continue
+            criterion = " ".join(str(item.get("criterion") or "").split())
+            if criterion:
+                checks_by_criterion.setdefault(criterion.casefold(), []).append(item)
+
+    progress_by_id = {
+        str(item.get("work_unit_id") or "").strip(): item
+        for item in current.get("units", [])
+        if isinstance(item, dict) and str(item.get("work_unit_id") or "").strip()
+    }
+    plan_units = execution_plan.get("work_units")
+    if not isinstance(plan_units, list):
+        return current
+
+    for raw_unit in plan_units[:MAX_TASK_PLAN_WORK_UNITS]:
+        if not isinstance(raw_unit, dict):
+            continue
+        unit_id = " ".join(str(raw_unit.get("unit_id") or "").split())[:48]
+        target = progress_by_id.get(unit_id)
+        acceptance_checks = " ".join(
+            str(raw_unit.get("acceptance_checks") or "").split()
+        )
+        if target is None or not acceptance_checks:
+            continue
+
+        criterion = f"{unit_id}: {acceptance_checks}"
+        matches = checks_by_criterion.get(criterion.casefold(), [])
+        verified = bool(
+            len(matches) == 1
+            and str(matches[0].get("status") or "").strip().upper()
+            in {"VERIFIED", "NOT_APPLICABLE"}
+            and bool(" ".join(str(matches[0].get("evidence") or "").split()))
+        )
+        status = "verified" if verified else "incomplete" if matches else "unavailable"
+        target["acceptance_verification"] = {
+            "criterion": criterion,
+            "objective": " ".join(str(raw_unit.get("objective") or "").split())[:1200],
+            "output_deliverable": " ".join(
+                str(raw_unit.get("output_deliverables") or "").split()
+            )[:600],
+            "status": status,
+            "criteria_count": 1,
+            "verified_criteria_count": 1 if verified else 0,
+        }
+
+        delegation_review = _normalize_work_unit_delegation_review(
+            target.get("delegation_review")
+        )
+        # A parent-level check cannot replace the explicit child completion
+        # and review record for a delegated unit. Preserve an actual tool failure
+        # even if a separate candidate-output check appears to pass.
+        if (
+            verified
+            and target.get("status") not in {"delegated", "needs_attention"}
+            and (
+                delegation_review is None
+                or delegation_review.get("status") == "verified"
+            )
+        ):
+            target["status"] = "verified"
+        elif not verified and target.get("status") == "verified":
+            # A later failed or unavailable re-check invalidates an earlier
+            # completion marker instead of leaving contradictory progress.
+            target["status"] = (
+                "needs_attention" if matches else "awaiting_verification"
+            )
+
     return current
 
 
@@ -2429,6 +3021,42 @@ def render_work_unit_progress(progress: dict | None) -> str:
         objective = " ".join(str(unit.get("objective") or "").split())[:500]
         attempts = max(0, int(unit.get("attempt_count") or 0))
         lines.append(f"- {unit_id} [{status}; {attempts} tool attempt(s)]: {objective}")
+        product_check_evidence = unit.get("product_check_evidence")
+        if isinstance(product_check_evidence, list):
+            for receipt in product_check_evidence[-3:]:
+                if not isinstance(receipt, dict):
+                    continue
+                check_status = str(receipt.get("status") or "invalid_evidence").replace("_", " ")
+                check_action = str(receipt.get("action") or "unknown")[:64]
+                product_ref = str(receipt.get("product_id") or "")[:8]
+                revision = str(receipt.get("artifact_revision_sha256") or "")
+                revision_hint = revision[:12] if revision else "unavailable"
+                check_line = (
+                    f"  Product check: {check_status} ({check_action}; "
+                    f"product {product_ref or 'unknown'}; revision sha256:{revision_hint})."
+                )
+                if receipt.get("status") == "superseded":
+                    check_line += (
+                        " A later product edit superseded this check; it does not validate the latest revision."
+                    )
+                elif receipt.get("status") == "passed_for_revision":
+                    check_line += (
+                        " This pass applies only to the recorded revision; later edits require a new check."
+                    )
+                lines.append(check_line)
+        acceptance_verification = unit.get("acceptance_verification")
+        if isinstance(acceptance_verification, dict):
+            acceptance_status = str(
+                acceptance_verification.get("status") or "unavailable"
+            ).replace("_", " ")
+            criteria_count = max(0, int(acceptance_verification.get("criteria_count") or 0))
+            verified_count = max(0, min(criteria_count, int(
+                acceptance_verification.get("verified_criteria_count") or 0
+            )))
+            lines.append(
+                f"  Unit acceptance evidence: {acceptance_status} "
+                f"({verified_count}/{criteria_count} criterion(s) verified)."
+            )
         last_tool = str(unit.get("last_tool") or "").strip()
         if last_tool:
             lines.append(

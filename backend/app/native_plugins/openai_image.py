@@ -16,18 +16,26 @@ register_native_service(NativeServiceDefinition(
             "method": "POST",
             "path": "/v1/images/generations",
             "summary": "Generate an image using OpenAI GPT Image",
-            "permission": "write",
+            "permission": "generate",
+        },
+        {
+            "operation_id": "edit_workspace_image",
+            "method": "POST",
+            "path": "/v1/images/edits",
+            "summary": "Edit an existing image using OpenAI GPT Image",
+            "permission": "generate",
         },
         {
             "operation_id": "generate_workspace_animation",
             "method": "POST",
             "path": "/v1/images/generations",
             "summary": "Generate an animated image using OpenAI GPT Image",
-            "permission": "write",
+            "permission": "generate",
         },
     ),
     tool_operations={
         "generate_workspace_image": "generate_workspace_image",
+        "edit_workspace_image": "edit_workspace_image",
         "generate_workspace_animation": "generate_workspace_animation",
     },
 ))

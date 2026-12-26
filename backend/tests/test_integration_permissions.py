@@ -377,8 +377,9 @@ def test_provider_backed_builtin_services_expose_their_supported_actions():
         "resend-email-sender": [("send_workspace_email", "write")],
         "fal-video-generator": [("generate_workspace_video", "generate")],
         "openai-image-generator": [
-            ("generate_workspace_image", "write"),
-            ("generate_workspace_animation", "write"),
+            ("generate_workspace_image", "generate"),
+            ("edit_workspace_image", "generate"),
+            ("generate_workspace_animation", "generate"),
         ],
     }
 

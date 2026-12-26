@@ -34,6 +34,21 @@ def build_kernel_readiness_report(
     shared_repositories: int | None,
     workflow_mode: str | None,
     auto_spawn_enabled: bool | None,
+    built_in_job_search_sources: list[str] | None = None,
+    web_research_configured: bool | None = None,
+    enabled_agents_with_web_research: int | None = None,
+    web_research_agents_with_configured_model_provider: int | None = None,
+    income_leads_total: int | None = None,
+    income_open_research_leads: int | None = None,
+    income_expired_leads: int | None = None,
+    income_economics_complete_leads: int | None = None,
+    workspace_products_total: int | None = None,
+    buyer_validation_events_total: int | None = None,
+    buyer_validation_positive_events_total: int | None = None,
+    channel_measurements_total: int | None = None,
+    prospect_stage_events_total: int | None = None,
+    accepted_paid_pilots_total: int | None = None,
+    verified_income_receipts_total: int | None = None,
 ) -> dict:
     """Build a safe, operator-facing report without exposing workspace data."""
     current = sorted(set(str(item) for item in current_revisions))
@@ -130,6 +145,28 @@ def build_kernel_readiness_report(
             "One or more enabled agents lack a private repository; inspect agent repository provisioning."
         )
 
+    income_search_setup_checked = (
+        web_research_configured is not None
+        and enabled_agents_with_web_research is not None
+        and web_research_agents_with_configured_model_provider is not None
+    )
+    if schema_current and web_research_configured is False:
+        warnings.append(
+            "General public-web income research needs TAVILY_API_KEY; explicit job searches can still use the built-in public job feeds."
+        )
+    if schema_current and enabled_agents_with_web_research == 0:
+        warnings.append(
+            "No enabled agent has web research enabled; broad public-web research is unavailable, but explicit job searches can still use the built-in public job feeds."
+        )
+    elif (
+        schema_current
+        and (enabled_agents_with_web_research or 0) > 0
+        and web_research_agents_with_configured_model_provider == 0
+    ):
+        warnings.append(
+            "No enabled web-research agent has a configured language-model provider for broad public-web research; explicit job searches can still use the built-in public job feeds."
+        )
+
     execution_ready = bool(
         database_ok
         and schema_current
@@ -139,6 +176,125 @@ def build_kernel_readiness_report(
         and unreadable_provider_credentials is not None
         and unreadable_provider_credentials == 0
     )
+    income_scan_configuration_ready = (
+        bool(
+            database_ok
+            and schema_current
+            and execution_ready
+            and web_research_configured is True
+            and (enabled_agents_with_web_research or 0) > 0
+            and (web_research_agents_with_configured_model_provider or 0) > 0
+        )
+        if income_search_setup_checked else None
+    )
+    job_search_sources_checked = built_in_job_search_sources is not None
+    normalized_job_search_sources: list[str] = []
+    seen_job_search_sources: set[str] = set()
+    if job_search_sources_checked:
+        for raw_name in (built_in_job_search_sources or [])[:8]:
+            if not isinstance(raw_name, str):
+                continue
+            name = " ".join(raw_name.split())[:80]
+            key = name.casefold()
+            if not name or key in seen_job_search_sources:
+                continue
+            seen_job_search_sources.add(key)
+            normalized_job_search_sources.append(name)
+    job_search_adapter_status = (
+        "not_checked"
+        if not job_search_sources_checked
+        else "available"
+        if normalized_job_search_sources
+        else "unavailable"
+    )
+    job_search_scan_ready = (
+        bool(database_ok and schema_current and execution_ready and normalized_job_search_sources)
+        if job_search_sources_checked else None
+    )
+    job_search_scan_readiness_status = (
+        "not_checked"
+        if job_search_scan_ready is None
+        else "ready"
+        if job_search_scan_ready
+        else "needs_configuration"
+    )
+
+    income_queue_status = (
+        "not_checked"
+        if income_leads_total is None
+        else "populated"
+        if income_leads_total > 0
+        else "empty"
+    )
+
+    value_delivery_values = {
+        "workspace_products": workspace_products_total,
+        "buyer_validation_events": buyer_validation_events_total,
+        "positive_buyer_validation_events": buyer_validation_positive_events_total,
+        "channel_measurements": channel_measurements_total,
+        "prospect_stage_events": prospect_stage_events_total,
+        "accepted_paid_pilots": accepted_paid_pilots_total,
+        "verified_income_receipts": verified_income_receipts_total,
+    }
+    value_delivery_checked = all(
+        type(value) is int and value >= 0
+        for value in value_delivery_values.values()
+    )
+    value_delivery_status = "not_checked"
+    value_delivery_stage = "not_checked"
+    next_value_delivery_milestone = (
+        "Run the current-schema readiness check before assessing value-delivery evidence."
+    )
+    if value_delivery_checked:
+        value_delivery_status = (
+            "activity_recorded"
+            if any(value_delivery_values.values())
+            else "no_activity_recorded"
+        )
+        if value_delivery_values["verified_income_receipts"] > 0:
+            value_delivery_stage = "verified_cash_received"
+            next_value_delivery_milestone = (
+                "Scale repeatable delivery while monitoring reversals, contribution margin, and channel economics."
+            )
+        elif value_delivery_values["accepted_paid_pilots"] > 0:
+            value_delivery_stage = "paid_pilot_accepted"
+            next_value_delivery_milestone = (
+                "Deliver the accepted scope, record buyer acceptance, issue the agreed invoice, and reconcile the provider receipt."
+            )
+        elif value_delivery_values["prospect_stage_events"] > 0:
+            value_delivery_stage = "buyer_engagement"
+            next_value_delivery_milestone = (
+                "Qualify buyer interest and progress a suitable prospect toward an evidence-backed paid commitment."
+            )
+        elif value_delivery_values["channel_measurements"] > 0:
+            value_delivery_stage = "market_measurement"
+            next_value_delivery_milestone = (
+                "Use observed channel performance to refine acquisition and buyer qualification."
+            )
+        elif value_delivery_values["buyer_validation_events"] > 0:
+            value_delivery_stage = "buyer_validation"
+            next_value_delivery_milestone = (
+                "Turn validation evidence into a truthful offer and measure one suitable acquisition channel."
+            )
+        elif value_delivery_values["workspace_products"] > 0:
+            value_delivery_stage = "deliverable_creation"
+            next_value_delivery_milestone = (
+                "Validate the deliverable with relevant buyers before assuming market demand."
+            )
+        else:
+            value_delivery_stage = "not_started"
+            next_value_delivery_milestone = (
+                "Create the first useful deliverable and validate it against a real user or buyer problem."
+            )
+
+    def value_delivery_metric(value: int | None, meaning: str) -> dict:
+        valid_count = type(value) is int and value >= 0
+        return {
+            "status": "not_checked" if not valid_count else "recorded" if value > 0 else "none_recorded",
+            "count": value if valid_count else None,
+            "meaning": meaning,
+        }
+
     return {
         "status": "ready" if database_ok and schema_current else "not_ready",
         "execution_ready": execution_ready,
@@ -177,6 +333,86 @@ def build_kernel_readiness_report(
             "workflow": {
                 "mode": mode,
                 "automatic_child_agent_creation_enabled": auto_spawn_enabled,
+            },
+            "job_search": {
+                "adapter_status": job_search_adapter_status,
+                "available_sources": normalized_job_search_sources,
+                "authentication_required": False,
+                "explicit_job_search_intent_required": True,
+                "scan_readiness_status": job_search_scan_readiness_status,
+                "scan_ready": job_search_scan_ready,
+                "live_connectivity": "not_tested",
+            },
+            "value_delivery": {
+                "status": value_delivery_status,
+                "evidence_stage": value_delivery_stage,
+                "creation": value_delivery_metric(
+                    workspace_products_total,
+                    "Saved product or deliverable records; not proof of external publication.",
+                ),
+                "buyer_validation": {
+                    "status": (
+                        "not_checked"
+                        if not value_delivery_checked
+                        else "recorded"
+                        if buyer_validation_events_total > 0
+                        else "none_recorded"
+                    ),
+                    "owner_attested_events": (
+                        buyer_validation_events_total if value_delivery_checked else None
+                    ),
+                    "positive_owner_attested_events": (
+                        buyer_validation_positive_events_total if value_delivery_checked else None
+                    ),
+                    "independent_market_verification": "not_established_by_record_counts",
+                },
+                "market_activity": {
+                    "channel_measurements": value_delivery_metric(
+                        channel_measurements_total,
+                        "Owner-attested channel measurement snapshots; not independently audited traffic.",
+                    ),
+                    "prospect_stage_events": value_delivery_metric(
+                        prospect_stage_events_total,
+                        "Owner-attested prospect progression events; not unique independently verified buyers.",
+                    ),
+                },
+                "commercial_commitments": value_delivery_metric(
+                    accepted_paid_pilots_total,
+                    "Owner-confirmed accepted paid-pilot records; not proof of completed delivery or payment.",
+                ),
+                "cash_realization": value_delivery_metric(
+                    verified_income_receipts_total,
+                    "Received ledger entries with verified provider signature and verified receipt status.",
+                ),
+                "next_milestone": next_value_delivery_milestone,
+                "evidence_boundary": (
+                    "Counts summarize records, not market size, independent demand, customer retention, or profitability. "
+                    "Only signature-verified received ledger entries count as realized cash."
+                ),
+            },
+            "income_discovery": {
+                "configuration_status": (
+                    "not_checked"
+                    if income_scan_configuration_ready is None
+                    else "ready"
+                    if income_scan_configuration_ready
+                    else "needs_configuration"
+                ),
+                "configuration_ready": income_scan_configuration_ready,
+                "search_provider": "tavily",
+                "search_provider_configured": web_research_configured,
+                "enabled_agents_with_web_research": enabled_agents_with_web_research,
+                "web_research_agents_with_configured_model_provider": (
+                    web_research_agents_with_configured_model_provider
+                ),
+                "live_search_connectivity": "not_tested",
+                "queue": {
+                    "status": income_queue_status,
+                    "total_leads": income_leads_total,
+                    "open_research_leads": income_open_research_leads,
+                    "expired_leads": income_expired_leads,
+                    "economics_complete_leads": income_economics_complete_leads,
+                },
             },
         },
         "warnings": warnings,

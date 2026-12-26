@@ -344,6 +344,255 @@ class WorkspaceProduct(Base):
         return files
 
 
+
+class WorkspaceProductValidationEvidence(Base):
+    """Append-only, owner-attested buyer-validation observations for one private product."""
+
+    __tablename__ = "workspace_product_validation_evidence"
+    __table_args__ = (
+        Index(
+            "ix_product_validation_evidence_product_recorded",
+            "product_id",
+            "recorded_at",
+        ),
+        CheckConstraint("buyer_count >= 1", name="ck_product_validation_buyer_count_positive"),
+        CheckConstraint(
+            "event_type IN ('problem_interview', 'prototype_demo', 'pricing_feedback', "
+            "'pilot_interest', 'pilot_proposal', 'delivery_feedback')",
+            name="ck_product_validation_event_type",
+        ),
+        CheckConstraint(
+            "outcome IN ('positive', 'neutral', 'negative', 'inconclusive')",
+            name="ck_product_validation_outcome",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    product_id: Mapped[str] = mapped_column(
+        ForeignKey("workspace_products.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    event_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False)
+    buyer_segment: Mapped[str] = mapped_column(String(200), nullable=False)
+    buyer_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    evidence_note: Mapped[str] = mapped_column(Text, nullable=False)
+    evidence_url: Mapped[str | None] = mapped_column(String(2000), nullable=True)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        server_default=func.now(),
+        nullable=False,
+    )
+    owner_confirmed: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        server_default=true(),
+        nullable=False,
+    )
+    event_source: Mapped[str] = mapped_column(
+        String(32),
+        default="owner_attestation",
+        server_default="owner_attestation",
+        nullable=False,
+    )
+
+
+class WorkspaceProductCommercialPilot(Base):
+    """Owner-attested accepted paid pilot linked to the standard delivery/invoice workflow."""
+
+    __tablename__ = "workspace_product_commercial_pilots"
+    __table_args__ = (
+        UniqueConstraint("product_id", "agreement_reference", name="uq_product_commercial_pilot_reference"),
+        UniqueConstraint("income_opportunity_id", name="uq_product_commercial_pilot_income_opportunity"),
+        Index("ix_product_commercial_pilots_product_accepted", "product_id", "accepted_at"),
+        Index(
+            "uq_product_commercial_pilot_prospect_reference",
+            "product_id",
+            "prospect_reference",
+            unique=True,
+        ),
+        CheckConstraint("amount > 0", name="ck_product_commercial_pilot_positive_amount"),
+        CheckConstraint(
+            "length(currency) = 3 AND currency = upper(currency)",
+            name="ck_product_commercial_pilot_currency",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    product_id: Mapped[str] = mapped_column(ForeignKey("workspace_products.id", ondelete="CASCADE"), nullable=False)
+    income_opportunity_id: Mapped[str] = mapped_column(
+        ForeignKey("income_opportunity_leads.id", ondelete="RESTRICT"), nullable=False
+    )
+    agreement_reference: Mapped[str] = mapped_column(String(120), nullable=False)
+    title: Mapped[str] = mapped_column(String(240), nullable=False)
+    buyer_segment: Mapped[str] = mapped_column(String(200), nullable=False)
+    scope_of_work: Mapped[str] = mapped_column(Text, nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Numeric(24, 6), nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), nullable=False)
+    payment_terms: Mapped[str] = mapped_column(String(1000), nullable=False)
+    milestones: Mapped[list] = mapped_column(JSON, nullable=False)
+    accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    evidence_note: Mapped[str] = mapped_column(Text, nullable=False)
+    evidence_url: Mapped[str | None] = mapped_column(String(2000), nullable=True)
+    owner_confirmed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    event_source: Mapped[str] = mapped_column(
+        String(32), default="owner_attestation", server_default="owner_attestation", nullable=False
+    )
+    recorded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, server_default=func.now(), nullable=False
+    )
+    prospect_reference: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    source_plan_id: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    source_channel_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+
+
+class WorkspaceProductChannelPerformanceSnapshot(Base):
+    """Append-only cumulative acquisition metrics attested by the workspace owner."""
+
+    __tablename__ = "workspace_product_channel_performance"
+    __table_args__ = (
+        UniqueConstraint(
+            "product_id",
+            "measurement_reference",
+            name="uq_product_channel_measurement_reference",
+        ),
+        Index(
+            "ix_product_channel_performance_plan_channel_observed",
+            "product_id",
+            "plan_id",
+            "channel_id",
+            "observed_at",
+        ),
+        CheckConstraint("impressions IS NULL OR impressions >= 0", name="ck_product_channel_impressions_nonnegative"),
+        CheckConstraint("visits IS NULL OR visits >= 0", name="ck_product_channel_visits_nonnegative"),
+        CheckConstraint("qualified_leads IS NULL OR qualified_leads >= 0", name="ck_product_channel_qualified_nonnegative"),
+        CheckConstraint("trials IS NULL OR trials >= 0", name="ck_product_channel_trials_nonnegative"),
+        CheckConstraint("reported_sales IS NULL OR reported_sales >= 0", name="ck_product_channel_sales_nonnegative"),
+        CheckConstraint("spend_amount IS NULL OR spend_amount >= 0", name="ck_product_channel_spend_nonnegative"),
+        CheckConstraint(
+            "(spend_amount IS NULL AND spend_currency IS NULL) OR "
+            "(spend_amount IS NOT NULL AND spend_currency IS NOT NULL)",
+            name="ck_product_channel_spend_currency_pair",
+        ),
+        CheckConstraint(
+            "spend_currency IS NULL OR (length(spend_currency) = 3 AND spend_currency = upper(spend_currency))",
+            name="ck_product_channel_currency",
+        ),
+        CheckConstraint(
+            "channel_id IN ('search_content', 'communities', 'marketplaces', 'partnerships', "
+            "'referrals', 'direct_sales', 'paid_acquisition', 'integrations', 'launch_platforms')",
+            name="ck_product_channel_supported_channel",
+        ),
+        CheckConstraint("length(plan_id) = 16", name="ck_product_channel_plan_id_length"),
+        CheckConstraint("owner_confirmed = true", name="ck_product_channel_owner_confirmed"),
+        CheckConstraint("event_source = 'owner_attestation'", name="ck_product_channel_event_source"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    product_id: Mapped[str] = mapped_column(ForeignKey("workspace_products.id", ondelete="CASCADE"), nullable=False)
+    plan_id: Mapped[str] = mapped_column(String(16), nullable=False)
+    measurement_reference: Mapped[str] = mapped_column(String(120), nullable=False)
+    channel_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    impressions: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    visits: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    qualified_leads: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    trials: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    reported_sales: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    spend_amount: Mapped[Decimal | None] = mapped_column(Numeric(24, 6), nullable=True)
+    spend_currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
+    evidence_note: Mapped[str] = mapped_column(Text, nullable=False)
+    evidence_url: Mapped[str | None] = mapped_column(String(2000), nullable=True)
+    owner_confirmed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    event_source: Mapped[str] = mapped_column(String(32), default="owner_attestation", server_default="owner_attestation", nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, server_default=func.now(), nullable=False)
+
+
+
+class WorkspaceProductProspectStageEvent(Base):
+    """Append-only anonymised funnel stage event linked to a private product and optional accepted pilot."""
+
+    __tablename__ = "workspace_product_prospect_stage_events"
+    __table_args__ = (
+        UniqueConstraint(
+            "product_id",
+            "event_reference",
+            name="uq_product_prospect_event_reference",
+        ),
+        UniqueConstraint(
+            "commercial_pilot_id",
+            name="uq_product_prospect_stage_pilot_link",
+        ),
+        Index(
+            "ix_product_prospect_history",
+            "product_id",
+            "plan_id",
+            "prospect_reference",
+            "observed_at",
+        ),
+        Index(
+            "ix_product_prospect_channel_stage",
+            "product_id",
+            "plan_id",
+            "channel_id",
+            "stage",
+            "observed_at",
+        ),
+        CheckConstraint("length(plan_id) = 16", name="ck_product_prospect_plan_id_length"),
+        CheckConstraint(
+            "channel_id IN ('search_content', 'communities', 'marketplaces', 'partnerships', "
+            "'referrals', 'direct_sales', 'paid_acquisition', 'integrations', 'launch_platforms')",
+            name="ck_product_prospect_supported_channel",
+        ),
+        CheckConstraint(
+            "stage IN ('identified', 'qualified', 'demo_completed', 'proposal_prepared', "
+            "'proposal_sent', 'paid_pilot_accepted', 'lost')",
+            name="ck_product_prospect_supported_stage",
+        ),
+        CheckConstraint("owner_confirmed = true", name="ck_product_prospect_owner_confirmed"),
+        CheckConstraint("event_source = 'owner_attestation'", name="ck_product_prospect_event_source"),
+        CheckConstraint(
+            "(stage = 'paid_pilot_accepted' AND commercial_pilot_id IS NOT NULL) OR "
+            "(stage <> 'paid_pilot_accepted' AND commercial_pilot_id IS NULL)",
+            name="ck_product_prospect_accepted_pilot_link",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    product_id: Mapped[str] = mapped_column(
+        ForeignKey("workspace_products.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    plan_id: Mapped[str] = mapped_column(String(16), nullable=False)
+    prospect_reference: Mapped[str] = mapped_column(String(80), nullable=False)
+    event_reference: Mapped[str] = mapped_column(String(120), nullable=False)
+    channel_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    stage: Mapped[str] = mapped_column(String(32), nullable=False)
+    buyer_segment: Mapped[str] = mapped_column(String(200), nullable=False)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    evidence_note: Mapped[str] = mapped_column(Text, nullable=False)
+    evidence_url: Mapped[str | None] = mapped_column(String(2000), nullable=True)
+    owner_confirmed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    event_source: Mapped[str] = mapped_column(
+        String(32),
+        default="owner_attestation",
+        server_default="owner_attestation",
+        nullable=False,
+    )
+    commercial_pilot_id: Mapped[str | None] = mapped_column(
+        ForeignKey("workspace_product_commercial_pilots.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    recorded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        server_default=func.now(),
+        nullable=False,
+    )
+
+
 class WorkspaceAsset(Base):
     """Binary image, video or audio assets returned by agent-connected services."""
 
@@ -621,6 +870,7 @@ class IncomeOpportunityLead(Base):
     __table_args__ = (
         Index("ix_income_opportunity_status_seen", "status", "last_seen_at"),
         Index("ix_income_opportunity_category_seen", "category", "last_seen_at"),
+        Index("ix_income_opportunity_expiry_status", "expires_at_utc", "status"),
         CheckConstraint(
             "gross_payout IS NULL OR gross_payout >= 0",
             name="ck_income_opportunity_nonnegative_payout",
@@ -643,6 +893,7 @@ class IncomeOpportunityLead(Base):
     evidence_excerpt: Mapped[str] = mapped_column(Text, nullable=False, default="")
     published_at: Mapped[str | None] = mapped_column(String(80), nullable=True)
     expires_at: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    expires_at_utc: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     gross_payout: Mapped[Decimal | None] = mapped_column(Numeric(24, 6), nullable=True)
     payout_currency: Mapped[str | None] = mapped_column(String(8), nullable=True)
     estimated_hours: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
@@ -702,4 +953,24 @@ class IncomeLedgerEntry(Base):
         nullable=True,
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class IncomeLedgerTransactionGuard(Base):
+    """Stable serialization row for all provider events on one transaction.
+
+    The row is inserted idempotently and then selected FOR UPDATE in the same
+    database transaction as the payout event. This closes the empty-set locking
+    gap where two first-time events otherwise have no ledger row to lock.
+    """
+
+    __tablename__ = "income_ledger_transaction_guards"
+
+    provider: Mapped[str] = mapped_column(String(100), primary_key=True)
+    provider_transaction_id: Mapped[str] = mapped_column(String(200), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=utcnow,
+        server_default=func.now(),
+        nullable=False,
+    )
 

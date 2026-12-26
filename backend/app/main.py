@@ -12,7 +12,7 @@ import mimetypes
 import re
 import secrets
 from urllib.parse import urlencode
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import httpx
 
@@ -34,14 +34,31 @@ from app.repository_versions import (
     archive_and_advance_repository_file,
     next_repository_file_version,
 )
+from app.product_handoff import (
+    HANDOFF_MANIFEST_PATH,
+    is_product_handoff_snapshot,
+)
 from app.database import SessionLocal, engine, get_session
 from app.models import (
     Agent, AgentAutonomySchedule, AgentBudgetAllocation, AgentExecution, AgentIntegrationAccess, AgentToolAction,
     Base, BudgetTransaction, EcosystemBudget, IntegrationConnection, Provider, RunRecord,
     ServiceNotification, WorkflowDiagram, WorkflowSession, WorkspaceAgentConfiguration, WorkspaceAsset,
     WorkspaceProduct, WorkspaceRepository, WorkspaceRepositoryFile, WorkspaceOAuthAccount,
+    WorkspaceProductValidationEvidence,
+    WorkspaceProductCommercialPilot,
+    WorkspaceProductChannelPerformanceSnapshot,
+    WorkspaceProductProspectStageEvent,
     IncomeOpportunityLead,
     IncomeLedgerEntry,
+)
+from app.income_opportunity_store import expire_due_income_opportunities
+from app.channel_performance import (
+    ChannelPerformanceError, append_channel_performance_snapshot,
+    selected_plan_channel_ids, summarize_channel_performance,
+)
+from app.prospect_pipeline import (
+    ProspectPipelineError, append_prospect_stage_event,
+    create_accepted_pilot_stage_event, load_product_prospect_pipeline,
 )
 from app.orchestrator import (
     AgentOrchestrator,
@@ -106,6 +123,14 @@ from app.schemas import (
     WorkspaceProductFileRename,
     WorkspaceProductGitAutomationUpdate,
     WorkspaceProductSummaryOut,
+    WorkspaceProductValidationEvidenceIn,
+    WorkspaceProductValidationEvidenceOut,
+    WorkspaceProductCommercialPilotIn,
+    WorkspaceProductCommercialPilotOut,
+    WorkspaceProductChannelPerformanceSnapshotIn,
+    WorkspaceProductChannelPerformanceSnapshotOut,
+    WorkspaceProductProspectStageEventIn,
+    WorkspaceProductProspectStageEventOut,
     WorkspaceAssetSummaryOut,
     WorkspaceRepositoryCreate,
     WorkspaceRepositoryFileOut,
@@ -144,6 +169,7 @@ from app.agent_core import (
 from app.agent_runtime_snapshot import build_agent_runtime_snapshot
 from app.kernel_readiness import build_kernel_readiness_report, current_alembic_heads
 from app.income_discovery_runtime import (
+    BUILT_IN_JOB_SEARCH_SOURCES,
     INCOME_STATES,
     build_income_opportunity_assessment,
     transition_income_opportunity,
@@ -190,6 +216,7 @@ from app.products import (
     validate_product_name,
 )
 from app.run_deliverables import router as run_deliverables_router
+from app.connector_verification import router as connector_verification_router
 
 
 DEFAULT_PROVIDERS = [
@@ -655,6 +682,10 @@ async def process_due_autonomy_schedules(
     created_runs: list[tuple[str, RunCreate]] = []
 
     async with factory() as session:
+        expired_leads = await expire_due_income_opportunities(session, now=current)
+        if expired_leads:
+            logger.info("Income lifecycle sweep expired %s due opportunities.", expired_leads)
+
         terminal_outcome = (
             select(RunRecord.id)
             .where(
@@ -950,6 +981,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.include_router(run_deliverables_router)
+app.include_router(connector_verification_router)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins,
@@ -1459,12 +1491,20 @@ async def kernel_readiness(session: AsyncSession = Depends(get_session)):
     shared_repositories = None
     workflow_mode = None
     auto_spawn_enabled = None
+    value_delivery_counts = None
 
     if schema_current:
         enabled_agent_models = list((await session.scalars(
             select(Agent.model).where(Agent.enabled.is_(True))
         )).all())
         enabled_agents = len(enabled_agent_models)
+        enabled_web_research_models = list((await session.scalars(
+            select(Agent.model).where(
+                Agent.enabled.is_(True),
+                Agent.web_research_enabled.is_(True),
+            )
+        )).all())
+        web_research_configured = bool(settings.tavily_api_key)
         # The orchestrator preloads agent model providers plus shared service
         # providers (OpenAI, fal.ai, Resend and GitHub) for ordinary workflows.
         # Mirror that complete set: an unreadable optional adapter credential can
@@ -1536,6 +1576,89 @@ async def kernel_readiness(session: AsyncSession = Depends(get_session)):
             scope_counts.get(scope, 0)
             for scope in ("group", "workspace", "user_shared", "ecosystem")
         )
+        web_research_agents_with_configured_model_provider = sum(
+            1
+            for model in enabled_web_research_models
+            if str(model or "").split("/", 1)[0] in configured_provider_types
+        )
+
+        income_status_rows = await session.execute(
+            select(
+                IncomeOpportunityLead.status,
+                func.count(IncomeOpportunityLead.id),
+            ).group_by(IncomeOpportunityLead.status)
+        )
+        income_status_counts = {
+            str(status): int(count)
+            for status, count in income_status_rows.all()
+        }
+        income_leads_total = sum(income_status_counts.values())
+        income_open_research_leads = sum(
+            income_status_counts.get(status, 0)
+            for status in ("discovered", "assessed", "eligible")
+        )
+        income_expired_leads = income_status_counts.get("expired", 0)
+        income_economics_complete_leads = int(await session.scalar(
+            select(func.count(IncomeOpportunityLead.id)).where(
+                IncomeOpportunityLead.economics_complete.is_(True)
+            )
+        ) or 0)
+
+        # Aggregate the entire value-delivery path without exposing product,
+        # prospect, buyer, invoice, or provider details.
+        value_delivery_row = (await session.execute(
+            select(
+                select(func.count(WorkspaceProduct.id))
+                .scalar_subquery()
+                .label("workspace_products"),
+                select(func.count(WorkspaceProductValidationEvidence.id))
+                .where(WorkspaceProductValidationEvidence.owner_confirmed.is_(True))
+                .scalar_subquery()
+                .label("buyer_validation_events"),
+                select(func.count(WorkspaceProductValidationEvidence.id))
+                .where(
+                    WorkspaceProductValidationEvidence.owner_confirmed.is_(True),
+                    WorkspaceProductValidationEvidence.outcome == "positive",
+                )
+                .scalar_subquery()
+                .label("positive_buyer_validation_events"),
+                select(func.count(WorkspaceProductChannelPerformanceSnapshot.id))
+                .where(WorkspaceProductChannelPerformanceSnapshot.owner_confirmed.is_(True))
+                .scalar_subquery()
+                .label("channel_measurements"),
+                select(func.count(WorkspaceProductProspectStageEvent.id))
+                .where(WorkspaceProductProspectStageEvent.owner_confirmed.is_(True))
+                .scalar_subquery()
+                .label("prospect_stage_events"),
+                select(func.count(WorkspaceProductCommercialPilot.id))
+                .where(
+                    WorkspaceProductCommercialPilot.owner_confirmed.is_(True),
+                    WorkspaceProductCommercialPilot.event_source == "owner_attestation",
+                )
+                .scalar_subquery()
+                .label("accepted_paid_pilots"),
+                select(func.count(IncomeLedgerEntry.id))
+                .where(
+                    IncomeLedgerEntry.status == "received",
+                    IncomeLedgerEntry.signature_verified.is_(True),
+                    IncomeLedgerEntry.actual_income_verified.is_(True),
+                )
+                .scalar_subquery()
+                .label("verified_income_receipts"),
+            )
+        )).one()
+        value_delivery_counts = {
+            "workspace_products_total": int(value_delivery_row.workspace_products or 0),
+            "buyer_validation_events_total": int(value_delivery_row.buyer_validation_events or 0),
+            "buyer_validation_positive_events_total": int(
+                value_delivery_row.positive_buyer_validation_events or 0
+            ),
+            "channel_measurements_total": int(value_delivery_row.channel_measurements or 0),
+            "prospect_stage_events_total": int(value_delivery_row.prospect_stage_events or 0),
+            "accepted_paid_pilots_total": int(value_delivery_row.accepted_paid_pilots or 0),
+            "verified_income_receipts_total": int(value_delivery_row.verified_income_receipts or 0),
+        }
+
         diagram = await session.get(WorkflowDiagram, "workspace")
         workflow_mode = getattr(diagram, "operating_mode", None) or "unsupervised"
         auto_spawn_enabled = (
@@ -1556,6 +1679,33 @@ async def kernel_readiness(session: AsyncSession = Depends(get_session)):
         shared_repositories=shared_repositories,
         workflow_mode=workflow_mode,
         auto_spawn_enabled=auto_spawn_enabled,
+        built_in_job_search_sources=(
+            list(BUILT_IN_JOB_SEARCH_SOURCES) if schema_current else None
+        ),
+        web_research_configured=(
+            web_research_configured if schema_current else None
+        ),
+        enabled_agents_with_web_research=(
+            len(enabled_web_research_models) if schema_current else None
+        ),
+        web_research_agents_with_configured_model_provider=(
+            web_research_agents_with_configured_model_provider if schema_current else None
+        ),
+        income_leads_total=income_leads_total if schema_current else None,
+        income_open_research_leads=income_open_research_leads if schema_current else None,
+        income_expired_leads=income_expired_leads if schema_current else None,
+        income_economics_complete_leads=(
+            income_economics_complete_leads if schema_current else None
+        ),
+        **(value_delivery_counts if schema_current and value_delivery_counts is not None else {
+            "workspace_products_total": None,
+            "buyer_validation_events_total": None,
+            "buyer_validation_positive_events_total": None,
+            "channel_measurements_total": None,
+            "prospect_stage_events_total": None,
+            "accepted_paid_pilots_total": None,
+            "verified_income_receipts_total": None,
+        }),
     )
     return JSONResponse(
         status_code=200 if schema_current else 503,
@@ -1668,19 +1818,85 @@ async def ingest_income_webhook(
 )
 async def list_income_opportunities(
     status: str | None = None,
+    category: str | None = None,
+    currency: str | None = None,
+    economics_complete: bool | None = None,
+    search: str | None = None,
+    min_gross_payout: Decimal | None = None,
+    sort_by: str = "last_seen",
+    sort_order: str = "desc",
     limit: int = 50,
     offset: int = 0,
     session: AsyncSession = Depends(get_session),
 ):
-    """List durable public-source income leads; these are not applications or earnings."""
+    """Search and sort durable opportunity leads; these are not applications or earnings."""
     if status is not None and status not in INCOME_STATES:
         raise HTTPException(status_code=400, detail="Unknown income opportunity status.")
     if not 1 <= limit <= 100 or not 0 <= offset <= 10000:
         raise HTTPException(status_code=400, detail="Income opportunity pagination is outside supported bounds.")
+
+    normalized_category = " ".join(str(category or "").split()).casefold()
+    if len(normalized_category) > 80:
+        raise HTTPException(status_code=400, detail="Income opportunity category is too long.")
+    normalized_currency = " ".join(str(currency or "").split()).upper()
+    if normalized_currency and (
+        not 3 <= len(normalized_currency) <= 8 or not normalized_currency.isalnum()
+    ):
+        raise HTTPException(status_code=400, detail="Income opportunity currency filter is invalid.")
+    normalized_search = " ".join(str(search or "").split())
+    if len(normalized_search) > 160:
+        raise HTTPException(status_code=400, detail="Income opportunity search text is too long.")
+    if min_gross_payout is not None and (
+        min_gross_payout < 0 or min_gross_payout > Decimal("1000000000000000")
+    ):
+        raise HTTPException(status_code=400, detail="Minimum payout filter is outside supported bounds.")
+    allowed_sorts = {"last_seen", "discovered", "gross_payout", "name"}
+    if sort_by not in allowed_sorts or sort_order not in {"asc", "desc"}:
+        raise HTTPException(status_code=400, detail="Income opportunity sort is not supported.")
+
     statement = select(IncomeOpportunityLead)
     if status is not None:
         statement = statement.where(IncomeOpportunityLead.status == status)
+    if normalized_category:
+        statement = statement.where(func.lower(IncomeOpportunityLead.category) == normalized_category)
+    if normalized_currency:
+        statement = statement.where(func.upper(IncomeOpportunityLead.payout_currency) == normalized_currency)
+    if economics_complete is not None:
+        statement = statement.where(IncomeOpportunityLead.economics_complete.is_(economics_complete))
+    if min_gross_payout is not None:
+        statement = statement.where(IncomeOpportunityLead.gross_payout >= min_gross_payout)
+    if normalized_search:
+        # Escape SQL LIKE wildcards so user text is treated as a literal substring.
+        escaped_search = (
+            normalized_search.replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        )
+        pattern = f"%{escaped_search}%"
+        statement = statement.where(or_(
+            IncomeOpportunityLead.name.ilike(pattern, escape="\\"),
+            IncomeOpportunityLead.category.ilike(pattern, escape="\\"),
+            IncomeOpportunityLead.source_name.ilike(pattern, escape="\\"),
+            IncomeOpportunityLead.source_url.ilike(pattern, escape="\\"),
+            IncomeOpportunityLead.evidence_title.ilike(pattern, escape="\\"),
+            IncomeOpportunityLead.evidence_excerpt.ilike(pattern, escape="\\"),
+        ))
+
+    sort_columns = {
+        "last_seen": IncomeOpportunityLead.last_seen_at,
+        "discovered": IncomeOpportunityLead.discovered_at,
+        "gross_payout": IncomeOpportunityLead.gross_payout,
+        "name": func.lower(IncomeOpportunityLead.name),
+    }
+    primary_order = (
+        sort_columns[sort_by].desc()
+        if sort_order == "desc"
+        else sort_columns[sort_by].asc()
+    )
+    if sort_by == "gross_payout":
+        primary_order = primary_order.nulls_last()
     statement = statement.order_by(
+        primary_order,
         IncomeOpportunityLead.last_seen_at.desc(),
         IncomeOpportunityLead.id.asc(),
     ).offset(offset).limit(limit)
@@ -2929,7 +3145,12 @@ async def reconcile_income_opportunity_invoice_payment(
     reconciliations = invoice.get("reconciliations")
     reconciliations = reconciliations if isinstance(reconciliations, list) else []
     amount_paid = sum(
-        (Decimal(str(item.get("amount") or "0")) for item in reconciliations if isinstance(item, dict)),
+        (
+            Decimal(str(item.get("amount") or "0"))
+            for item in reconciliations
+            if isinstance(item, dict)
+            and str(item.get("status") or "").casefold() != "reversed"
+        ),
         Decimal("0"),
     )
     receipt_amount = Decimal(str(ledger_entry.amount))
@@ -5365,6 +5586,470 @@ async def get_workspace_product(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
+
+@app.get(
+    "/api/v1/products/{product_id}/validation-evidence",
+    response_model=list[WorkspaceProductValidationEvidenceOut],
+)
+async def list_workspace_product_validation_evidence(
+    product_id: str,
+    limit: int = 50,
+    offset: int = 0,
+    session: AsyncSession = Depends(get_session),
+):
+    """List owner-attested validation observations for an agent-owned private product."""
+    if not 1 <= limit <= 100 or not 0 <= offset <= 10000:
+        raise HTTPException(status_code=400, detail="Validation evidence pagination is outside supported bounds.")
+    product = await session.get(WorkspaceProduct, product_id)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found.")
+    if not product.created_by_agent_id:
+        raise HTTPException(
+            status_code=409,
+            detail="Buyer-validation evidence requires a product assigned to an agent's private workspace.",
+        )
+    statement = (
+        select(WorkspaceProductValidationEvidence)
+        .where(WorkspaceProductValidationEvidence.product_id == product_id)
+        .order_by(
+            WorkspaceProductValidationEvidence.occurred_at.desc(),
+            WorkspaceProductValidationEvidence.recorded_at.desc(),
+            WorkspaceProductValidationEvidence.id.asc(),
+        )
+        .offset(offset)
+        .limit(limit)
+    )
+    return list((await session.scalars(statement)).all())
+
+
+@app.post(
+    "/api/v1/products/{product_id}/validation-evidence",
+    response_model=WorkspaceProductValidationEvidenceOut,
+    status_code=201,
+)
+async def record_workspace_product_validation_evidence(
+    product_id: str,
+    payload: WorkspaceProductValidationEvidenceIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """Append one owner-confirmed, anonymised buyer observation; do not infer demand or revenue."""
+    product = await session.get(WorkspaceProduct, product_id, with_for_update=True)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found.")
+    if not product.created_by_agent_id:
+        raise HTTPException(
+            status_code=409,
+            detail="Buyer-validation evidence requires a product assigned to an agent's private workspace.",
+        )
+    if payload.owner_confirmed is not True:
+        raise HTTPException(
+            status_code=422,
+            detail="Explicit owner confirmation is required to record buyer-validation evidence.",
+        )
+
+    evidence = WorkspaceProductValidationEvidence(
+        product_id=product.id,
+        event_type=payload.event_type,
+        outcome=payload.outcome,
+        buyer_segment=payload.buyer_segment,
+        buyer_count=payload.buyer_count,
+        evidence_note=payload.evidence_note,
+        evidence_url=payload.evidence_url,
+        occurred_at=payload.occurred_at or datetime.now(timezone.utc),
+        owner_confirmed=True,
+        event_source="owner_attestation",
+    )
+    session.add(evidence)
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=409, detail="The validation evidence could not be recorded.") from exc
+    await session.refresh(evidence)
+    return evidence
+
+
+@app.get("/api/v1/products/{product_id}/channel-performance")
+async def list_workspace_product_channel_performance(
+    product_id: str,
+    plan_id: str,
+    limit: int = 200,
+    session: AsyncSession = Depends(get_session),
+):
+    """Summarize latest cumulative owner-attested channel snapshots for one private product plan."""
+    if not 1 <= limit <= 500:
+        raise HTTPException(status_code=400, detail="Channel performance limit must be between 1 and 500.")
+    product = await session.get(WorkspaceProduct, product_id)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found.")
+    if not product.created_by_agent_id:
+        raise HTTPException(
+            status_code=409,
+            detail="Channel performance is scoped to a product assigned to an agent's private workspace.",
+        )
+    try:
+        selected_plan_channel_ids(product, plan_id)
+    except ChannelPerformanceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    statement = (
+        select(WorkspaceProductChannelPerformanceSnapshot)
+        .where(
+            WorkspaceProductChannelPerformanceSnapshot.product_id == product_id,
+            WorkspaceProductChannelPerformanceSnapshot.plan_id == plan_id,
+        )
+        .order_by(
+            WorkspaceProductChannelPerformanceSnapshot.observed_at.desc(),
+            WorkspaceProductChannelPerformanceSnapshot.recorded_at.desc(),
+            WorkspaceProductChannelPerformanceSnapshot.id.asc(),
+        )
+        .limit(limit)
+    )
+    snapshots = list((await session.scalars(statement)).all())
+    return summarize_channel_performance(snapshots, plan_id=plan_id)
+
+
+@app.post(
+    "/api/v1/products/{product_id}/channel-performance",
+    response_model=WorkspaceProductChannelPerformanceSnapshotOut,
+    status_code=201,
+)
+async def record_workspace_product_channel_performance(
+    product_id: str,
+    payload: WorkspaceProductChannelPerformanceSnapshotIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """Append a user-confirmed cumulative channel snapshot; this is not proof of verified cash revenue."""
+    product = await session.get(WorkspaceProduct, product_id, with_for_update=True)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found.")
+    try:
+        snapshot, _created = await append_channel_performance_snapshot(session, product, payload)
+    except ChannelPerformanceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return snapshot
+
+
+@app.post(
+    "/api/v1/products/{product_id}/prospect-stages",
+    response_model=WorkspaceProductProspectStageEventOut,
+    status_code=201,
+)
+async def record_workspace_product_prospect_stage(
+    product_id: str,
+    payload: WorkspaceProductProspectStageEventIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """Append an owner-confirmed anonymised prospect stage for a private product."""
+    product = await session.get(WorkspaceProduct, product_id, with_for_update=True)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found.")
+    try:
+        event, _created = await append_prospect_stage_event(session, product, payload)
+    except ProspectPipelineError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return event
+
+
+@app.get("/api/v1/products/{product_id}/prospect-pipeline")
+async def get_workspace_product_prospect_pipeline(
+    product_id: str,
+    plan_id: str,
+    limit: int = 1000,
+    session: AsyncSession = Depends(get_session),
+):
+    """Return anonymised funnel progression and linked commercial/verified-cash outcomes."""
+    if not 1 <= limit <= 2000:
+        raise HTTPException(status_code=400, detail="Prospect pipeline limit must be between 1 and 2000.")
+    product = await session.get(WorkspaceProduct, product_id)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found.")
+    try:
+        return await load_product_prospect_pipeline(session, product, plan_id=plan_id, limit=limit)
+    except ProspectPipelineError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
+@app.get(
+    "/api/v1/products/{product_id}/commercial-pilots",
+    response_model=list[WorkspaceProductCommercialPilotOut],
+)
+async def list_workspace_product_commercial_pilots(
+    product_id: str,
+    limit: int = 50,
+    session: AsyncSession = Depends(get_session),
+):
+    """List owner-attested paid pilots linked to one agent-owned private product."""
+    if not 1 <= limit <= 100:
+        raise HTTPException(status_code=400, detail="Commercial-pilot limit must be between 1 and 100.")
+    product = await session.get(WorkspaceProduct, product_id)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found.")
+    if not product.created_by_agent_id:
+        raise HTTPException(
+            status_code=409,
+            detail="Commercial pilots require a product assigned to an agent's private workspace.",
+        )
+    statement = (
+        select(WorkspaceProductCommercialPilot)
+        .where(WorkspaceProductCommercialPilot.product_id == product_id)
+        .order_by(
+            WorkspaceProductCommercialPilot.accepted_at.desc(),
+            WorkspaceProductCommercialPilot.recorded_at.desc(),
+        )
+        .limit(limit)
+    )
+    return list((await session.scalars(statement)).all())
+
+
+@app.post(
+    "/api/v1/products/{product_id}/commercial-pilots",
+    response_model=WorkspaceProductCommercialPilotOut,
+    status_code=201,
+)
+async def record_workspace_product_commercial_pilot(
+    product_id: str,
+    payload: WorkspaceProductCommercialPilotIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """Record an already accepted paid pilot and connect it to normal delivery/invoicing."""
+    product = await session.get(WorkspaceProduct, product_id, with_for_update=True)
+    if product is None:
+        raise HTTPException(status_code=404, detail="Product not found.")
+    if not product.created_by_agent_id:
+        raise HTTPException(
+            status_code=409,
+            detail="Commercial pilots require a product assigned to an agent's private workspace.",
+        )
+    if payload.owner_confirmed is not True:
+        raise HTTPException(
+            status_code=422,
+            detail="Explicit owner confirmation of an already accepted paid agreement is required.",
+        )
+
+    canonical_reference = payload.agreement_reference.casefold()
+    pilot_id = str(uuid5(
+        NAMESPACE_URL,
+        f"ai-ecosystem:product-commercial-pilot:{product.id}:{canonical_reference}",
+    ))
+    existing = await session.get(WorkspaceProductCommercialPilot, pilot_id)
+    if existing is not None:
+        existing_accepted_at = existing.accepted_at
+        if existing_accepted_at.tzinfo is None:
+            existing_accepted_at = existing_accepted_at.replace(tzinfo=timezone.utc)
+        else:
+            existing_accepted_at = existing_accepted_at.astimezone(timezone.utc)
+        same_terms = (
+            existing.product_id == product.id
+            and existing.agreement_reference.casefold() == canonical_reference
+            and existing.title == payload.title
+            and existing.buyer_segment == payload.buyer_segment
+            and existing.scope_of_work == payload.scope_of_work
+            and Decimal(str(existing.amount)) == payload.amount
+            and existing.currency == payload.currency
+            and existing.payment_terms == payload.payment_terms
+            and list(existing.milestones or []) == payload.milestones
+            and existing_accepted_at == payload.accepted_at
+            and existing.evidence_note == payload.evidence_note
+            and existing.evidence_url == payload.evidence_url
+            and existing.owner_confirmed is True
+            and existing.prospect_reference == payload.prospect_reference
+            and existing.source_plan_id == payload.source_plan_id
+            and existing.source_channel_id == payload.source_channel_id
+        )
+        if same_terms:
+            return existing
+        raise HTTPException(
+            status_code=409,
+            detail="This product already has a paid pilot with that agreement reference and different terms.",
+        )
+
+    lead_id = hashlib.sha256(
+        f"ai-ecosystem:product-commercial-pilot:{product.id}:{pilot_id}".encode("utf-8")
+    ).hexdigest()
+    if await session.get(IncomeOpportunityLead, lead_id) is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="A conflicting income workflow already uses this commercial-pilot reference.",
+        )
+
+    recorded_at = datetime.now(timezone.utc)
+    accepted_at = payload.accepted_at.astimezone(timezone.utc)
+    attempt_id = str(uuid4())
+    amount_text = format(payload.amount, "f")
+    private_destination = f"private-product-pilot://{pilot_id}"
+    preparation = {
+        "destination_url": private_destination,
+        "recipient_name": payload.buyer_segment,
+        "subject": payload.title,
+        "proposed_compensation": f"{payload.currency} {amount_text}",
+        "payment_terms": payload.payment_terms,
+        "opening": (
+            "The owner reports that this paid pilot has already been accepted by the buyer. "
+            "The ecosystem did not send the proposal or contact the buyer."
+        ),
+        "proposal_body": payload.scope_of_work,
+        "delivery_plan": (
+            "Deliver the owner-recorded accepted scope through the agreed milestones. "
+            "Record evidence for each milestone before preparing an invoice."
+        ),
+        "milestones": list(payload.milestones),
+        "risks_and_assumptions": (
+            "Acceptance is owner-attested, not independently verified. Contract value is "
+            "not earned cash; only a reconciled trusted receipt can establish received income."
+        ),
+    }
+    draft_hash = _income_opportunity_preparation_hash(preparation)
+    attempt = {
+        "attempt_id": attempt_id,
+        "draft_hash": draft_hash,
+        "destination_url": private_destination,
+        "status": "owner_reported_submitted",
+        "started_at": accepted_at.isoformat(),
+        "owner_confirmed": True,
+        "evidence_note": payload.evidence_note,
+        "external_submission_performed": True,
+        "outcome": "submitted",
+        "reported_at": accepted_at.isoformat(),
+        "outcome_evidence": payload.evidence_note,
+        "outcome_source": "owner_attestation",
+        "submission_method": "owner_reported_external_agreement",
+    }
+    preparation.update({
+        "version": 1,
+        "draft_hash": draft_hash,
+        "prepared_at": accepted_at.isoformat(),
+        "approval": {
+            "status": "consumed_for_handoff",
+            "owner_confirmed": True,
+            "draft_hash": draft_hash,
+            "destination_url": private_destination,
+            "evidence_note": "Owner confirmed that the exact paid-pilot agreement was accepted.",
+            "approved_at": accepted_at.isoformat(),
+            "scope": "Record an already accepted paid pilot; no outbound submission.",
+            "submission_performed": False,
+            "consumed_at": accepted_at.isoformat(),
+            "attempt_id": attempt_id,
+        },
+        "approval_history": [],
+        "submission_attempt": attempt,
+        "submission_attempts": [attempt],
+    })
+    acceptance = {
+        "response_id": str(uuid4()),
+        "attempt_id": attempt_id,
+        "response": "accepted",
+        "owner_confirmed": True,
+        "evidence_note": payload.evidence_note,
+        "recorded_at": recorded_at.isoformat(),
+        "response_source": "owner_attestation",
+        "acceptance_type": "already_accepted_paid_pilot",
+    }
+    pilot_assessment = {
+        "version": 1,
+        "assessment_status": "incomplete",
+        "missing_fields": ["estimated_hours", "direct_cost", "platform_fees", "delivery_effort"],
+        "inputs": {
+            "source_verified": False,
+            "acceptance_source": "owner_attestation",
+            "amount_is_contract_value_not_received_cash": True,
+        },
+        "score": None,
+        "actual_income_verified": False,
+        "score_is_not_authorization": True,
+        "commercial_origin": "private_workspace_product",
+        "product_id": product.id,
+        "commercial_pilot": {
+            "pilot_id": pilot_id,
+            "agreement_reference": payload.agreement_reference,
+            "title": payload.title,
+            "buyer_segment": payload.buyer_segment,
+            "scope_of_work": payload.scope_of_work,
+            "amount": amount_text,
+            "currency": payload.currency,
+            "payment_terms": payload.payment_terms,
+            "milestones": list(payload.milestones),
+            "accepted_at": accepted_at.isoformat(),
+            "owner_confirmed": True,
+            "event_source": "owner_attestation",
+        },
+        "preparation": preparation,
+        "client_response": acceptance,
+        "client_response_history": [acceptance],
+    }
+    lead = IncomeOpportunityLead(
+        id=lead_id,
+        name=payload.title,
+        category="product_pilot",
+        source_name="private_product_commercial_pilot",
+        source_url="",
+        evidence_id=pilot_id,
+        evidence_title="Owner-attested accepted paid pilot",
+        evidence_excerpt=payload.evidence_note,
+        published_at=None,
+        expires_at=None,
+        expires_at_utc=None,
+        gross_payout=payload.amount,
+        payout_currency=payload.currency,
+        estimated_hours=None,
+        payment_terms=payload.payment_terms,
+        payment_timing=None,
+        eligibility="Already accepted according to owner attestation; not independently verified.",
+        location=None,
+        required_capabilities=[],
+        economics_complete=False,
+        status="accepted",
+        actual_income_verified=False,
+        assessment=pilot_assessment,
+        assessment_evidence=payload.evidence_note,
+        assessed_at=accepted_at,
+        first_run_id=None,
+        last_run_id=None,
+        discovered_at=accepted_at,
+        last_seen_at=accepted_at,
+        created_at=recorded_at,
+        updated_at=recorded_at,
+    )
+    pilot = WorkspaceProductCommercialPilot(
+        id=pilot_id,
+        product_id=product.id,
+        income_opportunity_id=lead_id,
+        agreement_reference=payload.agreement_reference,
+        title=payload.title,
+        buyer_segment=payload.buyer_segment,
+        scope_of_work=payload.scope_of_work,
+        amount=payload.amount,
+        currency=payload.currency,
+        payment_terms=payload.payment_terms,
+        milestones=list(payload.milestones),
+        accepted_at=accepted_at,
+        evidence_note=payload.evidence_note,
+        evidence_url=payload.evidence_url,
+        owner_confirmed=True,
+        event_source="owner_attestation",
+        prospect_reference=payload.prospect_reference,
+        source_plan_id=payload.source_plan_id,
+        source_channel_id=payload.source_channel_id,
+    )
+    session.add(lead)
+    session.add(pilot)
+    if payload.prospect_reference:
+        try:
+            await create_accepted_pilot_stage_event(session, product, pilot)
+        except ProspectPipelineError as exc:
+            await session.rollback()
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="The paid pilot conflicted with an existing agreement reference; refresh and review its status.",
+        ) from exc
+    await session.refresh(pilot)
+    return pilot
+
+
 @app.patch(
     "/api/v1/products/{product_id}/files/rename",
     response_model=WorkspaceProductDetailOut,
@@ -6324,6 +7009,8 @@ async def create_shared_group_repository(
         safe_files = validate_product_files(payload.files, allow_empty=True)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if HANDOFF_MANIFEST_PATH in safe_files:
+        raise HTTPException(status_code=422, detail="The handoff manifest path is reserved for immutable product snapshots.")
 
     repository = WorkspaceRepository(
         id=str(uuid4()),
@@ -6378,10 +7065,17 @@ async def upload_shared_group_repository_files(
     )
     if repository is None:
         raise HTTPException(status_code=404, detail="Shared group repository not found.")
+    if await is_product_handoff_snapshot(session, repository_id=repository.id):
+        raise HTTPException(
+            status_code=409,
+            detail="Product handoff snapshots are read-only; create a separate repository to publish a revision.",
+        )
     try:
         safe_files = validate_product_files(payload.files)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if HANDOFF_MANIFEST_PATH in safe_files:
+        raise HTTPException(status_code=422, detail="The handoff manifest path is reserved for immutable product snapshots.")
 
     existing = await _shared_repository_files(session, repository.id)
     existing_by_path = {item.path: item for item in existing}

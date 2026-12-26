@@ -229,3 +229,122 @@ async def generate_openai_images(
     if not assets:
         raise RuntimeError("OpenAI returned no valid image assets.")
     return assets
+
+
+async def edit_openai_image(
+    api_key: str,
+    prompt: str,
+    source_image: bytes,
+    source_filename: str,
+    source_mime_type: str,
+    *,
+    model: str = DEFAULT_IMAGE_MODEL,
+    size: str = "auto",
+    quality: str = "high",
+    output_format: str = "png",
+    safety_identifier: str | None = None,
+) -> list[dict[str, Any]]:
+    """Edit one saved workspace image through OpenAI's official multipart Images API."""
+    clean_prompt = str(prompt or "").strip()
+    if not clean_prompt:
+        raise ValueError("An image-edit prompt is required.")
+    if len(clean_prompt) > MAX_IMAGE_PROMPT_LENGTH:
+        raise ValueError(f"Image prompts must be no longer than {MAX_IMAGE_PROMPT_LENGTH} characters.")
+    if not api_key:
+        raise ValueError("The OpenAI provider has no API key configured.")
+    if model not in IMAGE_MODELS:
+        raise ValueError("Choose a currently supported GPT Image model.")
+    if size not in IMAGE_SIZES:
+        raise ValueError("Choose auto, 1024x1024, 1536x1024, or 1024x1536 for the image size.")
+    if quality not in IMAGE_QUALITIES:
+        raise ValueError("Choose low, medium, high, xhigh, or max image quality.")
+    if output_format not in {"png", "webp", "jpeg"}:
+        raise ValueError("Image edits must use PNG, WebP, or JPEG output.")
+
+    if not isinstance(source_image, (bytes, bytearray)):
+        raise ValueError("The selected source asset does not contain binary image data.")
+    image_bytes = bytes(source_image)
+    if not image_bytes or len(image_bytes) > MAX_GENERATED_IMAGE_BYTES:
+        raise ValueError("The source image must contain between 1 byte and 24 MB.")
+    normalized_mime = str(source_mime_type or "").split(";", 1)[0].strip().lower()
+    input_formats = {
+        "image/png": (".png", _validate_png),
+        "image/jpeg": (".jpg", _validate_jpeg),
+        "image/webp": (".webp", _validate_webp),
+    }
+    input_format = input_formats.get(normalized_mime)
+    if input_format is None or not input_format[1](image_bytes):
+        raise ValueError("The source asset must be a valid PNG, JPEG, or WebP image.")
+
+    safe_name = re.sub(r"[^A-Za-z0-9._-]+", "-", str(source_filename or "source-image")).strip("-._")
+    extension = input_format[0]
+    if not safe_name:
+        safe_name = "source-image"
+    if not safe_name.lower().endswith(extension):
+        safe_name = re.sub(r"\.[^.]+$", "", safe_name) + extension
+    safe_name = safe_name[:160]
+
+    payload: dict[str, Any] = {
+        "model": model,
+        "prompt": clean_prompt,
+        "n": 1,
+        "size": size,
+        "quality": quality,
+        "output_format": output_format,
+    }
+    if safety_identifier:
+        payload["safety_identifier"] = safety_identifier[:128]
+
+    timeout = httpx.Timeout(180.0, connect=10.0)
+    try:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+            async with client.stream(
+                "POST",
+                "https://api.openai.com/v1/images/edits",
+                headers={
+                    "Authorization": "Bearer " + api_key,
+                    "Accept": "application/json",
+                },
+                data=payload,
+                files={"image": (safe_name, image_bytes, normalized_mime)},
+            ) as response:
+                content_type = response.headers.get("content-type", "").lower()
+                collected = bytearray()
+                async for chunk in response.aiter_bytes():
+                    collected.extend(chunk)
+                    if len(collected) > MAX_IMAGE_RESPONSE_BYTES:
+                        raise ValueError("OpenAI image-edit response exceeded the 52 MB response limit.")
+                if response.status_code < 200 or response.status_code >= 300:
+                    try:
+                        error_payload = json.loads(bytes(collected).decode("utf-8"))
+                        detail = (error_payload.get("error") or {}).get("message") or error_payload.get("message")
+                    except (UnicodeDecodeError, json.JSONDecodeError, AttributeError):
+                        detail = None
+                    raise RuntimeError(_safe_error(detail or f"OpenAI returned HTTP {response.status_code}."))
+                if "json" not in content_type:
+                    raise RuntimeError("OpenAI image editing returned an unexpected response type.")
+    except httpx.TimeoutException as exc:
+        raise RuntimeError("OpenAI image editing timed out. Retry with a simpler prompt or a smaller source image.") from exc
+    except httpx.HTTPError as exc:
+        raise RuntimeError("OpenAI image editing could not reach the official API.") from exc
+
+    try:
+        document = json.loads(bytes(collected).decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimeError("OpenAI image editing returned invalid JSON.") from exc
+    rows = document.get("data") if isinstance(document, dict) else None
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        raise RuntimeError("OpenAI image editing must return exactly one generated image.")
+    binary = _decode_image(rows[0].get("b64_json"), output_format)
+    mime_type = {"png": "image/png", "webp": "image/webp", "jpeg": "image/jpeg"}[output_format]
+    extension = {"png": "png", "webp": "webp", "jpeg": "jpg"}[output_format]
+    digest = hashlib.sha256(binary).hexdigest()[:12]
+    return [{
+        "name": f"edited-image-{digest}.{extension}",
+        "mime_type": mime_type,
+        "data": binary,
+        "size_bytes": len(binary),
+        "revised_prompt": str(rows[0].get("revised_prompt") or "")[:2000],
+        "model": model,
+        "source_filename": safe_name,
+    }]

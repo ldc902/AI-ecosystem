@@ -3,7 +3,7 @@ name: Build and test
 on:
   workflow_dispatch:
   push:
-    branches: [main, eco44, eco41, eco40, eco39, eco34, eco32, eco33, eco10, eco30, eco24, core-1-agent, p_branch, feat/agent-git-knowledge, feat/resumable-connection-pauses, ai_branch, diagnostics/agent-invalid-operation, feature/agent-product-warehouses, fix-git, feature/nextjs-frontend-migration, feature/agent-typed-resources, feature/agent-run-history-controls, typed-resources, feature/unique-agent-names, branch1, agent-default-context-config, r_branch]
+    branches: [main, eco45, eco44, eco41, eco40, eco39, eco34, eco32, eco33, eco10, eco30, eco24, core-1-agent, p_branch, feat/agent-git-knowledge, feat/resumable-connection-pauses, ai_branch, diagnostics/agent-invalid-operation, feature/agent-product-warehouses, fix-git, feature/nextjs-frontend-migration, feature/agent-typed-resources, feature/agent-run-history-controls, typed-resources, feature/unique-agent-names, branch1, agent-default-context-config, r_branch]
   pull_request:
     branches: [main]
 
@@ -26,6 +26,7 @@ jobs:
       frontend: ${{ steps.filter.outputs.frontend }}
       browser: ${{ steps.filter.outputs.browser }}
       sandbox: ${{ steps.filter.outputs.sandbox }}
+      media: ${{ steps.filter.outputs.media }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -39,6 +40,7 @@ jobs:
           filters: |
             backend:
               - 'backend/**'
+              - 'media/**'
               - 'pytest.ini'
               - '.github/workflows/ci.yml'
             frontend:
@@ -64,6 +66,12 @@ jobs:
               - 'backend/app/llm.py'
               - 'backend/tests/test_sandbox*.py'
               - 'backend/tests/test_orchestrator.py'
+              - '.github/workflows/ci.yml'
+            media:
+              - 'media/**'
+              - 'backend/app/media_editing.py'
+              - 'backend/tests/test_media_editing.py'
+              - 'backend/app/orchestrator.py'
               - '.github/workflows/ci.yml'
 
   backend:
@@ -235,7 +243,7 @@ jobs:
                   revision = await connection.fetchval(
                       "SELECT version_num FROM alembic_version"
                   )
-                  assert revision == "0064_income_ledger_destination_status", revision
+                  assert revision == "0070_product_prospect_pipeline", revision
               finally:
                   await connection.close()
 
@@ -316,7 +324,7 @@ jobs:
                       "WHERE table_name = 'alembic_version' "
                       "AND column_name = 'version_num'"
                   )
-                  assert revision == "0064_income_ledger_destination_status", revision
+                  assert revision == "0070_product_prospect_pipeline", revision
                   assert column_length == 128, column_length
                   auto_spawn_type = await connection.fetchval(
                       "SELECT data_type FROM information_schema.columns "
@@ -332,7 +340,93 @@ jobs:
       - name: Run backend tests
         env:
           CI_POSTGRES_ADMIN_URL: postgresql://ecosystem:ci-only-password@127.0.0.1:5432/postgres
+          CI_POSTGRES_TEST_URL: postgresql+asyncpg://ecosystem:ci-only-password@127.0.0.1:5432/ai_ecosystem_ci
         run: timeout --signal=TERM --kill-after=30s 5m python -m pytest -x -vv -o faulthandler_timeout=90
+
+  media:
+    name: Single and multi-scene editing with source-audio mixing smoke test
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.media == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Build isolated FFmpeg media editor image
+        run: docker build -t ai-ecosystem-media:ci ./media
+      - name: Run the real unprivileged worker for clip captions and film audio mixing
+        run: |
+          docker run --rm --network none --entrypoint /bin/sh ai-ecosystem-media:ci -c '
+            set -eu
+            job_id=e58fbf8a-49af-4f87-9055-ec59632f94fb
+            asset_dir="/jobs/assets/$job_id"
+            mkdir -p "$asset_dir" /jobs/inbox /jobs/outbox
+            ffmpeg -hide_banner -loglevel error \
+              -f lavfi -i "color=c=black:s=320x240:d=1.5" \
+              -f lavfi -i "sine=frequency=440:duration=1.5" \
+              -map 0:v:0 -map 1:a:0 -shortest -c:v libx264 -pix_fmt yuv420p \
+              -c:a aac -y "$asset_dir/scene-000.mp4"
+            printf "1\n00:00:00,200 --> 00:00:01,200\nSingle clip caption smoke test\n" > "$asset_dir/captions.srt"
+            sha256sum "$asset_dir/scene-000.mp4" > /tmp/source.sha256
+            python /app/worker.py >/tmp/media-worker.log 2>&1 &
+            worker_pid=$!
+            trap "kill $worker_pid 2>/dev/null || true; wait $worker_pid 2>/dev/null || true" EXIT
+            for attempt in $(seq 1 80); do
+              [ -f /jobs/media.heartbeat ] && break
+              sleep 0.25
+            done
+            printf "{\"id\":\"$job_id\",\"action\":\"assemble_film\",\"scene_count\":1,\"scene_ranges\":[null],\"subtitle_count\":1,\"soundtrack_extension\":null,\"resolution\":\"720p\",\"fps\":24,\"timeout_seconds\":60}" > "/jobs/inbox/$job_id.json"
+            for attempt in $(seq 1 120); do
+              [ -f "/jobs/outbox/$job_id.json" ] && break
+              sleep 0.25
+            done
+            if [ ! -f "/jobs/outbox/$job_id.json" ]; then
+              cat /tmp/media-worker.log
+              exit 1
+            fi
+            result=$(cat "/jobs/outbox/$job_id.json")
+            printf "%s\n" "$result"
+            printf "%s" "$result" | grep -q "\"status\":\"passed\""
+            printf "%s" "$result" | grep -q "\"subtitles_burned_in\":true"
+            printf "%s" "$result" | grep -q "\"source_audio_preserved\":true"
+            ffprobe -v error -select_streams v:0 -show_entries stream=codec_name \
+              -of default=noprint_wrappers=1:nokey=1 "/jobs/outbox/$job_id.mp4" | grep -qx h264
+            ffprobe -v error -select_streams a:0 -show_entries stream=codec_name \
+              -of default=noprint_wrappers=1:nokey=1 "/jobs/outbox/$job_id.mp4" | grep -qx aac
+            sha256sum -c /tmp/source.sha256
+
+            multi_id=f5710d6b-7ab9-4e78-8a77-620b7422e86d
+            multi_dir="/jobs/assets/$multi_id"
+            mkdir -p "$multi_dir"
+            cp "$asset_dir/scene-000.mp4" "$multi_dir/scene-000.mp4"
+            ffmpeg -hide_banner -loglevel error \
+              -f lavfi -i "color=c=blue:s=320x240:d=1.5" \
+              -c:v libx264 -pix_fmt yuv420p -an -y "$multi_dir/scene-001.mp4"
+            ffmpeg -hide_banner -loglevel error \
+              -f lavfi -i "sine=frequency=220:duration=3" \
+              -c:a pcm_s16le -y "$multi_dir/soundtrack.wav"
+            sha256sum "$multi_dir/scene-000.mp4" "$multi_dir/scene-001.mp4" > /tmp/multi-source.sha256
+            cat > "/jobs/inbox/$multi_id.json" <<EOF
+            {"id":"$multi_id","action":"assemble_film","scene_count":2,"scene_ranges":[null,null],"subtitle_count":0,"preserve_source_audio":true,"soundtrack_extension":".wav","resolution":"720p","fps":24,"timeout_seconds":60}
+          EOF
+            for attempt in $(seq 1 120); do
+              [ -f "/jobs/outbox/$multi_id.json" ] && break
+              sleep 0.25
+            done
+            if [ ! -f "/jobs/outbox/$multi_id.json" ]; then
+              cat /tmp/media-worker.log
+              exit 1
+            fi
+            multi_result=$(cat "/jobs/outbox/$multi_id.json")
+            printf "%s\n" "$multi_result"
+            printf "%s" "$multi_result" | grep -q "status.*passed"
+            printf "%s" "$multi_result" | grep -q "source_audio_preserved.*true"
+            printf "%s" "$multi_result" | grep -q "source_audio_mixed_with_soundtrack.*true"
+            ffprobe -v error -select_streams v:0 -show_entries stream=codec_name \
+              -of default=noprint_wrappers=1:nokey=1 "/jobs/outbox/$multi_id.mp4" | grep -qx h264
+            ffprobe -v error -select_streams a:0 -show_entries stream=codec_name \
+              -of default=noprint_wrappers=1:nokey=1 "/jobs/outbox/$multi_id.mp4" | grep -qx aac
+            sha256sum -c /tmp/multi-source.sha256
+          '
 
   frontend:
     name: Next.js typecheck, production build and runtime smoke test
@@ -743,6 +837,102 @@ jobs:
           finally:
               subprocess.run(["docker", "rm", "-f", name], capture_output=True)
               subprocess.run(["docker", "volume", "rm", "-f", volume], capture_output=True)
+          PY
+
+
+      - name: Set up Python for orchestrator sandbox integration
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend dependencies for orchestrator sandbox integration
+        run: python -m pip install -r backend/requirements.txt
+      - name: Verify the general-purpose agent against the real isolated sandbox worker
+        env:
+          APP_ENV: development
+          SANDBOX_ENABLED: "true"
+          SANDBOX_TIMEOUT_SECONDS: "35"
+        run: |
+          python - <<'PY'
+          import os
+          import subprocess
+          import sys
+          import time
+          from pathlib import Path
+
+          container = "ai-ecosystem-orchestrator-sandbox-ci"
+          jobs_root = Path(os.environ["RUNNER_TEMP"]) / "eco45-orchestrator-sandbox-jobs"
+          jobs_root.mkdir(parents=True, exist_ok=True)
+          directories = (
+              jobs_root,
+              jobs_root / "inbox",
+              jobs_root / "processing",
+              jobs_root / "outbox",
+              jobs_root / "repositories",
+          )
+          for directory in directories:
+              directory.mkdir(parents=True, exist_ok=True)
+              directory.chmod(0o770)
+          subprocess.run(["sudo", "chown", "-R", "0:10001", str(jobs_root)], check=True)
+
+          run = [
+              "docker", "run", "--detach", "--name", container,
+              "--network", "none",
+              "--read-only",
+              "--user", "0:10001",
+              "--cap-drop", "ALL",
+              "--cap-add", "SETGID",
+              "--cap-add", "SETUID",
+              "--security-opt", "no-new-privileges:true",
+              "--memory", "768m",
+              "--cpus", "1.0",
+              "--pids-limit", "96",
+              "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=512m",
+              "--volume", f"{jobs_root}:/jobs",
+              "ai-ecosystem-sandbox",
+          ]
+          try:
+              subprocess.run(run, check=True, capture_output=True, text=True)
+              heartbeat_check = (
+                  "from pathlib import Path; import time; "
+                  "p=Path('/jobs/runner.heartbeat'); "
+                  "assert p.exists() and time.time()-p.stat().st_mtime < 12"
+              )
+              deadline = time.time() + 45
+              while time.time() < deadline:
+                  health = subprocess.run(
+                      ["docker", "exec", container, "python", "-c", heartbeat_check],
+                      capture_output=True,
+                  )
+                  if health.returncode == 0:
+                      break
+                  time.sleep(0.5)
+              else:
+                  subprocess.run(["docker", "logs", container], check=False)
+                  raise RuntimeError("Sandbox worker did not become healthy for the orchestrator integration.")
+
+              environment = os.environ.copy()
+              environment.update({
+                  "SANDBOX_ENABLED": "true",
+                  "SANDBOX_JOBS_PATH": str(jobs_root),
+                  "SANDBOX_TIMEOUT_SECONDS": "35",
+                  "AI_ECOSYSTEM_REAL_SANDBOX_TEST": "1",
+                  "DATABASE_URL": "sqlite+aiosqlite:///./eco45-sandbox-orchestrator-ci.db",
+              })
+              test = subprocess.run(
+                  [
+                      "sudo", "-E", sys.executable, "-m", "pytest", "-q",
+                      "tests/test_orchestrator.py::test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one_run",
+                  ],
+                  cwd="backend",
+                  env=environment,
+                  text=True,
+              )
+              if test.returncode != 0:
+                  subprocess.run(["docker", "logs", container], check=False)
+                  raise SystemExit(test.returncode)
+              print("The general-purpose agent completed the real sandbox worker round-trip.")
+          finally:
+              subprocess.run(["docker", "rm", "--force", container], capture_output=True)
           PY
 
   browser:

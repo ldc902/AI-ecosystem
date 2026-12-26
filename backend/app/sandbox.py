@@ -33,6 +33,11 @@ SUPPORTED_ACTIONS = {
     "node_run",
     "npm_build",
     "powershell_run",
+    "html_check",
+    "node_dependency_check",
+    "openapi_check",
+    "document_check",
+    "api_smoke_test",
 }
 
 

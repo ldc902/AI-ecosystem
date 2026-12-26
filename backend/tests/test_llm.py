@@ -12,6 +12,7 @@ from app.llm import (
     _safe_error,
     _provider_usage_snapshot,
     _compact_system_content,
+    _compact_tool_definitions,
     TPM_RETRY_SYSTEM_PROMPT_CHARS,
     _system_content,
     _user_content,
@@ -541,6 +542,115 @@ def test_agent_research_planner_falls_back_to_task_when_gap_has_no_query(monkeyp
     assert decision.query == "What is an AI agent?"
     assert decision.stop is False
     assert "fallback search query" in decision.rationale
+
+
+def test_qwen3_retains_universal_bootstrap_tools_for_uncatalogued_action_requests():
+    def tool(name, description):
+        return {
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": description,
+                "parameters": {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                    "required": ["query"],
+                    "additionalProperties": False,
+                },
+            },
+        }
+
+    tools = [
+        tool("unrelated_inventory_mutation", "Update a stockroom quantity."),
+        tool("run_workspace_powershell", "Execute local scripts in an isolated saved product."),
+        tool("discover_public_apis", "Discover public API operations for missing capabilities."),
+        tool("browser_open_public_page", "Read a public page for research and evidence."),
+        tool("discover_mcp_servers", "Discover external MCP services for missing capabilities."),
+        tool("create_or_update_workspace_product", "Create and revise a durable software or service artifact."),
+        tool("run_workspace_product_check", "Build and test an existing saved product."),
+        tool("generate_workspace_image", "Create an image, illustration, logo or other visual asset."),
+        tool("generate_workspace_animation", "Create an animated GIF or short motion graphic."),
+        tool("generate_workspace_video", "Generate an MP4 video, movie or film clip."),
+        tool("agent_private_repository_operation", "Read and maintain this agent's private files."),
+    ]
+
+    selected = _compact_tool_definitions(
+        tools,
+        "Please solve this unfamiliar task: optimize orbital supply routing.",
+        None,
+        max_chars=6_000,
+        relevance_only=True,
+    )
+    selected_names = [item["function"]["name"] for item in selected]
+
+    assert set(selected_names) == {
+        "discover_mcp_servers",
+        "discover_public_apis",
+        "browser_open_public_page",
+        "create_or_update_workspace_product",
+        "generate_workspace_image",
+        "generate_workspace_animation",
+        "generate_workspace_video",
+        "run_workspace_product_check",
+        "run_workspace_powershell",
+        "agent_private_repository_operation",
+    }
+    assert len(selected_names) == 10
+    assert "unrelated_inventory_mutation" not in selected_names
+
+
+def test_qwen3_keeps_capability_discovery_when_a_partial_tool_match_exists():
+    def tool(name, description):
+        return {
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": description,
+                "parameters": {
+                    "type": "object",
+                    "properties": {},
+                    "additionalProperties": False,
+                },
+            },
+        }
+
+    tools = [
+        tool("unrelated_inventory_mutation", "Update a stockroom quantity."),
+        tool("generate_workspace_video", "Create an MP4 video, movie or film clip."),
+        tool("discover_mcp_servers", "Discover external services for missing capabilities."),
+        tool("discover_public_apis", "Discover public REST API operations for missing capabilities."),
+    ]
+    selected = _compact_tool_definitions(
+        tools,
+        "Create a film about orbital logistics with several edited scenes.",
+        None,
+        max_chars=6_000,
+        relevance_only=True,
+    )
+    selected_names = {item["function"]["name"] for item in selected}
+
+    assert "generate_workspace_video" in selected_names
+    assert "discover_mcp_servers" in selected_names
+    assert "discover_public_apis" in selected_names
+    assert "unrelated_inventory_mutation" not in selected_names
+
+
+def test_qwen3_does_not_offer_bootstrap_tools_for_text_only_questions():
+    tools = [{
+        "type": "function",
+        "function": {
+            "name": "discover_mcp_servers",
+            "description": "Discover services for missing capabilities.",
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        },
+    }]
+    assert _compact_tool_definitions(
+        tools,
+        "What is an AI agent?",
+        None,
+        max_chars=6_000,
+        relevance_only=True,
+    ) == []
 
 
 def test_qwen3_does_not_receive_irrelevant_tools_for_plain_questions(monkeypatch):
@@ -2029,7 +2139,7 @@ def test_verifier_fails_closed_on_overlong_acceptance_criteria(monkeypatch):
         api_key="test-key",
         enabled=True,
     )
-    long_criterion = "Verify every required item and supporting evidence. " + ("Preserve detail. " * 40)
+    long_criterion = "Verify every required item and supporting evidence. " + ("Preserve detail. " * 50)
     plan = """Goal: Verify the assigned task.
 Acceptance criteria:
 - """ + long_criterion + """
@@ -2053,7 +2163,7 @@ Verification and completion criteria: Confirm every required result.
     )
     assert result["verified"] is False
     assert result["decision"] == "INCOMPLETE"
-    assert "500 characters" in result["blockers"][0]
+    assert "700 characters" in result["blockers"][0]
 
 
 

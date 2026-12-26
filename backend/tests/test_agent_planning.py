@@ -13,6 +13,78 @@ def test_task_plan_token_budget_reduces_short_queries_without_skipping_planning(
     assert task_plan_token_budget("Please create a short 5-second video.", 1200) == 768
 
 
+def test_agent_execution_budget_preserves_defaults_for_a_simple_fallback_task():
+    from app.agent_planning import (
+        build_agent_execution_budget,
+        build_fallback_task_plan,
+        build_task_plan_record,
+    )
+
+    plan = build_task_plan_record(
+        build_fallback_task_plan("Inspect recent commits from a public repository."),
+        source="kernel_fallback",
+    )
+    budget = build_agent_execution_budget(plan)
+
+    assert budget["strategy"] == "adaptive_task_complexity"
+    assert budget["complexity_units"] == 1
+    assert budget["max_tool_turns"] == 8
+    assert budget["max_external_tool_calls"] == 12
+
+
+def test_agent_execution_budget_scales_for_long_fallback_task_briefs():
+    from app.agent_planning import build_agent_execution_budget
+
+    plan = {
+        "source": "kernel_fallback",
+        "goal": "deliver " * 240,
+        "acceptance_criteria": ["Complete the requested task."],
+        "work_units": [],
+    }
+    budget = build_agent_execution_budget(plan)
+
+    assert budget["goal_word_count"] == 240
+    assert budget["complexity_units"] == 2
+    assert budget["max_tool_turns"] == 16
+    assert budget["max_external_tool_calls"] == 24
+
+
+def test_agent_execution_budget_scales_for_multi_deliverable_model_plans():
+    from app.agent_planning import build_agent_execution_budget
+
+    plan = {
+        "source": "model",
+        "goal": "Deliver a multi-stage product across several independent work packages.",
+        "acceptance_criteria": [f"Verify deliverable {index}." for index in range(8)],
+        "work_units": [{"unit_id": f"work-{index:02d}"} for index in range(1, 7)],
+    }
+    budget = build_agent_execution_budget(plan)
+
+    assert budget["complexity_units"] == 6
+    assert budget["max_tool_turns"] == 48
+    assert budget["max_external_tool_calls"] == 72
+    assert budget["work_unit_count"] == 6
+    assert budget["acceptance_criterion_count"] == 8
+
+
+def test_agent_execution_budget_clamps_only_at_the_task_execution_ceiling():
+    from app.agent_planning import build_agent_execution_budget
+
+    plan = {
+        "source": "model",
+        "goal": "Execute the complete multi-deliverable task.",
+        "acceptance_criteria": [f"Criterion {index}." for index in range(32)],
+        "work_units": [{"unit_id": f"work-{index:02d}"} for index in range(1, 17)],
+    }
+    budget = build_agent_execution_budget(plan)
+
+    assert budget["complexity_units"] == 8
+    assert budget["max_tool_turns"] == 64
+    assert budget["max_external_tool_calls"] == 96
+    assert budget["work_unit_count"] == 8
+    assert budget["acceptance_criterion_count"] == 32
+
+
 def test_task_plan_token_budget_preserves_full_capacity_for_complex_or_income_work():
     multi_domain = (
         "Build a website, connect payment integrations, create promotional videos, "
@@ -801,6 +873,102 @@ def test_execution_capability_routes_identify_partial_and_missing_capabilities()
     assert partial["missing_domains"] == ["marketing"]
 
 
+def test_execution_capability_routes_report_whole_task_cross_domain_coverage():
+    from app.agent_planning import build_execution_capability_routes
+
+    archive_task = (
+        "Transcribe rare handwritten music notation into a searchable digital score "
+        "with source references."
+    )
+    archive_tool = "mcp_music_archive_transcription"
+    plan = {
+        "work_units": [
+            {
+                "unit_id": "research-build",
+                "sequence": 1,
+                "objective": "Research competitor documentation and build a software prototype.",
+                "capability_domains": ["research", "engineering"],
+            },
+            {
+                "unit_id": "finance-support",
+                "sequence": 2,
+                "objective": "Analyze financial statements and map customer support operations.",
+                "capability_domains": ["finance", "customer_support"],
+            },
+            {
+                "unit_id": "archive-transcription",
+                "sequence": 3,
+                "objective": "Execute the requested archive transcription and verify the digital score.",
+                "capability_domains": [],
+            },
+        ]
+    }
+    groups = {
+        "Research, public browsing and service discovery": {"browser_open_public_page"},
+        "Software, code and digital-product engineering": {"create_or_update_workspace_product"},
+        "Financial research and scenario modelling": {"analyze_investment_case"},
+    }
+    hints = {
+        "research": ["Research, public browsing and service discovery"],
+        "engineering": ["Software, code and digital-product engineering"],
+        "finance": ["Financial research and scenario modelling"],
+    }
+    available = {
+        "browser_open_public_page",
+        "create_or_update_workspace_product",
+        "analyze_investment_case",
+        "discover_mcp_servers",
+        "discover_public_apis",
+        archive_tool,
+    }
+    routes = build_execution_capability_routes(
+        plan,
+        available,
+        capability_group_catalog=groups,
+        capability_domain_tool_group_hints=hints,
+        connected_tool_names={archive_tool},
+        available_tool_descriptions={
+            archive_tool: (
+                "Transcribe handwritten music notation and historical scores "
+                "into searchable digital music with source references."
+            )
+        },
+        task_text=archive_task,
+    )
+
+    coverage = routes["coverage_summary"]
+    assert coverage["status"] == "partial"
+    assert coverage["work_unit_count"] == 3
+    assert coverage["mapped_work_unit_count"] == 1
+    assert coverage["partially_mapped_work_unit_count"] == 1
+    assert coverage["unclassified_work_unit_count"] == 1
+    assert coverage["unclassified_work_unit_ids"] == ["archive-transcription"]
+    assert coverage["unclassified_units_with_candidates"] == 1
+    assert coverage["required_domains"] == [
+        "research", "engineering", "finance", "customer_support"
+    ]
+    assert coverage["mapped_domains"] == ["research", "engineering", "finance"]
+    assert coverage["missing_domains"] == ["customer_support"]
+    assert coverage["domain_coverage_percent"] == 75
+    assert archive_tool in coverage["recommended_tool_names"]
+    assert "does not prove" in coverage["evidence_boundary"]
+
+    by_id = {unit["work_unit_id"]: unit for unit in routes["work_units"]}
+    assert by_id["research-build"]["status"] == "mapped"
+    assert by_id["finance-support"]["status"] == "inspect_connected_operations"
+    assert by_id["archive-transcription"]["recommended_tools"][0]["tool_name"] == archive_tool
+    assert {
+        item["tool_name"]
+        for unit in routes["work_units"]
+        for item in unit["capability_discovery_tools"]
+    } == {"discover_mcp_servers", "discover_public_apis"}
+    assert all(
+        item["tool_name"] in available
+        for unit in routes["work_units"]
+        for item in unit["recommended_tools"]
+    )
+
+
 def test_execution_capability_routes_do_not_mutate_the_saved_execution_plan():
     from app.agent_planning import build_execution_capability_routes
 
@@ -1012,6 +1180,424 @@ def test_capability_routes_preserve_work_unit_dependency_metadata():
     assert unit["acceptance_checks"] == "Source files pass the application build."
     assert unit["depends_on"] == ["work-01"]
     assert unit["parallel_wave"] == 2
+
+
+
+
+
+def test_execution_acceptance_criteria_include_valid_work_unit_contracts_only():
+    from app.agent_planning import (
+        extract_acceptance_criteria,
+        extract_execution_acceptance_criteria,
+    )
+
+    plan = """Goal: Deliver a decision-ready brief and runnable service.
+Acceptance criteria:
+- The final brief addresses the requested decision.
+- The service artifact is saved and its behavior is validated.
+Known constraints and context: Use the supplied brief and only available capabilities.
+Unknowns and prerequisites: Confirm source evidence and execution environment.
+Ordered strategy:
+1. Research customer needs and verify current evidence.
+2. Build the service from the accepted requirements.
+Work-unit dependencies:
+1: none
+2: work-01
+Work-unit contracts:
+1: inputs=Owner brief and public sources | outputs=Research brief | checks=At least three dated sources; distinguish facts from assumptions
+2: inputs=work-01 research brief | outputs=Runnable service artifact | checks=Required source files are present and the behavior test passes
+Risks, permissions and approval gates: External publication and spending require authorization.
+Verification and completion criteria: Independently verify the final brief and service behavior.
+"""
+
+    criteria = extract_execution_acceptance_criteria(plan)
+    assert criteria[:2] == extract_acceptance_criteria(plan)
+    assert "work-01: At least three dated sources; distinguish facts from assumptions" in criteria
+    assert (
+        "work-02: Required source files are present and the behavior test passes"
+        in criteria
+    )
+
+    incomplete_contracts = plan.replace(
+        "2: inputs=work-01 research brief | outputs=Runnable service artifact | checks=Required source files are present and the behavior test passes\n",
+        "",
+    )
+    assert extract_execution_acceptance_criteria(incomplete_contracts) == (
+        extract_acceptance_criteria(incomplete_contracts)
+    )
+
+
+def test_kernel_verification_gates_each_work_unit_and_records_only_evidence_status():
+    from app.agent_planning import (
+        build_task_plan_record,
+        build_work_unit_progress,
+        enforce_verification_coverage,
+        extract_execution_acceptance_criteria,
+        finalize_work_unit_progress,
+        record_work_unit_tool_result,
+        render_work_unit_progress,
+    )
+
+    plan = """Goal: Deliver a decision-ready brief and runnable service.
+Acceptance criteria:
+- The final brief addresses the requested decision.
+- The service artifact is saved and its behavior is validated.
+Known constraints and context: Use the supplied brief and only available capabilities.
+Unknowns and prerequisites: Confirm source evidence and execution environment.
+Ordered strategy:
+1. Research customer needs and verify current evidence.
+2. Build the service from the accepted requirements.
+Work-unit dependencies:
+1: none
+2: work-01
+Work-unit contracts:
+1: inputs=Owner brief and public sources | outputs=Research brief | checks=At least three dated sources; distinguish facts from assumptions
+2: inputs=work-01 research brief | outputs=Runnable service artifact | checks=Required source files are present and the behavior test passes
+Risks, permissions and approval gates: External publication and spending require authorization.
+Verification and completion criteria: Independently verify the final brief and service behavior.
+"""
+
+    criteria = extract_execution_acceptance_criteria(plan)
+    second_unit_criterion = (
+        "work-02: Required source files are present and the behavior test passes"
+    )
+    partial_payload = {
+        "verified": True,
+        "decision": "VERIFIED",
+        "summary": "The global checks and first stage passed, but the second stage has no check.",
+        "checks": [
+            {"criterion": item, "status": "VERIFIED", "evidence": "Evidence confirms this criterion."}
+            for item in criteria if item != second_unit_criterion
+        ],
+        "blockers": [],
+    }
+    partial = enforce_verification_coverage(plan, partial_payload)
+    assert partial["verified"] is False
+    assert any(
+        check["criterion"] == second_unit_criterion
+        and check["status"] == "NOT_VERIFIED"
+        for check in partial["checks"]
+    )
+
+    complete_payload = {
+        "verified": True,
+        "decision": "VERIFIED",
+        "summary": "Every task-wide and stage-specific acceptance check has evidence.",
+        "checks": [
+            {"criterion": item, "status": "VERIFIED", "evidence": "PRIVATE_EVIDENCE_VALUE"}
+            for item in criteria
+        ],
+        "blockers": [],
+    }
+    complete = enforce_verification_coverage(plan, complete_payload)
+    assert complete["verified"] is True
+
+    execution_plan = build_task_plan_record(plan)
+    assert execution_plan is not None
+    execution_plan["capability_routing"] = {"work_units": [{
+        "work_unit_id": "work-01",
+        "recommended_tools": [{"tool_name": "build_research_brief", "rank": 1}],
+    }]}
+    progress = build_work_unit_progress(execution_plan)
+    progress["units"][1]["status"] = "delegated"
+    finalized = finalize_work_unit_progress(
+        progress,
+        verification_status="verified",
+        execution_plan=execution_plan,
+        verification=complete,
+    )
+    by_id = {item["work_unit_id"]: item for item in finalized["units"]}
+    assert by_id["work-01"]["status"] == "verified"
+    assert by_id["work-02"]["status"] == "delegated"
+    assert by_id["work-01"]["acceptance_verification"]["status"] == "verified"
+    assert by_id["work-02"]["acceptance_verification"]["status"] == "verified"
+    assert "PRIVATE_EVIDENCE_VALUE" not in str(finalized)
+    assert "Unit acceptance evidence: verified (1/1 criterion(s) verified)." in (
+        render_work_unit_progress(finalized)
+    )
+
+    failed_payload = {
+        "verified": False,
+        "decision": "INCOMPLETE",
+        "summary": "The first unit no longer meets its acceptance check.",
+        "checks": [
+            {
+                "criterion": item,
+                "status": "NOT_VERIFIED" if item.startswith("work-01:") else "VERIFIED",
+                "evidence": "A fresh re-check was performed.",
+            }
+            for item in criteria
+        ],
+        "blockers": [],
+    }
+    failed_verification = enforce_verification_coverage(plan, failed_payload)
+    rechecked = finalize_work_unit_progress(
+        finalized,
+        verification_status="incomplete",
+        execution_plan=execution_plan,
+        verification=failed_verification,
+    )
+    rechecked_by_id = {item["work_unit_id"]: item for item in rechecked["units"]}
+    assert rechecked_by_id["work-01"]["status"] == "needs_attention"
+    assert rechecked_by_id["work-01"]["acceptance_verification"]["status"] == "incomplete"
+
+    changed_plan = dict(execution_plan)
+    changed_plan["work_units"] = [
+        {
+            **unit,
+            "objective": (
+                "Research a different customer segment and verify its evidence."
+                if unit["unit_id"] == "work-01" else unit["objective"]
+            ),
+            "output_deliverables": (
+                "A revised segment evidence brief"
+                if unit["unit_id"] == "work-01" else unit["output_deliverables"]
+            ),
+        }
+        for unit in execution_plan["work_units"]
+    ]
+    resumed_changed_contract = build_work_unit_progress(changed_plan, finalized)
+    resumed_by_id = {
+        item["work_unit_id"]: item for item in resumed_changed_contract["units"]
+    }
+    assert resumed_by_id["work-01"]["status"] == "awaiting_verification"
+    assert "acceptance_verification" not in resumed_by_id["work-01"]
+
+    revised = record_work_unit_tool_result(
+        execution_plan,
+        finalized,
+        tool_name="build_research_brief",
+        tool_call_id="call-revised-stage",
+        result={"status": "saved", "private_token": "DO_NOT_RETAIN"},
+        failed=False,
+    )
+    revised_by_id = {item["work_unit_id"]: item for item in revised["units"]}
+    assert "acceptance_verification" not in revised_by_id["work-01"]
+    assert revised_by_id["work-02"]["acceptance_verification"]["status"] == "verified"
+    assert revised["verification_status"] == "pending"
+    assert "DO_NOT_RETAIN" not in str(revised)
+
+
+
+def test_work_unit_product_check_receipts_are_revision_bound_resumable_and_private():
+    from app.agent_planning import (
+        build_work_unit_progress,
+        record_work_unit_tool_result,
+        render_work_unit_progress,
+    )
+
+    plan = {
+        "work_units": [
+            {"unit_id": "work-01", "objective": "Build and verify the service."},
+            {"unit_id": "work-02", "objective": "Revise the service artifact."},
+        ],
+        "capability_routing": {
+            "work_units": [
+                {"work_unit_id": "work-01", "recommended_tools": [
+                    {"tool_name": "run_workspace_product_check", "rank": 1},
+                ]},
+                {"work_unit_id": "work-02", "recommended_tools": [
+                    {"tool_name": "create_or_update_workspace_product", "rank": 1},
+                ]},
+            ],
+        },
+    }
+    progress = record_work_unit_tool_result(
+        plan,
+        build_work_unit_progress(plan),
+        tool_name="run_workspace_product_check",
+        tool_call_id="check-current-revision",
+        result={
+            "product_id": "private-product-001",
+            "action": "node_check",
+            "status": "passed",
+            "exit_code": 0,
+            "artifact_revision_sha256": "a" * 64,
+            "artifact_fingerprint_algorithm": "sha256-canonical-json-v1",
+            "artifact_file_count": 2,
+            "stdout": "DO_NOT_RETAIN_STDOUT",
+            "stderr": "DO_NOT_RETAIN_STDERR",
+            "private_token": "DO_NOT_RETAIN_TOKEN",
+        },
+        failed=False,
+    )
+    by_id = {unit["work_unit_id"]: unit for unit in progress["units"]}
+    receipt = by_id["work-01"]["product_check_evidence"][0]
+    assert receipt["status"] == "passed_for_revision"
+    assert receipt["verified_for_revision"] is True
+    assert receipt["artifact_revision_sha256"] == "a" * 64
+    assert receipt["artifact_file_count"] == 2
+    assert "DO_NOT_RETAIN" not in str(progress)
+    assert "Product check: passed for revision" in render_work_unit_progress(progress)
+
+    resumed = build_work_unit_progress(plan, progress)
+    resumed_receipt = resumed["units"][0]["product_check_evidence"][0]
+    assert resumed_receipt == receipt
+
+    no_op_update = record_work_unit_tool_result(
+        plan,
+        resumed,
+        tool_name="create_or_update_workspace_product",
+        tool_call_id="same-revision-update",
+        result={
+            "product_id": "private-product-001",
+            "status": "updated",
+            "artifact_revision_sha256": "a" * 64,
+            "artifact_fingerprint_algorithm": "sha256-canonical-json-v1",
+        },
+        failed=False,
+    )
+    no_op_receipt = no_op_update["units"][0]["product_check_evidence"][0]
+    assert no_op_receipt["status"] == "passed_for_revision"
+    assert no_op_receipt["verified_for_revision"] is True
+
+    revised_product = record_work_unit_tool_result(
+        plan,
+        no_op_update,
+        tool_name="create_or_update_workspace_product",
+        tool_call_id="different-revision-update",
+        result={
+            "product_id": "private-product-001",
+            "status": "updated",
+            "artifact_revision_sha256": "b" * 64,
+            "artifact_fingerprint_algorithm": "sha256-canonical-json-v1",
+            "private_token": "DO_NOT_RETAIN_MUTATION_TOKEN",
+        },
+        failed=False,
+    )
+    revised_receipt = revised_product["units"][0]["product_check_evidence"][0]
+    assert revised_receipt["status"] == "superseded"
+    assert revised_receipt["verified_for_revision"] is False
+    assert revised_receipt["prior_status"] == "passed_for_revision"
+    assert revised_receipt["superseded_by_tool_call_id"] == "different-revision-update"
+    assert "superseded this check" in render_work_unit_progress(revised_product)
+    assert "DO_NOT_RETAIN" not in str(revised_product)
+
+    resumed_revised = build_work_unit_progress(plan, revised_product)
+    assert resumed_revised["units"][0]["product_check_evidence"][0]["status"] == "superseded"
+
+
+def test_work_unit_product_check_receipts_fail_closed_on_failed_or_inconsistent_results():
+    from app.agent_planning import build_work_unit_progress, record_work_unit_tool_result
+
+    plan = {
+        "work_units": [{"unit_id": "work-01", "objective": "Run the saved product check."}],
+        "capability_routing": {"work_units": [{
+            "work_unit_id": "work-01",
+            "recommended_tools": [{"tool_name": "run_workspace_product_check", "rank": 1}],
+        }]},
+    }
+    base = {
+        "product_id": "private-product-002",
+        "action": "node_check",
+        "artifact_revision_sha256": "c" * 64,
+        "artifact_fingerprint_algorithm": "sha256-canonical-json-v1",
+        "artifact_file_count": 1,
+    }
+
+    failed = record_work_unit_tool_result(
+        plan,
+        build_work_unit_progress(plan),
+        tool_name="run_workspace_product_check",
+        tool_call_id="failed-check",
+        result={**base, "status": "failed", "exit_code": 1},
+        failed=True,
+    )
+    failed_receipt = failed["units"][0]["product_check_evidence"][0]
+    assert failed_receipt["status"] == "failed_for_revision"
+    assert failed_receipt["verified_for_revision"] is False
+
+    inconsistent = record_work_unit_tool_result(
+        plan,
+        build_work_unit_progress(plan),
+        tool_name="run_workspace_product_check",
+        tool_call_id="inconsistent-check",
+        result={**base, "action": "arbitrary_action", "status": "passed", "exit_code": 0},
+        failed=False,
+    )
+    inconsistent_receipt = inconsistent["units"][0]["product_check_evidence"][0]
+    assert inconsistent_receipt["status"] == "invalid_evidence"
+    assert inconsistent_receipt["verified_for_revision"] is False
+
+    unavailable = record_work_unit_tool_result(
+        plan,
+        build_work_unit_progress(plan),
+        tool_name="run_workspace_product_check",
+        tool_call_id="unavailable-check",
+        result={**base, "status": "unavailable", "exit_code": None},
+        failed=False,
+    )
+    unavailable_receipt = unavailable["units"][0]["product_check_evidence"][0]
+    assert unavailable_receipt["status"] == "unverified_for_revision"
+    assert unavailable_receipt["verified_for_revision"] is False
+
+
+def test_work_unit_product_check_is_superseded_only_by_a_real_power_shell_product_change():
+    from app.agent_planning import build_work_unit_progress, record_work_unit_tool_result
+
+    plan = {
+        "work_units": [
+            {"unit_id": "work-01", "objective": "Check the product."},
+            {"unit_id": "work-02", "objective": "Edit product files through the isolated shell."},
+        ],
+        "capability_routing": {"work_units": [
+            {"work_unit_id": "work-01", "recommended_tools": [
+                {"tool_name": "run_workspace_product_check", "rank": 1},
+            ]},
+            {"work_unit_id": "work-02", "recommended_tools": [
+                {"tool_name": "run_workspace_powershell", "rank": 1},
+            ]},
+        ]},
+    }
+    checked = record_work_unit_tool_result(
+        plan,
+        build_work_unit_progress(plan),
+        tool_name="run_workspace_product_check",
+        tool_call_id="check-before-powershell",
+        result={
+            "product_id": "private-product-003",
+            "action": "python_tests",
+            "status": "passed",
+            "exit_code": 0,
+            "artifact_revision_sha256": "d" * 64,
+            "artifact_fingerprint_algorithm": "sha256-canonical-json-v1",
+            "artifact_file_count": 1,
+        },
+        failed=False,
+    )
+    unchanged = record_work_unit_tool_result(
+        plan,
+        checked,
+        tool_name="run_workspace_powershell",
+        tool_call_id="powershell-no-change",
+        result={
+            "product_id": "private-product-003",
+            "status": "passed",
+            "workspace_changes": {"added": [], "modified": [], "removed": []},
+            "artifact_revision_sha256": "d" * 64,
+            "artifact_fingerprint_algorithm": "sha256-canonical-json-v1",
+        },
+        failed=False,
+    )
+    assert unchanged["units"][0]["product_check_evidence"][0]["status"] == "passed_for_revision"
+
+    changed = record_work_unit_tool_result(
+        plan,
+        unchanged,
+        tool_name="run_workspace_powershell",
+        tool_call_id="powershell-changed-product",
+        result={
+            "product_id": "private-product-003",
+            "status": "passed",
+            "workspace_changes": {"added": [], "modified": ["src/index.js"], "removed": []},
+            "artifact_revision_sha256": "e" * 64,
+            "artifact_fingerprint_algorithm": "sha256-canonical-json-v1",
+        },
+        failed=False,
+    )
+    changed_receipt = changed["units"][0]["product_check_evidence"][0]
+    assert changed_receipt["status"] == "superseded"
+    assert changed_receipt["superseded_by_tool"] == "run_workspace_powershell"
 
 
 

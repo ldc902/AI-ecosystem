@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+import os
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -21,13 +22,15 @@ from app.models import (
     Agent, AgentBudgetAllocation, AgentExecution, AgentIntegrationAccess, AgentMemoryEntry, AgentToolAction, AgentUsageRecord, Base,
     IntegrationConnection, Provider, RunRecord, ServiceNotification, WorkflowDiagram,
     WorkspaceAgentConfiguration, WorkspaceAsset, WorkspaceProduct, WorkflowMemoryEntry,
-    WorkspaceOAuthAccount,
+    WorkspaceOAuthAccount, WorkspaceProductValidationEvidence,
 )
 from app.orchestrator import (
     AgentOrchestrator,
     _filter_recurring_schedule_tool,
+    _native_generation_tool_intent_allowed,
     _explicit_recurring_workflow_requested,
     _filter_child_agent_creation_tool,
+    _completed_tool_call_results,
     _require_child_agent_creation_enabled,
     _require_workflow_agent_capacity,
     _validate_specialist_dependency_change,
@@ -50,11 +53,18 @@ from app.orchestrator import (
     _apply_planned_specialist_dependencies,
     _persist_external_action_start,
     _prior_invocation_blocks_permission_prompt,
+    _workspace_product_revision_sha256,
+    _tool_call_fingerprint,
     _tool_result_indicates_failure,
+    _build_tool_failure_recovery_guidance,
+    _incomplete_workflow_step_summaries,
+    _tool_failure_is_hard_authority_or_policy_block,
+    _tool_failures_resolved_by_task_verification,
     RunExecutionLeaseLost,
     AGENT_BUDGET_TOOL_DESCRIPTION,
 )
 from app.schemas import RunCreate, WorkflowConnection, WorkflowExecutionSnapshot
+from app.universal_agent import task_requires_model_planning, task_requires_tool_execution
 from app.products import BINARY_PRODUCT_FILE_PREFIX
 from app.web_research import WebResearchResult, WebSource
 
@@ -93,6 +103,73 @@ def test_tool_result_failure_classification_rejects_blocked_or_uncertain_outcome
 )
 def test_tool_result_failure_classification_preserves_valid_nonfailure_outcomes(result):
     assert _tool_result_indicates_failure(result) is False
+
+
+def test_tool_failure_recovery_guidance_diagnoses_failure_without_bypassing_authority():
+    validation_error = _build_tool_failure_recovery_guidance(
+        "create_or_update_workspace_product",
+        {"success": False, "error": "400: missing required files property"},
+        attempt=1,
+    )
+    assert "correct the arguments" in validation_error
+    assert "another exposed capability" in validation_error
+    assert "original user request" in validation_error
+    assert "do not claim the failed operation succeeded" in validation_error
+
+    permission_block = _build_tool_failure_recovery_guidance(
+        "send_external_message",
+        {"blocked": True, "status": "blocked", "message": "Owner approval required"},
+        attempt=2,
+    )
+    assert "Do not retry the blocked operation" in permission_block
+    assert "do not bypass the boundary" in permission_block.lower()
+    assert "owner action needed" in permission_block
+    assert _tool_failure_is_hard_authority_or_policy_block(
+        {"blocked": True, "status": "blocked", "message": "Owner approval required"}
+    ) is True
+    assert _tool_failure_is_hard_authority_or_policy_block(
+        {"status": "failed", "error": "400: missing required files property"}
+    ) is False
+    allowlist_block = {
+        "status": "failed",
+        "error": "Read-only tool preflight rejected a tool outside its single-tool allowlist.",
+    }
+    assert _tool_failure_is_hard_authority_or_policy_block(allowlist_block) is True
+
+    uncertain_write = _build_tool_failure_recovery_guidance(
+        "remote_payment_operation",
+        {"status": "outcome_unknown", "error": "request timed out after dispatch"},
+        attempt=3,
+    )
+    assert "outcome may be uncertain" in uncertain_write
+    assert "Do not replay the same mutating request" in uncertain_write
+    assert "read-only operation" in uncertain_write
+
+
+def test_prior_tool_failures_clear_only_after_complete_evidence_backed_verification():
+    verified = {
+        "verified": True,
+        "decision": "VERIFIED",
+        "checks": [
+            {"criterion": "Create the requested artifact.", "status": "VERIFIED", "evidence": "A successful saved-product result is present."},
+            {"criterion": "Verify the artifact.", "status": "NOT_APPLICABLE", "evidence": "The user did not request an executable build check."},
+        ],
+        "blockers": [],
+    }
+    assert _tool_failures_resolved_by_task_verification(True, verified) is True
+    assert _tool_failures_resolved_by_task_verification(
+        True, verified, authority_or_policy_blocked=True
+    ) is False
+    assert _tool_failures_resolved_by_task_verification(False, verified) is False
+
+    for invalid in (
+        {**verified, "verified": False},
+        {**verified, "decision": "INCOMPLETE"},
+        {**verified, "checks": []},
+        {**verified, "checks": [*verified["checks"], {"criterion": "Missing", "status": "NOT_VERIFIED", "evidence": "Not done."}]},
+        {**verified, "blockers": ["The required action is still blocked."]},
+    ):
+        assert _tool_failures_resolved_by_task_verification(True, invalid) is False
 
 
 def test_specialist_dispatch_covers_all_eight_supported_plan_work_units():
@@ -442,11 +519,19 @@ def test_every_agent_receives_and_can_execute_business_unit_economics():
 
 
 def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one_run(monkeypatch):
+    real_sandbox_mode = os.environ.get("AI_ECOSYSTEM_REAL_SANDBOX_TEST") == "1"
+    if real_sandbox_mode:
+        from app.config import settings
+
+        assert settings.sandbox_enabled is True
+        assert settings.sandbox_jobs_path
+
     class MixedBusinessAndBuildLLM:
         def __init__(self):
             self.turn = 0
             self.tools_by_turn = []
             self.histories = []
+            self.contexts_by_turn = []
 
         @staticmethod
         def result(call):
@@ -473,8 +558,16 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
             }
             self.tools_by_turn.append(tool_names)
             self.histories.append(list(kwargs.get("tool_history") or []))
+            self.contexts_by_turn.append(list(kwargs.get("context") or []))
 
             if self.turn == 1:
+                capability_inventory = next(
+                    value
+                    for label, value in self.contexts_by_turn[-1]
+                    if label == "Current executable capability inventory"
+                )
+                assert "Whole-task capability coverage" in capability_inventory
+                assert "live routing only, not execution evidence" in capability_inventory
                 assert "analyze_business_unit_economics" in tool_names
                 assert "create_or_update_workspace_product" in tool_names
                 return self.result({
@@ -509,27 +602,27 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
                     "id": "mixed-product-build",
                     "name": "create_or_update_workspace_product",
                     "arguments": json.dumps({
-                        "name": "Vietnamese Language Learning Game",
+                        "name": "Interactive Language Learning Game",
                         "description": (
                             "A responsive browser-based language-learning game MVP "
                             "with lessons, a quiz, and progress feedback."
                         ),
                         "files": {
                             "README.md": (
-                                "# Vietnamese Language Learning Game\\n\\n"
+                                "# Interactive Language Learning Game\\n\\n"
                                 "A small browser-based MVP for beginner lessons and quizzes.\\n"
                             ),
                             "index.html": (
                                 "<!doctype html><html lang='en'><head>"
                                 "<meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'>"
-                                "<title>Vietnamese Quest</title><link rel='stylesheet' href='styles.css'>"
-                                "</head><body><main><h1>Vietnamese Quest</h1>"
-                                "<p>Learn useful Vietnamese phrases one quest at a time.</p>"
+                                "<title>Language Quest</title><link rel='stylesheet' href='styles.css'>"
+                                "</head><body><main><h1>Language Quest</h1>"
+                                "<p>Learn useful phrases one quest at a time.</p>"
                                 "<section id='lesson'><h2>Lesson 1: Greetings</h2>"
-                                "<p>Xin chào — Hello</p><button id='quiz-start'>Start quiz</button></section>"
-                                "<section id='quiz' hidden><h2>What does 'Cảm ơn' mean?</h2>"
+                                "<p>Hello — A greeting</p><button id='quiz-start'>Start quiz</button></section>"
+                                "<section id='quiz' hidden><h2>Which phrase is a greeting?</h2>"
                                 "<button data-answer='wrong'>Goodbye</button>"
-                                "<button data-answer='correct'>Thank you</button>"
+                                "<button data-answer='correct'>Hello</button>"
                                 "<p id='feedback' aria-live='polite'></p></section>"
                                 "</main><script src='app.js'></script></body></html>"
                             ),
@@ -540,13 +633,22 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
                                 "button{padding:.7rem 1rem;margin:.3rem;cursor:pointer}"
                             ),
                             "app.js": (
+                                "function feedbackFor(answer){return answer==='correct'?'Correct!':'Try again.';}"
+                                "if(typeof module!=='undefined')module.exports={feedbackFor};"
+                                "if(typeof document!=='undefined'){"
                                 "const start=document.querySelector('#quiz-start');"
                                 "const quiz=document.querySelector('#quiz');"
                                 "const feedback=document.querySelector('#feedback');"
                                 "start.addEventListener('click',()=>{quiz.hidden=false;});"
                                 "quiz.querySelectorAll('[data-answer]').forEach(button=>{"
-                                "button.addEventListener('click',()=>{feedback.textContent="
-                                "button.dataset.answer==='correct'?'Correct — cảm ơn!':'Try again.';});});"
+                                "button.addEventListener('click',()=>{feedback.textContent=feedbackFor(button.dataset.answer);});});}"
+                            ),
+                            "app.test.js": (
+                                "const assert=require('node:assert/strict');"
+                                "const {feedbackFor}=require('./app.js');"
+                                "assert.equal(feedbackFor('correct'),'Correct!');"
+                                "assert.equal(feedbackFor('wrong'),'Try again.');"
+                                "console.log('Quiz behavior checks passed.');"
                             ),
                         },
                     }),
@@ -562,9 +664,9 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
                 if item.get("success") is True and "file_count" in item
             )
             assert product["success"] is True
-            assert product["file_count"] == 4
+            assert product["file_count"] == 5
             assert set(product["file_paths"]) == {
-                "README.md", "index.html", "styles.css", "app.js"
+                "README.md", "index.html", "styles.css", "app.js", "app.test.js"
             }
             if self.turn == 3:
                 assert "run_workspace_product_check" in tool_names
@@ -578,20 +680,47 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
                     }),
                 })
 
+            if self.turn == 4:
+                syntax_check = next(
+                    item for item in tool_outputs
+                    if item.get("action") == "node_check"
+                    and item.get("status") == "passed"
+                )
+                assert syntax_check["exit_code"] == 0
+                assert syntax_check["stderr"] == ""
+                assert "run_workspace_product_check" in tool_names
+                return self.result({
+                    "id": "mixed-product-behavior-check",
+                    "name": "run_workspace_product_check",
+                    "arguments": json.dumps({
+                        "product_id": product["product_id"],
+                        "action": "node_run",
+                        "path": "app.test.js",
+                    }),
+                })
+
             verification = next(
                 item for item in tool_outputs
-                if item.get("action") == "node_check"
+                if item.get("action") == "node_run"
                 and item.get("status") == "passed"
             )
             assert verification["exit_code"] == 0
+            assert verification["stderr"] == ""
+            assert "Quiz behavior checks passed." in verification["stdout"]
+            if real_sandbox_mode:
+                assert re.fullmatch(
+                    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+                    verification["job_id"],
+                )
+                assert verification["duration_ms"] >= 0
             return {
                 "tool_calls": [],
                 "content": (
-                    "The business model is calculated and the Vietnamese language-learning "
+                    "The business model is calculated and the language-learning "
                     "game MVP source has been saved. The supplied assumptions model 300 USD "
                     "operating profit per period and a 12:1 LTV-to-CAC ratio; these are "
                     "assumption-based calculations, not forecasts. The JavaScript syntax "
-                    "check passed in the isolated network-disabled sandbox."
+                    "check and quiz behavior tests passed in the isolated network-disabled sandbox."
                 ),
                 "assistant_message": {
                     "role": "assistant",
@@ -611,7 +740,7 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
             "Evaluate a language-learning product using these assumptions: price 50 USD, "
             "variable cost 20 USD, fixed costs 900 USD per month, 40 sales per month, "
             "customer acquisition cost 60 USD, two units per customer per month, and "
-            "12-month customer lifetime. Then build a responsive Vietnamese language-learning "
+            "12-month customer lifetime. Then build a responsive language-learning "
             "game website MVP with a lesson and interactive quiz, save its source files, "
             "and test the generated JavaScript."
         )
@@ -619,25 +748,30 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
         llm = MixedBusinessAndBuildLLM()
         sandbox_calls = []
 
-        async def fake_product_sandbox(files, action, path):
-            sandbox_calls.append({
-                "files": dict(files),
-                "action": action,
-                "path": path,
-            })
-            return {
-                "status": "passed",
-                "exit_code": 0,
-                "stdout": "Node.js syntax check passed for app.js.",
-                "stderr": "",
-                "duration_ms": 12,
-                "action": action,
-            }
+        if not real_sandbox_mode:
+            async def fake_product_sandbox(files, action, path):
+                sandbox_calls.append({
+                    "files": dict(files),
+                    "action": action,
+                    "path": path,
+                })
+                return {
+                    "status": "passed",
+                    "exit_code": 0,
+                    "stdout": (
+                        "Node.js syntax check passed for app.js."
+                        if action == "node_check"
+                        else "Quiz behavior checks passed."
+                    ),
+                    "stderr": "",
+                    "duration_ms": 12,
+                    "action": action,
+                }
 
-        monkeypatch.setattr(
-            "app.orchestrator.run_product_sandbox",
-            fake_product_sandbox,
-        )
+            monkeypatch.setattr(
+                "app.orchestrator.run_product_sandbox",
+                fake_product_sandbox,
+            )
 
         async with sessions() as session:
             session.add(agent)
@@ -653,7 +787,7 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
             )
 
             assert run.status == "completed", run.result
-            assert llm.turn == 4
+            assert llm.turn == 5
             assert llm.tools_by_turn
             assert all(
                 "analyze_business_unit_economics" in tool_set
@@ -668,22 +802,47 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
             )).all())
             assert len(products) == 1
             product = products[0]
-            assert product.name == "Vietnamese Language Learning Game"
+            assert product.name == "Interactive Language Learning Game"
             assert set(product.files) == {
-                "README.md", "index.html", "styles.css", "app.js"
+                "README.md", "index.html", "styles.css", "app.js", "app.test.js"
             }
-            assert "Vietnamese Quest" in product.files["index.html"]
+            assert "Language Quest" in product.files["index.html"]
             assert "operating profit" in run.result
-            assert "JavaScript syntax check passed" in run.result
-            assert sandbox_calls == [{
-                "files": product.files,
-                "action": "node_check",
-                "path": "app.js",
-            }]
+            assert "JavaScript syntax check and quiz behavior tests passed" in run.result
+            if real_sandbox_mode:
+                assert sandbox_calls == []
+            else:
+                assert sandbox_calls == [
+                    {
+                        "files": product.files,
+                        "action": "node_check",
+                        "path": "app.js",
+                    },
+                    {
+                        "files": product.files,
+                        "action": "node_run",
+                        "path": "app.test.js",
+                    },
+                ]
 
             assert run.steps
             work_step = next(step for step in run.steps if step.phase == "work")
             assert work_step.status == "completed"
+            routing = (work_step.execution_plan or {}).get("capability_routing") or {}
+            coverage = routing.get("coverage_summary")
+            assert isinstance(coverage, dict)
+            assert coverage["work_unit_count"] >= 1
+            assert {
+                "finance", "analysis", "engineering", "games", "product",
+            } <= set(coverage["required_domains"])
+            assert coverage["mapped_domain_route_count"] > 0
+            assert coverage["domain_coverage_percent"] is not None
+            assert "does not prove" in coverage["evidence_boundary"]
+            assert all(
+                item["tool_name"] in llm.tools_by_turn[0]
+                for unit in routing["work_units"]
+                for item in unit["recommended_tools"]
+            )
             recorded_actions = list((await session.scalars(
                 select(AgentToolAction).where(AgentToolAction.run_id == run.id)
             )).all())
@@ -691,12 +850,41 @@ def test_one_general_purpose_agent_can_analyze_build_and_verify_a_product_in_one
                 "create_or_update_workspace_product",
                 "run_workspace_product_check",
             } <= {action.tool_name for action in recorded_actions}
-            assert any(
-                action.tool_name == "run_workspace_product_check"
-                and action.operation_id == "node_check"
-                and action.status == "executed"
-                for action in recorded_actions
-            )
+            product_checks = [
+                action for action in recorded_actions
+                if action.tool_name == "run_workspace_product_check"
+            ]
+            assert len(product_checks) == 2
+            assert {
+                ("node_check", "executed"),
+                ("node_run", "executed"),
+            } == {
+                (action.operation_id, action.status)
+                for action in product_checks
+            }
+            revision_digests = {
+                (action.arguments or {}).get("artifact_revision_sha256")
+                for action in product_checks
+            }
+            assert len(revision_digests) == 1
+            revision_digest = next(iter(revision_digests))
+            assert re.fullmatch(r"[0-9a-f]{64}", revision_digest)
+            for action in product_checks:
+                arguments = action.arguments or {}
+                assert arguments.get("artifact_fingerprint_algorithm") == "sha256-canonical-json-v1"
+                assert arguments.get("artifact_file_count") == 5
+                result = json.loads(action.result or "{}")
+                assert result.get("status") == "passed"
+                assert result.get("action") == action.operation_id
+                assert result.get("artifact_revision_sha256") == revision_digest
+                assert result.get("artifact_fingerprint_algorithm") == "sha256-canonical-json-v1"
+                assert result.get("artifact_file_count") == 5
+                assert "separate network-disabled container" in result.get("execution_environment", "")
+                if real_sandbox_mode:
+                    assert re.fullmatch(
+                        r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+                        result.get("job_id", ""),
+                    )
 
         await engine.dispose()
 
@@ -1375,9 +1563,9 @@ class VerifiedTestLLMMixin:
     """Give provider-backed orchestrator test doubles an explicit verifier."""
 
     async def verify_task_result(self, **kwargs):
-        from app.agent_planning import extract_acceptance_criteria
+        from app.agent_planning import extract_execution_acceptance_criteria
 
-        criteria = extract_acceptance_criteria(kwargs.get("task_plan"))
+        criteria = extract_execution_acceptance_criteria(kwargs.get("task_plan"))
         candidate = str(kwargs.get("candidate_output") or "").strip()
         if not criteria or not candidate:
             return {
@@ -2691,6 +2879,62 @@ def test_explicitly_empty_arrows_run_each_box_as_an_independent_source():
         await engine.dispose()
 
     asyncio.run(scenario())
+
+def test_simple_text_request_uses_one_model_call_without_a_second_verification_roundtrip():
+    class CountingTextLLM:
+        def __init__(self):
+            self.completion_calls = []
+            self.verification_calls = 0
+
+        async def complete(self, **kwargs):
+            self.completion_calls.append(kwargs)
+            return "Hello. I am ready to help."
+
+        async def verify_task_result(self, **kwargs):
+            self.verification_calls += 1
+            return {
+                "verified": True,
+                "decision": "VERIFIED",
+                "summary": "The response meets every criterion.",
+                "checks": [],
+                "blockers": [],
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        llm = CountingTextLLM()
+        async with sessions() as session:
+            session.add(agent)
+            session.add(_test_stub_model_provider())
+            await session.commit()
+
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[agent.id],
+                    connections=[],
+                    agent_queries={agent.id: "Say hello in one sentence."},
+                    operating_mode="unsupervised",
+                ),
+            )
+
+            assert run.status == "completed"
+            assert len(llm.completion_calls) == 1
+            assert llm.verification_calls == 0
+            assert "Hello." in run.result
+            verification = run.steps[0].execution_plan["verification"]
+            assert verification["status"] == "unavailable"
+            assert verification["decision"] == "NOT_RUN"
+            assert "second model call" in verification["summary"]
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
 
 def test_any_agent_box_can_receive_an_incoming_arrow():
     async def scenario():
@@ -4766,8 +5010,16 @@ def test_tool_execution_failure_is_marked_partial_and_handed_to_downstream_agent
                 }
 
             async def complete(self, **kwargs):
-                self.text_fallback_calls += 1
-                raise AssertionError("A text-only fallback must not run after tool execution fails.")
+                if getattr(kwargs.get("agent"), "id", None) == "tool-failure-agent":
+                    self.text_fallback_calls += 1
+                    raise AssertionError(
+                        "A text-only fallback must not run for the agent whose tool execution failed."
+                    )
+                # A downstream reviewer with a text-only task is allowed to use
+                # ordinary completion after receiving the upstream failure handoff.
+                self.total_turns += 1
+                self.downstream_context = list(kwargs.get("context") or [])
+                return "Downstream received the explicit failed-tool handoff."
 
         llm = FailingToolLLM()
         async with sessions() as session:
@@ -4808,6 +5060,25 @@ def test_tool_execution_failure_is_marked_partial_and_handed_to_downstream_agent
     asyncio.run(scenario())
 
 
+def test_external_repository_reads_route_to_tools_but_ordinary_lists_remain_text_only():
+    resource_tasks = (
+        "List recent commits from the public GitHub repository acme/widget.",
+        "Show the branches in the GitHub repository acme/widget.",
+        "List open pull requests in acme/widget.",
+        "Could you inspect the repository files in acme/widget?",
+        "Inspect the GitHub repository acme/widget.",
+    )
+    for task in resource_tasks:
+        assert task_requires_tool_execution(task) is True, task
+        assert task_requires_model_planning(task) is True, task
+
+    explanatory_tasks = (
+        "List three reasons why testing matters.",
+        "Explain how to list recent commits.",
+    )
+    for task in explanatory_tasks:
+        assert task_requires_tool_execution(task) is False, task
+
 def test_github_page_limit_accepts_100_from_provider_but_clamps_execution_to_50(monkeypatch):
     async def scenario():
         engine, sessions = _database()
@@ -4829,10 +5100,13 @@ def test_github_page_limit_accepts_100_from_provider_but_clamps_execution_to_50(
         class PageLimitLLM:
             def __init__(self):
                 self.tools = []
+                self.tool_schemas_by_turn = []
                 self.turn = 0
 
             async def complete_with_tools(self, **kwargs):
-                self.tools = kwargs["tools"]
+                self.tool_schemas_by_turn.append(list(kwargs["tools"]))
+                if not self.tools:
+                    self.tools = list(kwargs["tools"])
                 if self.turn == 0:
                     self.turn += 1
                     call = {
@@ -4868,6 +5142,11 @@ def test_github_page_limit_accepts_100_from_provider_but_clamps_execution_to_50(
                     },
                 }
 
+            async def complete(self, **kwargs):
+                # The orchestrator uses a tool-free final synthesis after a
+                # successful read-only GitHub operation.
+                return "The latest commit history was inspected."
+
         received_limits = []
 
         async def fake_list_commits(token, repository, branch, limit):
@@ -4896,11 +5175,35 @@ def test_github_page_limit_accepts_100_from_provider_but_clamps_execution_to_50(
                 RunCreate(agent_ids=["github-page-limit-agent"]),
             )
 
-            assert run.status == "completed"
+            assert run.status == "completed", (
+                f"status={run.status}; result={run.result!r}; "
+                f"steps={[(step.agent_id, step.phase, step.status, step.output, step.error) for step in run.steps]!r}"
+            )
             assert "history was inspected" in run.result
+            observed_tool_names = [
+                [
+                    str((item.get("function") or {}).get("name") or "")
+                    for item in turn_tools
+                ]
+                for turn_tools in llm.tool_schemas_by_turn
+            ]
+            assert received_limits == [50], (
+                f"expected the read-only GitHub limit to be clamped to 50; "
+                f"received={received_limits!r}; turn={llm.turn}; "
+                f"schemas={observed_tool_names!r}; result={run.result!r}"
+            )
             github_tool = next(
-                item for item in llm.tools
-                if item["function"]["name"] == "github_repository_operation"
+                (
+                    item
+                    for turn_tools in llm.tool_schemas_by_turn
+                    for item in turn_tools
+                    if item["function"]["name"] == "github_repository_operation"
+                ),
+                None,
+            )
+            assert github_tool is not None, (
+                f"GitHub tool was not exposed in model turns; "
+                f"received={received_limits!r}; schemas={observed_tool_names!r}"
             )
             limit_schema = github_tool["function"]["parameters"]["properties"]["limit"]
             assert limit_schema["maximum"] == 100
@@ -5208,7 +5511,28 @@ def test_repeated_completed_tool_call_is_suppressed_and_agent_finalizes_without_
                 RunCreate(agent_ids=[agent.id]),
             )
 
-            assert run.status == "completed"
+            executions = list((await session.scalars(
+                select(AgentExecution)
+                .where(AgentExecution.run_id == run.id)
+                .order_by(AgentExecution.created_at.asc())
+            )).all())
+            diagnostic = {
+                "run_status": run.status,
+                "run_result": str(run.result or "")[:2000],
+                "tool_turns": llm.tool_turns,
+                "finalizer_calls": llm.finalizer_calls,
+                "connection_checks": len(connection_checks),
+                "executions": [
+                    {
+                        "status": item.status,
+                        "error": item.error,
+                        "output": str(item.output or "")[:2000],
+                        "verification": (item.execution_plan or {}).get("verification"),
+                    }
+                    for item in executions
+                ],
+            }
+            assert run.status == "completed", json.dumps(diagnostic, ensure_ascii=False, default=str)
             assert "already connected" in run.result.lower()
             assert llm.tool_turns == 2
             assert llm.finalizer_calls == 1
@@ -7697,6 +8021,7 @@ def test_agent_can_search_older_shared_history_without_crossing_participant_boun
                 workflow_id="workspace",
                 agent_id=participant.id,
                 run_id="old-openstack-run",
+                session_id="previous-session",
                 task="Design the OpenStack cloud failover topology.",
                 context_summary="The earlier brief required regional resilience.",
                 response="Use paired regions and automate failover drills.",
@@ -7709,6 +8034,7 @@ def test_agent_can_search_older_shared_history_without_crossing_participant_boun
                     workflow_id="workspace",
                     agent_id=participant.id,
                     run_id=f"recent-history-{index}",
+                    session_id="previous-session",
                     task=f"Unrelated routine note {index}.",
                     context_summary="Routine planning context.",
                     response=f"Routine outcome {index}.",
@@ -7720,6 +8046,7 @@ def test_agent_can_search_older_shared_history_without_crossing_participant_boun
                 workflow_id="workspace",
                 agent_id=outsider.id,
                 run_id="outsider-history",
+                session_id="previous-session",
                 task="OpenStack cloud failover for another workflow.",
                 context_summary="This record belongs to a non-participant.",
                 response="Outsider-only result.",
@@ -7780,7 +8107,11 @@ def test_agent_can_search_older_shared_history_without_crossing_participant_boun
             llm = MemorySearchLLM()
             run = await AgentOrchestrator(llm).execute(
                 session,
-                RunCreate(agent_ids=[root.id, participant.id], connections=[]),
+                RunCreate(
+                    agent_ids=[root.id, participant.id],
+                    connections=[],
+                    session_id="current-session",
+                ),
             )
 
             assert run.status == "completed"
@@ -7788,9 +8119,9 @@ def test_agent_can_search_older_shared_history_without_crossing_participant_boun
             automatic_context = "\n".join(
                 value for _, value in llm.root_context
             )
-            # Automatic recall now uses the agent's current task, so the older
-            # matching contribution should be available without a second search call.
-            assert "paired regions and automate failover drills" in automatic_context
+            # The prior contribution belongs to another session, so it must be
+            # recovered through the explicit search tool rather than automatic recall.
+            assert "paired regions and automate failover drills" not in automatic_context
             assert "Outsider-only result" not in automatic_context
             assert llm.search_result["match_count"] == 1
             assert llm.search_result["matches"][0]["agent_name"] == participant.name
@@ -7808,6 +8139,26 @@ def test_workflow_wide_agent_capacity_stops_recursive_fan_out():
     assert _require_workflow_agent_capacity(MAX_WORKFLOW_AGENTS - 1) is None
     with pytest.raises(ValueError, match=f"at most {MAX_WORKFLOW_AGENTS} agents"):
         _require_workflow_agent_capacity(MAX_WORKFLOW_AGENTS)
+
+
+def test_unverified_delegation_assessment_blocks_approval_even_when_synthesis_completed():
+    from types import SimpleNamespace
+
+    step = SimpleNamespace(
+        agent_id=None,
+        agent_name="Delegation synthesis: Market brief",
+        phase="aggregation",
+        status="completed",
+        execution_plan={
+            "kind": "delegation_acceptance_assessment",
+            "status": "incomplete",
+            "criteria_count": 5,
+            "verified_count": 0,
+        },
+    )
+    assert _incomplete_workflow_step_summaries([step]) == [
+        "Delegation synthesis: Market brief (phase=delegation_acceptance, status=incomplete)"
+    ]
 
 
 def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():
@@ -11367,6 +11718,100 @@ def test_orchestrator_rejects_verifier_adapter_that_omits_required_criteria():
     asyncio.run(scenario())
 
 
+def test_text_only_candidate_gets_one_bounded_verification_guided_repair():
+    class RepairingLLM(StubLLM):
+        def __init__(self):
+            super().__init__()
+            self.verification_candidates = []
+            self.verification_calls = 0
+
+        async def complete(self, **kwargs):
+            context = kwargs.get("context") or []
+            self.calls.append({"prompt": kwargs.get("prompt"), "context": context})
+            is_repair = any(
+                label == "Mandatory text-only verification repair"
+                for label, _value in context
+            )
+            if is_repair:
+                return (
+                    "The water cycle has three main stages. During evaporation, heat turns liquid "
+                    "water into water vapour. During condensation, the vapour cools and forms "
+                    "cloud droplets. During precipitation, water falls as rain, snow, sleet, or hail."
+                )
+            return "The water cycle moves water around Earth."
+
+        async def verify_task_result(self, **kwargs):
+            from app.agent_planning import extract_execution_acceptance_criteria
+
+            self.verification_calls += 1
+            candidate = str(kwargs.get("candidate_output") or "")
+            self.verification_candidates.append(candidate)
+            criteria = extract_execution_acceptance_criteria(kwargs.get("task_plan"))
+            improved = all(
+                term in candidate.casefold()
+                for term in ("evaporation", "condensation", "precipitation")
+            )
+            return {
+                "verified": improved,
+                "decision": "VERIFIED" if improved else "INCOMPLETE",
+                "summary": (
+                    "The revised response addresses the requested stages."
+                    if improved else "The first response omitted the requested stage explanations."
+                ),
+                "checks": [
+                    {
+                        "criterion": criterion,
+                        "status": "VERIFIED" if improved else "NOT_VERIFIED",
+                        "evidence": (
+                            "The revised candidate explains evaporation, condensation, and precipitation."
+                            if improved else "The candidate only names the topic and omits the requested explanations."
+                        ),
+                    }
+                    for criterion in criteria
+                ],
+                "blockers": [] if improved else ["The initial candidate needs the missing explanations."],
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        agent = Agent(
+            id="text-repair-agent",
+            name="General purpose agent",
+            query=(
+                "Explain the water cycle in simple language, including evaporation, "
+                "condensation, and precipitation."
+            ),
+            model="stub/repair-model",
+            system_prompt="Answer the user accurately and completely.",
+            web_research_enabled=False,
+        )
+        async with sessions() as session:
+            session.add_all([agent, _test_stub_model_provider()])
+            await session.commit()
+            llm = RepairingLLM()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+            )
+            step = await session.scalar(
+                select(AgentExecution).where(AgentExecution.run_id == run.id)
+            )
+            assert step is not None
+            assert run.status == "completed"
+            assert step.status == "completed"
+            assert llm.verification_calls == 2
+            assert len(llm.calls) == 2
+            assert "During evaporation" in step.output
+            assert "Status: VERIFIED" in step.output
+            assert step.execution_plan["verification"]["verified"] is True
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
 def test_agent_verification_failure_marks_the_work_step_partial_and_visible_to_downstream():
     class IncompleteVerificationLLM(StubLLM):
         async def verify_task_result(self, **kwargs):
@@ -11433,6 +11878,8 @@ def test_agent_verification_failure_marks_the_work_step_partial_and_visible_to_d
             assert all(step.status == "partial" for step in steps)
             assert "INCOMPLETE / NOT VERIFIED" in step_by_agent[upstream.id].output
             assert "successful commit result is missing" in step_by_agent[upstream.id].output
+            # A text-only retry must never pretend to perform a missing repository commit.
+            assert len(llm.calls) == 2
             assert any(
                 "INCOMPLETE / NOT VERIFIED" in content
                 for _, content in llm.calls[1]["context"]
@@ -11813,6 +12260,8 @@ def test_independent_coordinators_spawn_specialists_concurrently_in_the_same_wor
             self.max_active_child_calls = 0
             self.child_calls = set()
             self.lock = asyncio.Lock()
+            self.parent_spawn_gate = asyncio.Event()
+            self.child_spawn_gate = asyncio.Event()
 
         async def complete_with_tools(self, **kwargs):
             agent = kwargs["agent"]
@@ -11837,8 +12286,12 @@ def test_independent_coordinators_spawn_specialists_concurrently_in_the_same_wor
                         self.max_active_parent_spawns,
                         self.active_parent_spawns,
                     )
+                    if self.active_parent_spawns >= 2:
+                        self.parent_spawn_gate.set()
                 try:
-                    await asyncio.sleep(0.08)
+                    # Wait for both coordinators to reach the spawn call. This
+                    # tests actual overlap instead of relying on scheduler timing.
+                    await asyncio.wait_for(self.parent_spawn_gate.wait(), timeout=2)
                 finally:
                     async with self.lock:
                         self.active_parent_spawns -= 1
@@ -11871,8 +12324,12 @@ def test_independent_coordinators_spawn_specialists_concurrently_in_the_same_wor
                         self.max_active_child_calls,
                         self.active_child_calls,
                     )
+                    if self.active_child_calls >= 2:
+                        self.child_spawn_gate.set()
                 try:
-                    await asyncio.sleep(0.08)
+                    # Likewise prove that the independently created specialists
+                    # can execute concurrently, without an arbitrary sleep window.
+                    await asyncio.wait_for(self.child_spawn_gate.wait(), timeout=2)
                 finally:
                     async with self.lock:
                         self.active_child_calls -= 1
@@ -13417,6 +13874,2477 @@ def test_orchestrator_applies_adaptive_task_plan_budget_before_model_execution()
                 assert run.status == "completed"
                 assert llm.planning_budgets[-1] == (task, expected_budget)
 
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+def test_agent_can_execute_the_structured_business_model_evaluator():
+    class BusinessModelEvaluatorLLM:
+        def __init__(self):
+            self.turn = 0
+            self.tools = []
+            self.histories = []
+
+        @staticmethod
+        def result(call):
+            return {
+                "tool_calls": [call],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {"name": call["name"], "arguments": call["arguments"]},
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            self.tools = kwargs["tools"]
+            self.histories.append(list(kwargs["tool_history"]))
+            self.turn += 1
+            if self.turn == 1:
+                definition = next(
+                    item for item in kwargs["tools"]
+                    if item["function"]["name"] == "evaluate_business_models"
+                )
+                assert "not a probability" in definition["function"]["description"]
+                common = {
+                    "buyer": "Small teams that need reliable recurring reporting",
+                    "problem": "Manual reporting consumes several hours each week",
+                    "value_proposition": "A repeatable tool or service reduces manual reporting effort",
+                    "monetization": "Monthly recurring fee",
+                    "acquisition_channel": "Product demonstrations and partner referrals",
+                    "delivery_plan": "Create a small prototype and support a controlled pilot",
+                    "validation_experiment": "Show a working prototype to five qualified buyers",
+                    "evidence_note": "Reviewed primary customer interviews and published market sources.",
+                    "evidence_urls": ["https://example.com/customer-evidence"],
+                    "demand_evidence_status": "verified",
+                    "buyer_validation_status": "paid_customer",
+                    "acquisition_channel_status": "repeatable",
+                    "legal_platform_status": "cleared",
+                    "delivery_feasibility": 0.8,
+                    "repeatability": 0.9,
+                    "scalability": 0.8,
+                    "downside_risk": 0.2,
+                    "startup_cash_required": 900,
+                    "time_to_first_cash_days": 30,
+                    "price_per_unit": 50,
+                    "variable_cost_per_unit": 10,
+                    "fixed_cost_per_period": 200,
+                    "units_sold_per_period": 20,
+                }
+                models = [
+                    {"name": "Software product", "model_type": "software_saas", **common},
+                    {
+                        **common,
+                        "name": "Productized service",
+                        "model_type": "productized_service",
+                        "startup_cash_required": 100,
+                        "time_to_first_cash_days": 10,
+                        "buyer_validation_status": "interviewed",
+                        "demand_evidence_status": "partial",
+                    },
+                ]
+                return self.result({
+                    "id": "business-model-compare",
+                    "name": "evaluate_business_models",
+                    "arguments": json.dumps({
+                        "currency": "USD",
+                        "period_label": "month",
+                        "models": models,
+                    }),
+                })
+
+            if self.turn == 2:
+                tool_result = next(
+                    item for item in kwargs["tool_history"]
+                    if item.get("role") == "tool"
+                )
+                output = json.loads(tool_result["content"])
+                assert len(output["ranked_by_readiness"]) == 2
+                assert output["models"][0]["unit_economics"]["unit_economics"]["contribution_margin_percent"] == 80
+                assert "create_or_update_workspace_product" in {
+                    item["function"]["name"] for item in kwargs["tools"]
+                }
+                return self.result({
+                    "id": "business-validation-bundle",
+                    "name": "create_or_update_workspace_product",
+                    "arguments": json.dumps({
+                        "name": "Recurring Reporting Validation Bundle",
+                        "description": "A private prototype and buyer-validation kit for a narrow reporting service.",
+                        "files": {
+                            "README.md": (
+                                "# Recurring Reporting Validation Bundle\\n\\n"
+                                "Private prototype and validation materials.\\n"
+                                "This bundle is not deployed and does not prove buyer demand or revenue.\\n"
+                            ),
+                            "business-brief.md": (
+                                "# Buyer and offer\\n\\n"
+                                "Buyer: small teams with recurring reporting work.\\n"
+                                "Problem: repetitive manual reporting.\\n"
+                                "Offer hypothesis: a bounded recurring reporting service.\\n"
+                            ),
+                            "validation-plan.md": (
+                                "# No-spend validation plan\\n\\n"
+                                "Define observable success as a qualified buyer confirming the problem, "
+                                "reviewing the sample, and requesting a quoted pilot. Do not contact or "
+                                "publish without separate authorization.\\n"
+                            ),
+                            "sample-deliverable.md": (
+                                "# Sample reporting brief\\n\\n"
+                                "1. Executive summary\\n2. Key changes\\n3. Exceptions\\n"
+                                "4. Data quality notes\\n5. Next actions\\n"
+                            ),
+                        },
+                    }),
+                })
+
+            tool_results = [
+                json.loads(item["content"])
+                for item in kwargs["tool_history"]
+                if item.get("role") == "tool"
+            ]
+            saved = next(
+                item for item in tool_results
+                if item.get("success") is True and item.get("file_count") == 4
+            )
+            assert set(saved["file_paths"]) == {
+                "README.md", "business-brief.md", "validation-plan.md", "sample-deliverable.md"
+            }
+            return {
+                "tool_calls": [],
+                "content": (
+                    "Compared the business models and saved a new private validation bundle "
+                    "with an offer brief, a no-spend validation plan, and a sample deliverable. "
+                    "The bundle is not a deployed product, confirmed customer demand, or revenue."
+                ),
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": "The model comparison and private validation deliverable are complete.",
+                },
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        agents = _create_agents()
+        agent = agents[0]
+        agent.query = "Compare two business models to make money from software and services."
+        async with sessions() as session:
+            session.add_all(agents)
+            await session.commit()
+            llm = BusinessModelEvaluatorLLM()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+            )
+            assert run.status == "completed"
+            assert llm.turn == 3
+            assert "evaluate_business_models" in {
+                item["function"]["name"] for item in llm.tools
+            }
+            assert "saved a new private validation bundle" in run.result
+            saved_products = list((await session.scalars(
+                select(WorkspaceProduct).where(
+                    WorkspaceProduct.created_by_agent_id == agent.id,
+                    WorkspaceProduct.run_id == run.id,
+                )
+            )).all())
+            assert len(saved_products) == 1
+            assert set(saved_products[0].files) == {
+                "README.md", "business-brief.md", "validation-plan.md", "sample-deliverable.md"
+            }
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+def test_private_workspace_product_creation_authorization_for_business_income_goals():
+    from app.orchestrator import _workspace_product_write_is_authorized
+
+    assert _workspace_product_write_is_authorized("Let's make money") is True
+    assert _workspace_product_write_is_authorized(
+        "Build and monetize a software product."
+    ) is True
+    assert _workspace_product_write_is_authorized("Find remote jobs.") is False
+    assert _workspace_product_write_is_authorized(
+        "Find paid freelance contracts."
+    ) is False
+    # A broad income goal allows creation of a new private artifact only.
+    assert _workspace_product_write_is_authorized(
+        "Let's make money",
+        product_id="existing-product-id",
+    ) is False
+    # Explicit product-building or revision requests retain the established route.
+    assert _workspace_product_write_is_authorized(
+        "Build a SaaS website prototype."
+    ) is True
+    assert _workspace_product_write_is_authorized(
+        "Revise the existing subscription dashboard product."
+    ) is True
+    assert _workspace_product_write_is_authorized(
+        "Create a revenue growth dashboard."
+    ) is True
+    assert _workspace_product_write_is_authorized(
+        "Summarize the documentary Let's Make Money."
+    ) is False
+
+def test_agent_can_read_only_its_own_product_validation_evidence():
+    class ProductValidationEvidenceLLM:
+        def __init__(self):
+            self.turn = 0
+            self.tools = []
+            self.histories = []
+
+        @staticmethod
+        def result(call):
+            return {
+                "tool_calls": [call],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            self.tools = kwargs["tools"]
+            self.histories.append(list(kwargs["tool_history"]))
+            self.turn += 1
+            if self.turn == 1:
+                definition = next(
+                    item for item in kwargs["tools"]
+                    if item["function"]["name"] == "get_workspace_product_validation_evidence"
+                )
+                description = definition["function"]["description"]
+                assert "not independently verified" in description
+                assert "must not be added as unique people" in description
+                return self.result({
+                    "id": "read-private-product-validation",
+                    "name": "get_workspace_product_validation_evidence",
+                    "arguments": json.dumps({
+                        "product_id": "private-product-agent-1",
+                        "limit": 20,
+                    }),
+                })
+
+            tool_result = next(
+                item for item in kwargs["tool_history"]
+                if item.get("role") == "tool"
+            )
+            output = json.loads(tool_result["content"])
+            assert output["product"]["name"] == "Recurring Reporting Prototype"
+            assert output["summary"]["record_count"] == 2
+            assert output["summary"]["outcome_record_counts"] == {
+                "positive": 1, "neutral": 1, "negative": 0, "inconclusive": 0,
+            }
+            assert output["summary"]["reported_buyer_mentions_not_unique"] == 5
+            assert output["summary"]["buyer_mentions_are_not_deduplicated"] is True
+            assert output["independent_verification"] is False
+            assert output["commercial_state"]["paid_customers_established"] is False
+            assert output["commercial_state"]["revenue_established"] is False
+            assert "PRIVATE_OTHER_AGENT_EVIDENCE_SENTINEL" not in json.dumps(output)
+            assert "PRIVATE_OWNER_AGENT_EVIDENCE" in json.dumps(output)
+            return {
+                "tool_calls": [],
+                "content": (
+                    "The private product has two owner-attested observations. They are "
+                    "useful directional feedback, not independently verified demand, "
+                    "signed commitments, paid customers, or revenue."
+                ),
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": "Private validation evidence was reviewed.",
+                },
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[0]
+        other_agent = _create_agents()[1]
+        agent.query = "Review the buyer validation evidence for my reporting product."
+        own_product = WorkspaceProduct(
+            id="private-product-agent-1",
+            name="Recurring Reporting Prototype",
+            description="A private reporting workflow prototype.",
+            files={"README.md": "# Private prototype"},
+            created_by_agent_id=agent.id,
+            created_by_agent_name=agent.name,
+        )
+        other_product = WorkspaceProduct(
+            id="private-product-agent-2",
+            name="Other Agent Private Product",
+            description="This product belongs to another agent.",
+            files={"README.md": "# Private"},
+            created_by_agent_id=other_agent.id,
+            created_by_agent_name=other_agent.name,
+        )
+        own_evidence = [
+            WorkspaceProductValidationEvidence(
+                id="validation-positive",
+                product_id=own_product.id,
+                event_type="problem_interview",
+                outcome="positive",
+                buyer_segment="Small operations teams",
+                buyer_count=3,
+                evidence_note="PRIVATE_OWNER_AGENT_EVIDENCE: reported recurring reporting pain.",
+                evidence_url="https://evidence.example.org/summary",
+                occurred_at=datetime(2026, 12, 20, tzinfo=timezone.utc),
+                owner_confirmed=True,
+                event_source="owner_attestation",
+            ),
+            WorkspaceProductValidationEvidence(
+                id="validation-neutral",
+                product_id=own_product.id,
+                event_type="pricing_feedback",
+                outcome="neutral",
+                buyer_segment="Small operations teams",
+                buyer_count=2,
+                evidence_note="The reviewed price was not confirmed as acceptable.",
+                evidence_url=None,
+                occurred_at=datetime(2026, 12, 21, tzinfo=timezone.utc),
+                owner_confirmed=True,
+                event_source="owner_attestation",
+            ),
+        ]
+        other_evidence = WorkspaceProductValidationEvidence(
+            id="validation-private-other-agent",
+            product_id=other_product.id,
+            event_type="pilot_interest",
+            outcome="positive",
+            buyer_segment="Confidential segment",
+            buyer_count=9,
+            evidence_note="PRIVATE_OTHER_AGENT_EVIDENCE_SENTINEL",
+            evidence_url=None,
+            occurred_at=datetime(2026, 12, 22, tzinfo=timezone.utc),
+            owner_confirmed=True,
+            event_source="owner_attestation",
+        )
+        llm = ProductValidationEvidenceLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, other_agent, own_product, other_product, *own_evidence, other_evidence])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+            )
+            assert run.status == "completed", run.result
+            assert llm.turn == 2
+            assert "not independently verified demand" in run.result
+            actions = list((await session.scalars(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.tool_name == "get_workspace_product_validation_evidence",
+                )
+            )).all())
+            assert len(actions) == 1
+            assert actions[0].status == "executed"
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_agent_builds_multi_channel_go_to_market_pack_in_its_own_private_product():
+    class ProductGoToMarketLLM:
+        def __init__(self):
+            self.turn = 0
+
+        @staticmethod
+        def result(call):
+            return {
+                "tool_calls": [call],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            self.turn += 1
+            if self.turn == 1:
+                definition = next(
+                    item for item in kwargs["tools"]
+                    if item["function"]["name"] == "build_product_go_to_market_pack"
+                )
+                description = definition["function"]["description"]
+                assert "multi-channel go-to-market execution pack" in description
+                assert "does not publish" in description
+                return self.result({
+                    "id": "build-private-product-gtm-pack",
+                    "name": "build_product_go_to_market_pack",
+                    "arguments": json.dumps({
+                        "product_id": "gtm-private-product-1",
+                        "business_model": "saas",
+                        "target_customer": "Small operations teams with recurring reporting workloads",
+                        "problem": "Teams spend hours combining reports from separate business systems",
+                        "offer": "A reporting workflow that combines recurring reports into one review process",
+                        "differentiator": "Designed around the team's existing reporting steps rather than a generic dashboard",
+                        "pricing_model": "subscription",
+                        "price_and_terms": "Monthly subscription; final price requires buyer and cost validation.",
+                        "channels": ["search_content", "marketplaces", "partnerships", "direct_sales"],
+                        "constraints": ["Keep initial tests small"],
+                        "launch_window_days": 21,
+                    }),
+                })
+
+            tool_result = next(
+                item for item in kwargs["tool_history"]
+                if item.get("role") == "tool"
+            )
+            output = json.loads(tool_result["content"])
+            assert output["success"] is True
+            assert output["status"] == "prepared_not_launched"
+            assert len(output["channels"]) == 4
+            assert output["market_demand_verified"] is False
+            assert output["revenue_verified"] is False
+            assert output["external_actions_performed"] is False
+            assert len(output["file_paths"]) == 7
+            return {
+                "tool_calls": [],
+                "content": (
+                    "A versioned four-channel go-to-market pack was saved to the agent's "
+                    "private product workspace. It contains draft assets and a measurement "
+                    "template; no campaign was launched and no revenue is claimed."
+                ),
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": "The private go-to-market pack is prepared.",
+                },
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _create_agents()
+        agent, other_agent = agents[0], agents[1]
+        agent.query = (
+            "Prepare a multi-channel go-to-market plan for my reporting product, "
+            "including search, marketplace, partnership, and targeted sales experiments."
+        )
+        own_product = WorkspaceProduct(
+            id="gtm-private-product-1",
+            name="Recurring Reporting Toolkit",
+            description="A private reporting workflow product.",
+            files={"README.md": "# Recurring Reporting Toolkit"},
+            created_by_agent_id=agent.id,
+            created_by_agent_name=agent.name,
+        )
+        other_product = WorkspaceProduct(
+            id="gtm-private-product-2",
+            name="Other Agent Product",
+            description="A separate private workspace product.",
+            files={"README.md": "# Other"},
+            created_by_agent_id=other_agent.id,
+            created_by_agent_name=other_agent.name,
+        )
+        evidence = WorkspaceProductValidationEvidence(
+            id="gtm-validation-evidence-1",
+            product_id=own_product.id,
+            event_type="problem_interview",
+            outcome="positive",
+            buyer_segment="Small operations teams",
+            buyer_count=3,
+            evidence_note="Owner-attested observations describe recurring reporting friction.",
+            evidence_url=None,
+            occurred_at=datetime(2026, 12, 22, tzinfo=timezone.utc),
+            owner_confirmed=True,
+            event_source="owner_attestation",
+        )
+        llm = ProductGoToMarketLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, other_agent, own_product, other_product, evidence])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+            )
+            assert run.status == "completed", run.result
+            assert llm.turn == 2
+            assert "no revenue is claimed" in run.result
+
+            saved = await session.get(WorkspaceProduct, own_product.id)
+            generated_paths = [
+                path for path in (saved.files or {})
+                if path.startswith("go-to-market/plans/")
+            ]
+            assert len(generated_paths) == 7
+            plan_path = next(path for path in generated_paths if path.endswith("/channel-experiments.json"))
+            plan = json.loads(saved.files[plan_path])
+            assert plan["business_model"] == "saas"
+            assert plan["validation_evidence"]["record_count"] == 1
+            assert plan["validation_evidence"]["independently_verified"] is False
+            assert plan["execution_status"] == "prepared_not_launched"
+            assert plan["market_demand_verified"] is False
+
+            actions = list((await session.scalars(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.tool_name == "build_product_go_to_market_pack",
+                )
+            )).all())
+            assert len(actions) == 1
+            assert actions[0].status == "executed"
+
+            from app.orchestrator import _require_agent_product_ownership
+            with pytest.raises(ValueError, match="different or unassigned"):
+                _require_agent_product_ownership(saved, other_agent)
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_records_explicit_owner_confirmed_channel_results_in_its_private_product():
+    class ChannelPerformanceLLM:
+        def __init__(self):
+            self.turn = 0
+
+        @staticmethod
+        def result(call):
+            return {
+                "tool_calls": [call],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            self.turn += 1
+            if self.turn == 1:
+                definition = next(
+                    item for item in kwargs["tools"]
+                    if item["function"]["name"] == "record_workspace_product_channel_performance"
+                )
+                description = definition["function"]["description"]
+                assert "explicitly supplies the metrics" in description
+                assert "does not contact buyers" in description
+                assert "explicit owner-confirmation statement" in description
+                return self.result({
+                    "id": "record-private-channel-snapshot",
+                    "name": "record_workspace_product_channel_performance",
+                    "arguments": json.dumps({
+                        "product_id": "channel-private-product-1",
+                        "plan_id": "a1b2c3d4e5f60718",
+                        "measurement_reference": "search-week-01",
+                        "channel_id": "search_content",
+                        "observed_at": "2026-12-23T10:00:00+00:00",
+                        "impressions": 1000,
+                        "visits": 100,
+                        "qualified_leads": 10,
+                        "trials": 4,
+                        "reported_sales": 1,
+                        "spend_amount": 90.0,
+                        "spend_currency": "USD",
+                        "evidence_note": (
+                            "Owner-confirmed cumulative metrics for the first search experiment period."
+                        ),
+                        "evidence_url": "https://evidence.example.org/search-week-01",
+                        "owner_confirmed": True,
+                    }),
+                })
+
+            tool_result = next(
+                item for item in kwargs["tool_history"]
+                if item.get("role") == "tool"
+            )
+            output = json.loads(tool_result["content"])
+            assert output["success"] is True
+            assert output["status"] == "recorded"
+            assert output["cash_revenue_verified"] is False
+            assert output["reported_sales_verified"] is False
+            assert output["external_actions_performed"] is False
+            channel = output["channel_performance_summary"]["channels"][0]
+            assert channel["channel_id"] == "search_content"
+            assert channel["cumulative_metrics"]["qualified_leads"] == 10
+            assert channel["owner_reported_spend"]["cost_per_qualified_lead"] == "9.000000"
+            return {
+                "tool_calls": [],
+                "content": (
+                    "The cumulative search-channel snapshot was saved to the agent's private product. "
+                    "Reported sales remain owner-attested and cash revenue is not verified."
+                ),
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": "The channel experiment results were recorded.",
+                },
+            }
+
+    async def scenario():
+        from app.models import WorkspaceProductChannelPerformanceSnapshot
+
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _create_agents()
+        agent, other_agent = agents[0], agents[1]
+        agent.query = (
+            "I confirm these results. Record the channel performance results: impressions 1000, visits 100, "
+            "qualified leads 10, trials 4, reported sales 1, spend USD 90.00."
+        )
+        plan_id = "a1b2c3d4e5f60718"
+        product = WorkspaceProduct(
+            id="channel-private-product-1",
+            name="Reporting Toolkit",
+            description="A private reporting workflow product.",
+            files={
+                f"go-to-market/plans/{plan_id}/channel-experiments.json": json.dumps({
+                    "plan_id": plan_id,
+                    "product_id": "channel-private-product-1",
+                    "channels": [
+                        {"channel_id": "search_content"},
+                        {"channel_id": "communities"},
+                    ],
+                }),
+            },
+            created_by_agent_id=agent.id,
+            created_by_agent_name=agent.name,
+        )
+        llm = ChannelPerformanceLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, other_agent, product])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+            )
+            assert run.status == "completed", run.result
+            assert llm.turn == 2
+            assert "cash revenue is not verified" in run.result
+
+            snapshots = list((await session.scalars(
+                select(WorkspaceProductChannelPerformanceSnapshot).where(
+                    WorkspaceProductChannelPerformanceSnapshot.product_id == product.id
+                )
+            )).all())
+            assert len(snapshots) == 1
+            assert snapshots[0].owner_confirmed is True
+            assert snapshots[0].event_source == "owner_attestation"
+            assert snapshots[0].qualified_leads == 10
+            assert snapshots[0].reported_sales == 1
+
+            actions = list((await session.scalars(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.tool_name == "record_workspace_product_channel_performance",
+                )
+            )).all())
+            assert len(actions) == 1
+            assert actions[0].status == "executed"
+
+            from app.orchestrator import _require_agent_product_ownership
+            with pytest.raises(ValueError, match="different or unassigned"):
+                _require_agent_product_ownership(product, other_agent)
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_records_anonymised_prospect_stage_and_cannot_claim_contact_or_pilot_acceptance():
+    class ProspectPipelineLLM:
+        def __init__(self):
+            self.turn = 0
+
+        @staticmethod
+        def result(call):
+            return {
+                "tool_calls": [call],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            self.turn += 1
+            if self.turn == 1:
+                definition = next(
+                    item for item in kwargs["tools"]
+                    if item["function"]["name"] == "record_workspace_product_prospect_stage"
+                )
+                description = definition["function"]["description"]
+                assert "never sends a proposal" in description
+                assert "paid_pilot_accepted cannot be written" in description
+                return self.result({
+                    "id": "record-private-prospect-stage",
+                    "name": "record_workspace_product_prospect_stage",
+                    "arguments": json.dumps({
+                        "product_id": "prospect-private-product-1",
+                        "plan_id": "a1b2c3d4e5f60718",
+                        "prospect_reference": "prospect-001",
+                        "event_reference": "prospect-001-identified-2026-12-24",
+                        "channel_id": "search_content",
+                        "stage": "identified",
+                        "buyer_segment": "Independent operations consultancies",
+                        "observed_at": "2026-12-24T10:00:00+00:00",
+                        "evidence_note": (
+                            "Owner-confirmed anonymised prospect record from the first search-channel experiment."
+                        ),
+                        "evidence_url": "https://evidence.example.org/prospect-001",
+                        "owner_confirmed": True,
+                    }),
+                })
+
+            if self.turn == 2:
+                definition = next(
+                    item for item in kwargs["tools"]
+                    if item["function"]["name"] == "get_workspace_product_prospect_pipeline"
+                )
+                assert "current verified receipts" in definition["function"]["description"]
+                return self.result({
+                    "id": "read-private-prospect-pipeline",
+                    "name": "get_workspace_product_prospect_pipeline",
+                    "arguments": json.dumps({
+                        "product_id": "prospect-private-product-1",
+                        "plan_id": "a1b2c3d4e5f60718",
+                        "limit": 1000,
+                    }),
+                })
+
+            tool_results = [item for item in kwargs["tool_history"] if item.get("role") == "tool"]
+            output = json.loads(tool_results[-1]["content"])
+            assert output["success"] is True
+            assert output["prospect_record_count"] == 1
+            assert len(output["channel_economics"]) == 2
+            search_economics = next(
+                item for item in output["channel_economics"]
+                if item["channel_id"] == "search_content"
+            )
+            assert search_economics["prospect_record_count"] == 1
+            assert search_economics["performance_snapshot"] is None
+            assert search_economics["verified_received_cash_by_currency"] == {}
+            assert output["latest_stage_counts"]["identified"] == 1
+            assert output["paid_pilot_count"] == 0
+            assert output["verified_received_cash_by_currency"] == {}
+            assert output["interpretation_guardrails"]["external_actions_performed"] is False
+            return {
+                "tool_calls": [],
+                "content": (
+                    "The anonymised prospect stage was recorded and read back. No buyer was contacted, "
+                    "no proposal was sent and no paid pilot or cash receipt was created."
+                ),
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": "The private prospect pipeline was recorded and verified.",
+                },
+            }
+
+    async def scenario():
+        from app.models import WorkspaceProductProspectStageEvent
+
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agents = _create_agents()
+        agent, other_agent = agents[0], agents[1]
+        agent.query = (
+            "I confirm this owner-reported record. Record the prospect stage: "
+            "prospect reference prospect-001, stage identified."
+        )
+        plan_id = "a1b2c3d4e5f60718"
+        product = WorkspaceProduct(
+            id="prospect-private-product-1",
+            name="Reporting Toolkit",
+            description="A private reporting workflow product.",
+            files={
+                f"go-to-market/plans/{plan_id}/channel-experiments.json": json.dumps({
+                    "plan_id": plan_id,
+                    "product_id": "prospect-private-product-1",
+                    "channels": [
+                        {"channel_id": "search_content"},
+                        {"channel_id": "communities"},
+                    ],
+                }),
+            },
+            created_by_agent_id=agent.id,
+            created_by_agent_name=agent.name,
+        )
+        llm = ProspectPipelineLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, other_agent, product])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+            )
+            assert run.status == "completed", run.result
+            assert llm.turn == 3
+            assert "No buyer was contacted" in run.result
+
+            events = list((await session.scalars(
+                select(WorkspaceProductProspectStageEvent).where(
+                    WorkspaceProductProspectStageEvent.product_id == product.id
+                )
+            )).all())
+            assert len(events) == 1
+            assert events[0].prospect_reference == "prospect-001"
+            assert events[0].stage == "identified"
+            assert events[0].owner_confirmed is True
+            assert events[0].commercial_pilot_id is None
+
+            actions = list((await session.scalars(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.tool_name.in_([
+                        "record_workspace_product_prospect_stage",
+                        "get_workspace_product_prospect_pipeline",
+                    ]),
+                )
+            )).all())
+            assert len(actions) == 2
+            assert {item.tool_name for item in actions} == {
+                "record_workspace_product_prospect_stage",
+                "get_workspace_product_prospect_pipeline",
+            }
+            assert all(item.status == "executed" for item in actions)
+
+            from app.orchestrator import _require_agent_product_ownership
+            with pytest.raises(ValueError, match="different or unassigned"):
+                _require_agent_product_ownership(product, other_agent)
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_agent_prospect_write_is_blocked_without_explicit_owner_confirmation():
+    class UnconfirmedProspectLLM:
+        def __init__(self):
+            self.turn = 0
+
+        async def complete_with_tools(self, **kwargs):
+            self.turn += 1
+            if self.turn == 1:
+                definition = next(
+                    item for item in kwargs["tools"]
+                    if item["function"]["name"] == "record_workspace_product_prospect_stage"
+                )
+                assert "explicitly asks you to record it" in definition["function"]["description"]
+                return {
+                    "tool_calls": [{
+                        "id": "unconfirmed-prospect-stage",
+                        "name": "record_workspace_product_prospect_stage",
+                        "arguments": json.dumps({
+                            "product_id": "prospect-blocked-product",
+                            "plan_id": "a1b2c3d4e5f60718",
+                            "prospect_reference": "prospect-002",
+                            "event_reference": "prospect-002-identified",
+                            "channel_id": "search_content",
+                            "stage": "identified",
+                            "buyer_segment": "Independent operations consultancies",
+                            "observed_at": "2026-12-24T10:00:00+00:00",
+                            "evidence_note": "The prospect record was mentioned without owner confirmation.",
+                            "owner_confirmed": True,
+                        }),
+                    }],
+                    "assistant_message": {"role": "assistant", "content": None, "tool_calls": [{
+                        "id": "unconfirmed-prospect-stage",
+                        "type": "function",
+                        "function": {
+                            "name": "record_workspace_product_prospect_stage",
+                            "arguments": json.dumps({
+                                "product_id": "prospect-blocked-product",
+                                "plan_id": "a1b2c3d4e5f60718",
+                                "prospect_reference": "prospect-002",
+                                "event_reference": "prospect-002-identified",
+                                "channel_id": "search_content",
+                                "stage": "identified",
+                                "buyer_segment": "Independent operations consultancies",
+                                "observed_at": "2026-12-24T10:00:00+00:00",
+                                "evidence_note": "The prospect record was mentioned without owner confirmation.",
+                                "owner_confirmed": True,
+                            }),
+                        },
+                    }]},
+                }
+            result = next(item for item in kwargs["tool_history"] if item.get("role") == "tool")
+            output = json.loads(result["content"])
+            assert output["blocked"] is True
+            return {
+                "tool_calls": [],
+                "content": "No prospect stage was saved because the user did not confirm it.",
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": "The stage was not recorded.",
+                },
+            }
+
+    async def scenario():
+        from app.models import WorkspaceProductProspectStageEvent
+
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        agent = _create_agents()[0]
+        agent.query = "Record the prospect stage for prospect-002 as identified."
+        plan_id = "a1b2c3d4e5f60718"
+        product = WorkspaceProduct(
+            id="prospect-blocked-product",
+            name="Reporting Toolkit",
+            description="A private reporting workflow product.",
+            files={
+                f"go-to-market/plans/{plan_id}/channel-experiments.json": json.dumps({
+                    "plan_id": plan_id,
+                    "product_id": "prospect-blocked-product",
+                    "channels": [{"channel_id": "search_content"}],
+                }),
+            },
+            created_by_agent_id=agent.id,
+            created_by_agent_name=agent.name,
+        )
+        async with sessions() as session:
+            session.add_all([agent, product])
+            await session.commit()
+            run = await AgentOrchestrator(UnconfirmedProspectLLM()).execute(
+                session, RunCreate(agent_ids=[agent.id], operating_mode="unsupervised")
+            )
+            assert run.status == "partial", run.result
+            assert "No prospect stage was saved" in run.result
+            events = list((await session.scalars(
+                select(WorkspaceProductProspectStageEvent).where(
+                    WorkspaceProductProspectStageEvent.product_id == product.id
+                )
+            )).all())
+            assert events == []
+            actions = list((await session.scalars(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.tool_name == "record_workspace_product_prospect_stage",
+                )
+            )).all())
+            assert len(actions) == 1
+            assert actions[0].status == "blocked"
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_agent_can_read_its_own_product_check_history_and_match_exact_revisions():
+    class ProductCheckHistoryLLM:
+        def __init__(self):
+            self.turn = 0
+
+        @staticmethod
+        def result(call):
+            return {
+                "tool_calls": [call],
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    }],
+                },
+            }
+
+        async def complete_with_tools(self, **kwargs):
+            self.turn += 1
+            if self.turn == 1:
+                definition = next(
+                    item for item in kwargs["tools"]
+                    if item["function"]["name"] == "get_workspace_product_check_history"
+                )
+                description = definition["function"]["description"]
+                assert "exact saved product files" in description
+                assert "cannot inspect another agent's product" in description
+                return self.result({
+                    "id": "read-private-product-check-history",
+                    "name": "get_workspace_product_check_history",
+                    "arguments": json.dumps({
+                        "product_id": "check-history-private-product",
+                        "limit": 20,
+                    }),
+                })
+
+            # Tool-result messages are keyed by role and call ID; the runtime
+            # does not guarantee that a separate name field is present here.
+            tool_result = next(
+                item for item in kwargs["tool_history"]
+                if item.get("role") == "tool"
+            )
+            output = json.loads(tool_result["content"])
+            assert output["product"]["name"] == "Private Product"
+            assert output["fingerprint_algorithm"] == "sha256-canonical-json-v1"
+            assert output["check_count"] == 2
+            by_id = {item["action_id"]: item for item in output["checks"]}
+            assert set(by_id) == {"check-old-revision", "check-current-revision"}
+            assert by_id["check-current-revision"]["matches_current_revision"] is True
+            assert by_id["check-current-revision"]["verification_state"] == "current_passed"
+            assert by_id["check-current-revision"]["verified_for_current_revision"] is True
+            assert by_id["check-old-revision"]["matches_current_revision"] is False
+            assert by_id["check-old-revision"]["verification_state"] == "stale"
+            assert by_id["check-old-revision"]["verified_for_current_revision"] is False
+            assert by_id["check-current-revision"]["result_status"] == "passed"
+            assert output["verification_summary"]["current_revision_passed_count"] == 1
+            assert output["verification_summary"]["stale_count"] == 1
+            assert output["verification_summary"]["legacy_unknown_count"] == 0
+            assert "OTHER_AGENT_PRIVATE_CHECK" not in json.dumps(output)
+            return {
+                "tool_calls": [],
+                "content": "The latest passing check matches the current product revision; the older check is stale.",
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": "Prior product verification history was reviewed.",
+                },
+            }
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent, other_agent = _create_agents()[:2]
+        agent.query = "Review the previous build and test results for my private product."
+        old_files = {"src/index.js": "console.log('old');"}
+        # Existing saved products may predate the current new-write file-count cap.
+        current_files = {
+            "src/index.js": "console.log('current');",
+            **{f"legacy/module-{index}.txt": f"module {index}" for index in range(100)},
+        }
+        product = WorkspaceProduct(
+            id="check-history-private-product",
+            name="Private Product",
+            description="Agent-owned product for verification history.",
+            files=current_files,
+            created_by_agent_id=agent.id,
+            created_by_agent_name=agent.name,
+        )
+        other_product = WorkspaceProduct(
+            id="other-agent-check-history-product",
+            name="Other Agent Product",
+            description="Must remain private to another agent.",
+            files={"src/private.js": "/* private */"},
+            created_by_agent_id=other_agent.id,
+            created_by_agent_name=other_agent.name,
+        )
+        old_fingerprint = _workspace_product_revision_sha256(old_files)
+        current_fingerprint = _workspace_product_revision_sha256(current_files)
+
+        def check_action(
+            action_id, owner, target_product_id, fingerprint, created_at, status, stdout,
+            *, file_count=1,
+        ):
+            return AgentToolAction(
+                id=action_id,
+                run_id=None,
+                agent_id=owner.id,
+                agent_name=owner.name,
+                integration_id="internal-products",
+                integration_name="Internal product workspace",
+                tool_name="run_workspace_product_check",
+                operation_id="node_check",
+                http_method="INTERNAL",
+                path=f"/api/v1/products/{target_product_id}/checks",
+                arguments={
+                    "product_id": target_product_id,
+                    "action": "node_check",
+                    "path": "src/index.js",
+                    "artifact_revision_sha256": fingerprint,
+                    "artifact_fingerprint_algorithm": "sha256-canonical-json-v1",
+                    "artifact_file_count": file_count,
+                },
+                status="executed" if status == "passed" else "failed",
+                result=json.dumps({
+                    "product_id": target_product_id,
+                    "action": "node_check",
+                    "status": status,
+                    "exit_code": 0 if status == "passed" else 1,
+                    "stdout": stdout,
+                    "stderr": "",
+                    "artifact_revision_sha256": fingerprint,
+                    "artifact_fingerprint_algorithm": "sha256-canonical-json-v1",
+                    "artifact_file_count": file_count,
+                }),
+                created_at=created_at,
+            )
+
+        session_actions = [
+            check_action(
+                "check-old-revision", agent, product.id, old_fingerprint,
+                datetime(2026, 12, 22, tzinfo=timezone.utc), "passed", "Old revision passed.",
+            ),
+            check_action(
+                "check-current-revision", agent, product.id, current_fingerprint,
+                datetime(2026, 12, 23, tzinfo=timezone.utc), "passed", "Current revision passed.",
+                file_count=len(current_files),
+            ),
+            check_action(
+                "check-other-agent-private", other_agent, other_product.id,
+                _workspace_product_revision_sha256(other_product.files),
+                datetime(2026, 12, 24, tzinfo=timezone.utc), "passed",
+                "OTHER_AGENT_PRIVATE_CHECK",
+            ),
+        ]
+        llm = ProductCheckHistoryLLM()
+
+        async with sessions() as session:
+            session.add_all([agent, other_agent, product, other_product, *session_actions])
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id], operating_mode="unsupervised"),
+            )
+            assert run.status == "completed", run.result
+            assert llm.turn == 2
+            actions = list((await session.scalars(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.tool_name == "get_workspace_product_check_history",
+                )
+            )).all())
+            assert len(actions) == 1
+            assert actions[0].status == "executed"
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_agent_completes_product_create_check_revise_recheck_lifecycle(monkeypatch):
+    class ProductRevisionLifecycleLLM:
+        def __init__(self):
+            self.turn = 0
+            self.tool_sets = []
+            self.observed_history = []
+
+        @staticmethod
+        def result(call_or_calls):
+            calls = call_or_calls if isinstance(call_or_calls, list) else [call_or_calls]
+            return {
+                "tool_calls": calls,
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{
+                        "id": call["id"],
+                        "type": "function",
+                        "function": {
+                            "name": call["name"],
+                            "arguments": call["arguments"],
+                        },
+                    } for call in calls],
+                },
+            }
+
+        @staticmethod
+        def outputs(kwargs):
+            return [
+                json.loads(item["content"])
+                for item in kwargs.get("tool_history", [])
+                if item.get("role") == "tool"
+            ]
+
+        async def complete_with_tools(self, **kwargs):
+            self.turn += 1
+            tool_names = {
+                item["function"]["name"] for item in kwargs.get("tools", [])
+            }
+            self.tool_sets.append(tool_names)
+            outputs = self.outputs(kwargs)
+            products = [
+                item for item in outputs
+                if item.get("success") is True and "product_id" in item
+            ]
+            checks = [
+                item for item in outputs
+                if item.get("artifact_revision_sha256")
+                and item.get("action") == "node_check"
+            ]
+            histories = [
+                item for item in outputs
+                if item.get("fingerprint_algorithm") == "sha256-canonical-json-v1"
+                and "current_revision_sha256" in item
+            ]
+
+            assert "create_or_update_workspace_product" in tool_names
+            assert "run_workspace_product_check" in tool_names
+            assert "get_workspace_product_check_history" in tool_names
+
+            if self.turn == 1:
+                return self.result({
+                    "id": "create-revision-aware-product",
+                    "name": "create_or_update_workspace_product",
+                    "arguments": json.dumps({
+                        "name": "Revision Lifecycle Widget",
+                        "description": "A small browser widget used to test revision-aware verification.",
+                        "files": {
+                            "app.js": "export const version = 'one';\\nconsole.log(version);\\n",
+                            "README.md": "# Revision Lifecycle Widget\\n",
+                        },
+                    }),
+                })
+
+            if self.turn == 2:
+                assert len(products) == 1
+                return self.result({
+                    "id": "check-initial-product-revision",
+                    "name": "run_workspace_product_check",
+                    "arguments": json.dumps({
+                        "product_id": products[0]["product_id"],
+                        "action": "node_check",
+                        "path": "app.js",
+                    }),
+                })
+
+            if self.turn == 3:
+                assert len(checks) == 1
+                assert checks[0]["status"] == "passed"
+                self.initial_revision = checks[0]["artifact_revision_sha256"]
+                return self.result({
+                    "id": "revise-existing-product",
+                    "name": "create_or_update_workspace_product",
+                    "arguments": json.dumps({
+                        "product_id": products[0]["product_id"],
+                        "name": "Revision Lifecycle Widget",
+                        "description": "The revised widget after a feature update.",
+                        "files": {
+                            "app.js": (
+                                "export const version = 'two';\\n"
+                                "export const label = 'updated';\\n"
+                                "console.log(label);\\n"
+                            ),
+                        },
+                    }),
+                })
+
+            if self.turn == 4:
+                assert len(products) == 2
+                assert len(checks) == 1
+                assert checks[0]["artifact_revision_sha256"] == self.initial_revision
+                # The same action/path is valid again because the saved source revision changed.
+                return self.result([
+                    {
+                        "id": "recheck-final-product-revision",
+                        "name": "run_workspace_product_check",
+                        "arguments": json.dumps({
+                            "product_id": products[0]["product_id"],
+                            "action": "node_check",
+                            "path": "app.js",
+                        }),
+                    },
+                    {
+                        "id": "confirm-final-check-applies",
+                        "name": "get_workspace_product_check_history",
+                        "arguments": json.dumps({
+                            "product_id": products[0]["product_id"],
+                            "limit": 20,
+                        }),
+                    },
+                ])
+
+            if self.turn == 5:
+                assert len(checks) == 2
+                assert checks[0]["artifact_revision_sha256"] == self.initial_revision
+                assert checks[1]["artifact_revision_sha256"] != self.initial_revision
+                assert len(histories) == 1
+                current_history = histories[-1]
+                assert current_history["check_count"] == 2
+                matching = [
+                    item for item in current_history["checks"]
+                    if item["matches_current_revision"] is True
+                ]
+                stale = [
+                    item for item in current_history["checks"]
+                    if item["matches_current_revision"] is False
+                ]
+                assert len(matching) == 1
+                assert len(stale) == 1
+                assert matching[0]["result_status"] == "passed"
+                assert stale[0]["result_status"] == "passed"
+                self.observed_history.append(current_history)
+                return {
+                    "tool_calls": [],
+                    "content": (
+                        "The product was created, tested, revised, and tested again. "
+                        "The first passing check is stale; the final passing check matches the current product revision."
+                    ),
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "Product verification lifecycle completed.",
+                    },
+                }
+
+            raise AssertionError(f"Unexpected LLM turn: {self.turn}")
+
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        agent = _create_agents()[1]
+        agent.query = (
+            "Create a JavaScript widget, test the initial version, revise the same product, "
+            "test the final version again, and review whether earlier checks still apply."
+        )
+        sandbox_calls = []
+
+        async def fake_product_sandbox(files, action, path):
+            sandbox_calls.append({
+                "files": dict(files),
+                "action": action,
+                "path": path,
+            })
+            return {
+                "status": "passed",
+                "exit_code": 0,
+                "stdout": "Node.js syntax check passed for app.js.",
+                "stderr": "",
+                "duration_ms": 8,
+                "action": action,
+            }
+
+        monkeypatch.setattr(
+            "app.orchestrator.run_product_sandbox",
+            fake_product_sandbox,
+        )
+        llm = ProductRevisionLifecycleLLM()
+
+        async with sessions() as session:
+            session.add(agent)
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(
+                    agent_ids=[agent.id],
+                    connections=[],
+                    operating_mode="unsupervised",
+                    allow_auto_spawn=False,
+                ),
+            )
+
+            assert run.status == "completed", run.result
+            assert llm.turn == 5
+            assert len(llm.observed_history) == 1
+            assert all(
+                "get_workspace_product_check_history" in tool_set
+                for tool_set in llm.tool_sets
+            )
+            products = list((await session.scalars(
+                select(WorkspaceProduct).where(
+                    WorkspaceProduct.created_by_agent_id == agent.id,
+                    WorkspaceProduct.run_id == run.id,
+                )
+            )).all())
+            assert len(products) == 1
+            product = products[0]
+            assert product.name == "Revision Lifecycle Widget"
+            assert "version = 'two'" in product.files["app.js"]
+            assert "version = 'one'" not in product.files["app.js"]
+            assert len(sandbox_calls) == 2
+            assert "version = 'one'" in sandbox_calls[0]["files"]["app.js"]
+            assert "version = 'two'" in sandbox_calls[1]["files"]["app.js"]
+            actions = list((await session.scalars(
+                select(AgentToolAction).where(
+                    AgentToolAction.run_id == run.id,
+                    AgentToolAction.agent_id == agent.id,
+                )
+            )).all())
+            operation_names = [item.tool_name for item in actions]
+            assert operation_names.count("create_or_update_workspace_product") == 2
+            assert operation_names.count("run_workspace_product_check") == 2
+            assert operation_names.count("get_workspace_product_check_history") == 1
+            check_actions = [
+                item for item in actions
+                if item.tool_name == "run_workspace_product_check"
+            ]
+            assert all(item.status == "executed" for item in check_actions)
+            assert all(
+                item.arguments.get("artifact_revision_sha256")
+                for item in check_actions
+            )
+            history_action = next(
+                item for item in actions
+                if item.tool_name == "get_workspace_product_check_history"
+            )
+            final_history = json.loads(history_action.result)
+            assert final_history["check_count"] == 2
+            assert sum(
+                item["matches_current_revision"] is False
+                for item in final_history["checks"]
+            ) == 1
+            assert sum(
+                item["matches_current_revision"] is True
+                for item in final_history["checks"]
+            ) == 1
+
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+
+def test_completed_product_check_fingerprint_is_bound_to_its_saved_revision():
+    arguments = {
+        "product_id": "revision-product",
+        "action": "node_check",
+        "path": "app.js",
+    }
+    old_revision = "a" * 64
+    new_revision = "b" * 64
+    history = [
+        {
+            "role": "assistant",
+            "tool_calls": [{
+                "id": "check-call",
+                "type": "function",
+                "function": {
+                    "name": "run_workspace_product_check",
+                    "arguments": json.dumps(arguments),
+                },
+            }],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "check-call",
+            "content": json.dumps({
+                "action": "node_check",
+                "status": "passed",
+                "artifact_revision_sha256": old_revision,
+            }),
+        },
+    ]
+
+    completed = _completed_tool_call_results(history)
+    old_fingerprint = _tool_call_fingerprint(
+        "run_workspace_product_check",
+        {**arguments, "_artifact_revision_sha256": old_revision},
+    )
+    new_fingerprint = _tool_call_fingerprint(
+        "run_workspace_product_check",
+        {**arguments, "_artifact_revision_sha256": new_revision},
+    )
+
+    same_revision_fingerprint = _tool_call_fingerprint(
+        "run_workspace_product_check",
+        {**arguments, "_artifact_revision_sha256": old_revision},
+    )
+
+    assert old_fingerprint == same_revision_fingerprint
+    assert old_fingerprint in completed
+    assert new_fingerprint != old_fingerprint
+    assert new_fingerprint not in completed
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "task", "expected"),
+    [
+        (
+            "generate_workspace_image",
+            "Create a product logo and a still image for the launch.",
+            True,
+        ),
+        (
+            "generate_workspace_animation",
+            "Create a looping GIF animation for the product logo.",
+            True,
+        ),
+        (
+            "generate_workspace_animation",
+            "Create a logo and animate it as a motion graphic.",
+            True,
+        ),
+        (
+            "generate_workspace_video",
+            "Create a short video clip for the product launch.",
+            True,
+        ),
+        (
+            "generate_workspace_image",
+            "Explain how image generation systems work.",
+            False,
+        ),
+        (
+            "generate_workspace_image",
+            "Create a video clip, not an image.",
+            False,
+        ),
+        (
+            "generate_workspace_animation",
+            "Describe the history of animated films.",
+            False,
+        ),
+        (
+            "generate_workspace_video",
+            "Create a still image, not a video.",
+            False,
+        ),
+        (
+            "generate_workspace_image",
+            "Create a still image, not a video.",
+            True,
+        ),
+        (
+            "generate_workspace_animation",
+            "Create an image, not an animation.",
+            False,
+        ),
+        (
+            "generate_workspace_animation",
+            "Create an animation, not a video.",
+            True,
+        ),
+        (
+            "generate_workspace_video",
+            "Create a video without an image.",
+            True,
+        ),
+    ],
+)
+def test_native_generation_tools_require_matching_explicit_media_intent(
+    tool_name, task, expected
+):
+    assert _native_generation_tool_intent_allowed(tool_name, task) is expected
+
+
+
+
+def test_builder_hands_off_exact_product_revision_to_independent_reviewer_and_routes_revision_to_builder(monkeypatch):
+    from app import main as main_module
+    from app.models import WorkspaceRepository, WorkspaceRepositoryFile
+    from app.product_handoff import (
+        HANDOFF_MANIFEST_PATH,
+        HANDOFF_MANIFEST_SOURCE_TYPE,
+        is_product_handoff_snapshot,
+    )
+    from app.orchestrator import _authorize_shared_repository_for_agent, _require_agent_product_ownership
+    from app.schemas import RunDecision
+
+    builder_id = "cross-domain-product-builder"
+    reviewer_id = "independent-product-reviewer"
+    outsider_id = "non-member-product-reviewer"
+    product_name = "Reviewable Quiz MVP"
+
+    class ProductHandoffReviewLLM(StubLLM):
+        def __init__(self):
+            self.revision_review_response = (
+                "Review decision: REVISE\n"
+                "Strengths: The product source and test file were saved, and the named reviewer inspected a revision-pinned copy.\n"
+                "Acceptance criteria assessment: The task requested a working quiz with correct and incorrect answer feedback. The incorrect-answer path does not meet that requirement.\n"
+                "Evidence reviewed: The independent reviewer read app.js, app.test.js, and the immutable handoff manifest at the recorded SHA-256 revision.\n"
+                "Findings and evidence gaps: app.js line 1 returns 'Correct!' for both correct and incorrect answers. The test file expects 'Try again.' for incorrect answers.\n"
+                "Required changes: Product Builder must correct the incorrect-answer branch and rerun the product behavior test against the revised artifact.\n"
+                "User-facing caveats: The snapshot is read-only. No external publication or user-facing deployment occurred.\n"
+                f"Responsible agent IDs: {builder_id}"
+            )
+            self.approval_review_response = (
+                "Review decision: APPROVE\n"
+                "Strengths: The builder corrected the wrong-answer branch and reran the behavior test successfully.\n"
+                "Acceptance criteria assessment: Met. The updated implementation returns 'Correct!' for a correct answer and 'Try again.' for a wrong answer.\n"
+                "Evidence reviewed: Independent QA read the updated app.js, app.test.js and the new immutable handoff manifest; server-side evidence confirms each read matches the updated snapshot revision.\n"
+                "Findings and evidence gaps: No outstanding defect was found in the reviewed quiz feedback behavior.\n"
+                "Required changes: None remain; all requested corrections are complete.\n"
+                "User-facing caveats: The revised product remains private; no publication or deployment occurred."
+            )
+            super().__init__(review_response=self.revision_review_response)
+            self.turns_by_agent = {}
+            self.review_context = None
+            self.review_contexts = []
+            self.review_count = 0
+            self.supervisor_calls = []
+            self.snapshot_evidence = None
+            self.revision_snapshot_evidence = None
+            self.handoff_result = None
+            self.second_handoff_result = None
+            self.product_id = None
+
+        @staticmethod
+        def result(calls):
+            call_list = calls if isinstance(calls, list) else [calls]
+            return {
+                "tool_calls": call_list,
+                "assistant_message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": call["id"],
+                            "type": "function",
+                            "function": {
+                                "name": call["name"],
+                                "arguments": call["arguments"],
+                            },
+                        }
+                        for call in call_list
+                    ],
+                },
+            }
+
+        @staticmethod
+        def one_match(items, predicate, description):
+            matches = [item for item in items if predicate(item)]
+            if len(matches) != 1:
+                raise AssertionError(
+                    f"Expected exactly one {description}; observed "
+                    + json.dumps(items, ensure_ascii=False, default=str)[:4000]
+                )
+            return matches[0]
+
+        @staticmethod
+        def outputs(kwargs):
+            return [
+                json.loads(item["content"])
+                for item in kwargs.get("tool_history", [])
+                if item.get("role") == "tool"
+                and isinstance(item.get("content"), str)
+                and item["content"].startswith("{")
+            ]
+
+        async def complete(self, agent, provider, prompt, context=None, **kwargs):
+            self.supervisor_calls.append({
+                "agent_id": agent.id,
+                "system_agent": (agent.config or {}).get("ecosystem_system_agent"),
+                "prompt": str(prompt),
+            })
+            if (agent.config or {}).get("ecosystem_system_agent") == "workflow_reviewer":
+                if prompt == "Review the workflow result now. Do not execute tools.":
+                    self.review_context = list(context or [])
+                    self.review_contexts.append(self.review_context)
+                    candidate = self.one_match(
+                        self.review_context,
+                        lambda item: item[0] == "Candidate deliverable",
+                        "supervisor candidate deliverable",
+                    )[1]
+                    inspection_evidence = self.one_match(
+                        self.review_context,
+                        lambda item: item[0] == "Server-verified product handoff inspection evidence",
+                        "server-verified handoff inspection evidence",
+                    )[1]
+                    assert "manifest and all snapshot bytes verified" in inspection_evidence
+                    assert reviewer_id in inspection_evidence
+                    assert "app.js" in inspection_evidence
+                    assert "app.test.js" in inspection_evidence
+                    assert HANDOFF_MANIFEST_PATH in inspection_evidence
+                    self.review_count += 1
+                    if self.review_count == 1:
+                        assert "Independent QA review: REVISE" in candidate
+                        assert "app.js line 1" in candidate
+                        assert self.handoff_result["artifact_revision_sha256"] in candidate
+                        assert self.handoff_result["artifact_revision_sha256"] in inspection_evidence
+                        assert self.handoff_result["snapshot_sha256"] in inspection_evidence
+                        return self.revision_review_response
+                    assert self.review_count == 2
+                    assert "Independent QA review: APPROVE" in candidate
+                    assert self.second_handoff_result["artifact_revision_sha256"] in candidate
+                    assert self.second_handoff_result["artifact_revision_sha256"] in inspection_evidence
+                    assert self.second_handoff_result["snapshot_sha256"] in inspection_evidence
+                    assert self.handoff_result["artifact_revision_sha256"] in inspection_evidence
+                    return self.approval_review_response
+            return await super().complete(
+                agent=agent,
+                provider=provider,
+                prompt=prompt,
+                context=context,
+                **kwargs,
+            )
+
+        async def complete_with_tools(self, **kwargs):
+            agent = kwargs["agent"]
+            turn = self.turns_by_agent.get(agent.id, 0) + 1
+            self.turns_by_agent[agent.id] = turn
+            tool_names = {
+                item["function"]["name"] for item in kwargs.get("tools", [])
+            }
+            outputs = self.outputs(kwargs)
+
+            if agent.id == builder_id:
+                assert "create_or_update_workspace_product" in tool_names
+                assert "workspace_group_repository_operation" in tool_names
+                if turn == 1:
+                    return self.result({
+                        "id": "create-reviewable-quiz",
+                        "name": "create_or_update_workspace_product",
+                        "arguments": json.dumps({
+                            "name": product_name,
+                            "description": "A small quiz product prepared for independent source review.",
+                            "files": {
+                                "README.md": (
+                                    "# Reviewable Quiz MVP\n\n"
+                                    "A two-answer quiz used to verify correct and incorrect feedback.\n"
+                                ),
+                                "app.js": (
+                                    "function feedbackFor(answer){return answer==='correct'?'Correct!':'Correct!';}\n"
+                                    "module.exports={feedbackFor};\n"
+                                ),
+                                "app.test.js": (
+                                    "const assert=require('node:assert/strict');"
+                                    "const {feedbackFor}=require('./app.js');"
+                                    "assert.equal(feedbackFor('correct'),'Correct!');"
+                                    "assert.equal(feedbackFor('wrong'),'Try again.');"
+                                    "console.log('Quiz feedback behavior checks passed.');\n"
+                                ),
+                            },
+                        }),
+                    })
+                if turn == 2:
+                    product = self.one_match(
+                        outputs,
+                        lambda item: item.get("success") is True and item.get("product_id"),
+                        "created product tool result",
+                    )
+                    self.product_id = product["product_id"]
+                    return self.result({
+                        "id": "handoff-reviewable-quiz",
+                        "name": "workspace_group_repository_operation",
+                        "arguments": json.dumps({
+                            "operation": "handoff_product_snapshot",
+                            "product_id": self.product_id,
+                            "recipient_agent_ids": [reviewer_id],
+                            "name": "Reviewable Quiz MVP review snapshot",
+                        }),
+                    })
+                if turn == 3:
+                    handoff = self.one_match(
+                        outputs,
+                        lambda item: item.get("status") == "shared"
+                        and item.get("read_only_snapshot") is True,
+                        "initial immutable product handoff result",
+                    )
+                    self.handoff_result = handoff
+                    return {
+                        "tool_calls": [],
+                        "content": (
+                            f"Created {product_name} and shared an immutable snapshot with Independent QA. "
+                            f"Snapshot revision: {handoff['artifact_revision_sha256']}."
+                        ),
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": "The product source was created and the exact revision was handed off for independent review.",
+                        },
+                    }
+                if turn == 4:
+                    assert self.product_id
+                    return self.result({
+                        "id": "revise-the-same-private-product",
+                        "name": "create_or_update_workspace_product",
+                        "arguments": json.dumps({
+                            "product_id": self.product_id,
+                            "name": product_name,
+                            "description": "The corrected quiz product after independent QA feedback.",
+                            "files": {
+                                "app.js": (
+                                    "function feedbackFor(answer){return answer==='correct'?'Correct!':'Try again.';}\n"
+                                    "module.exports={feedbackFor};\n"
+                                ),
+                            },
+                        }),
+                    })
+                if turn == 5:
+                    updated_product = self.one_match(
+                        outputs,
+                        lambda item: item.get("success") is True
+                        and item.get("product_id") == self.product_id,
+                        "updated original private product",
+                    )
+                    assert updated_product["file_count"] == 3
+                    return self.result({
+                        "id": "verify-revised-quiz-behavior",
+                        "name": "run_workspace_product_check",
+                        "arguments": json.dumps({
+                            "product_id": self.product_id,
+                            "action": "node_run",
+                            "path": "app.test.js",
+                        }),
+                    })
+                if turn == 6:
+                    check = self.one_match(
+                        outputs,
+                        lambda item: item.get("action") == "node_run"
+                        and item.get("status") == "passed",
+                        "passing behavior check for revised product",
+                    )
+                    assert "Quiz feedback behavior checks passed." in check.get("stdout", "")
+                    return self.result({
+                        "id": "handoff-corrected-quiz-revision",
+                        "name": "workspace_group_repository_operation",
+                        "arguments": json.dumps({
+                            "operation": "handoff_product_snapshot",
+                            "product_id": self.product_id,
+                            "recipient_agent_ids": [reviewer_id],
+                            "name": "Reviewable Quiz MVP revised review snapshot",
+                        }),
+                    })
+                if turn == 7:
+                    handoff = self.one_match(
+                        outputs,
+                        lambda item: item.get("status") == "shared"
+                        and item.get("read_only_snapshot") is True,
+                        "revised immutable product handoff result",
+                    )
+                    self.second_handoff_result = handoff
+                    assert handoff["artifact_revision_sha256"] != self.handoff_result["artifact_revision_sha256"]
+                    return {
+                        "tool_calls": [],
+                        "content": (
+                            f"Updated the same private product {product_name}, passed the quiz behavior test, "
+                            "and shared a second immutable revision with Independent QA. "
+                            f"Revision: {handoff['artifact_revision_sha256']}."
+                        ),
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": "The corrected private product is ready for a second independent review.",
+                        },
+                    }
+                raise AssertionError(f"Unexpected builder turn: {turn}")
+
+            if agent.id == reviewer_id:
+                group_tool = self.one_match(
+                    kwargs["tools"],
+                    lambda item: item["function"]["name"] == "workspace_group_repository_operation",
+                    "shared repository tool definition",
+                )
+                assert "read-only snapshot" in group_tool["function"]["description"]
+                if turn in {1, 4}:
+                    return self.result({
+                        "id": f"list-review-snapshots-{turn}",
+                        "name": "workspace_group_repository_operation",
+                        "arguments": json.dumps({"operation": "list", "limit": 20}),
+                    })
+                if turn in {2, 5}:
+                    listing = self.one_match(
+                        outputs,
+                        lambda item: isinstance(item.get("repositories"), list),
+                        "shared repository listing result",
+                    )
+                    if turn == 2:
+                        repository = self.one_match(
+                            listing["repositories"],
+                            lambda item: item.get("name") == "Reviewable Quiz MVP review snapshot",
+                            "initial read-only product snapshot",
+                        )
+                        self.snapshot_repository_id = repository["repository_id"]
+                    else:
+                        assert self.second_handoff_result
+                        repository = self.one_match(
+                            listing["repositories"],
+                            lambda item: item.get("repository_id") == self.second_handoff_result["repository_id"],
+                            "revised read-only product snapshot",
+                        )
+                        self.revision_snapshot_repository_id = repository["repository_id"]
+                    visible_files = {item["path"] for item in repository["files"]}
+                    assert {
+                        "README.md",
+                        "app.js",
+                        "app.test.js",
+                        HANDOFF_MANIFEST_PATH,
+                    } <= visible_files
+                    selected_repository_id = repository["repository_id"]
+                    return self.result([
+                        {
+                            "id": f"read-review-app-{turn}",
+                            "name": "workspace_group_repository_operation",
+                            "arguments": json.dumps({
+                                "operation": "read_file",
+                                "repository_id": selected_repository_id,
+                                "path": "app.js",
+                            }),
+                        },
+                        {
+                            "id": f"read-review-tests-{turn}",
+                            "name": "workspace_group_repository_operation",
+                            "arguments": json.dumps({
+                                "operation": "read_file",
+                                "repository_id": selected_repository_id,
+                                "path": "app.test.js",
+                            }),
+                        },
+                        {
+                            "id": f"read-review-manifest-{turn}",
+                            "name": "workspace_group_repository_operation",
+                            "arguments": json.dumps({
+                                "operation": "read_file",
+                                "repository_id": selected_repository_id,
+                                "path": HANDOFF_MANIFEST_PATH,
+                            }),
+                        },
+                    ])
+
+                if turn not in {3, 6}:
+                    raise AssertionError(f"Unexpected reviewer turn: {turn}")
+                app_source = self.one_match(
+                    outputs,
+                    lambda item: item.get("status") == "read" and item.get("path") == "app.js",
+                    "complete app.js read result",
+                )["content"]
+                test_source = self.one_match(
+                    outputs,
+                    lambda item: item.get("status") == "read" and item.get("path") == "app.test.js",
+                    "complete app.test.js read result",
+                )["content"]
+                manifest_text = self.one_match(
+                    outputs,
+                    lambda item: item.get("status") == "read" and item.get("path") == HANDOFF_MANIFEST_PATH,
+                    "complete handoff manifest read result",
+                )["content"]
+                manifest = json.loads(manifest_text)
+                if turn == 3:
+                    self.snapshot_evidence = {
+                        "app_source": app_source,
+                        "test_source": test_source,
+                        "manifest": manifest,
+                    }
+                    assert "answer==='correct'?'Correct!':'Correct!'" in app_source
+                    assert "feedbackFor('wrong'),'Try again.'" in test_source
+                    assert manifest["read_only"] is True
+                    assert manifest["artifact_revision_sha256"] == self.handoff_result["artifact_revision_sha256"]
+                    assert manifest["file_count"] == 3
+                    return {
+                        "tool_calls": [],
+                        "content": (
+                            "Independent QA review: REVISE. The immutable handoff copy was inspected directly. "
+                            f"Evidence reviewed: app.js line 1 at revision {manifest['artifact_revision_sha256']} "
+                            "returns 'Correct!' for both answer values, while app.test.js expects 'Try again.' "
+                            "for a wrong answer. Required change: Product Builder must fix the wrong-answer branch "
+                            "and rerun the behavior test against the new revision."
+                        ),
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": "Independent QA found a reproducible source-level defect in the shared revision.",
+                        },
+                    }
+                self.revision_snapshot_evidence = {
+                    "app_source": app_source,
+                    "test_source": test_source,
+                    "manifest": manifest,
+                }
+                assert "answer==='correct'?'Correct!':'Try again.'" in app_source
+                assert "feedbackFor('wrong'),'Try again.'" in test_source
+                assert manifest["read_only"] is True
+                assert manifest["artifact_revision_sha256"] == self.second_handoff_result["artifact_revision_sha256"]
+                assert manifest["artifact_revision_sha256"] != self.handoff_result["artifact_revision_sha256"]
+                assert manifest["file_count"] == 3
+                return {
+                    "tool_calls": [],
+                    "content": (
+                        "Independent QA review: APPROVE. The revised immutable handoff copy was inspected directly. "
+                        f"Evidence reviewed: app.js now returns 'Try again.' for a wrong answer at revision {manifest['artifact_revision_sha256']}. "
+                        "The behavior test verifies both correct and incorrect feedback paths. No remaining defect was found."
+                    ),
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "Independent QA confirms the corrected product revision meets the reviewed criteria.",
+                    },
+                }
+
+            raise AssertionError(f"Unexpected workflow agent: {agent.id}")
+
+    async def scenario():
+        from app.models import WorkflowDiagram
+        from app.product_handoff import _canonical_product_revision
+
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        builder = Agent(
+            id=builder_id,
+            name="Product Builder",
+            query="Build a quiz product, share it for review, and revise it if QA identifies a defect.",
+            model="stub/product-builder",
+            system_prompt="Build useful products and verify your work.",
+            web_research_enabled=False,
+            research_instructions="",
+        )
+        reviewer = Agent(
+            id=reviewer_id,
+            name="Independent QA",
+            query="Read the authorized handoff snapshot and independently review the product source and tests.",
+            model="stub/independent-qa",
+            system_prompt="Inspect evidence carefully and report actionable defects.",
+            web_research_enabled=False,
+            research_instructions="",
+        )
+        outsider = Agent(
+            id=outsider_id,
+            name="Unselected Reviewer",
+            query="Work independently.",
+            model="stub/outsider",
+            system_prompt="Do not access other agents' private work.",
+            web_research_enabled=False,
+            research_instructions="",
+        )
+        owner_query = (
+            "Build a working quiz product named Reviewable Quiz MVP. "
+            "After creating the private product, explicitly share a read-only snapshot of "
+            "Reviewable Quiz MVP with Independent QA only so that agent can inspect and review it. "
+            "Revise the same private product if QA reports a defect."
+        )
+        reviewer_query = (
+            "Independently inspect the authorized read-only handoff snapshot for Reviewable Quiz MVP. "
+            "Read the source files and provenance manifest, compare implementation behavior with its test, "
+            "and report any concrete defect with file and line evidence. Do not modify the snapshot."
+        )
+        sandbox_calls = []
+
+        async def fake_product_sandbox(files, action, path):
+            sandbox_calls.append({
+                "files": dict(files),
+                "action": action,
+                "path": path,
+            })
+            return {
+                "status": "passed",
+                "exit_code": 0,
+                "stdout": "Quiz feedback behavior checks passed.",
+                "stderr": "",
+                "duration_ms": 9,
+                "action": action,
+            }
+
+        monkeypatch.setattr(
+            "app.orchestrator.run_product_sandbox",
+            fake_product_sandbox,
+        )
+        llm = ProductHandoffReviewLLM()
+        async with sessions() as session:
+            session.add_all([
+                builder,
+                reviewer,
+                outsider,
+                WorkflowDiagram(
+                    id="workspace",
+                    node_ids=[builder.id, reviewer.id, outsider.id],
+                ),
+            ])
+            await session.commit()
+
+            request = RunCreate(
+                agent_ids=[builder.id, reviewer.id],
+                agent_queries={
+                    builder.id: owner_query,
+                    reviewer.id: reviewer_query,
+                },
+                connections=[
+                    WorkflowConnection(source_id=builder.id, target_id=reviewer.id)
+                ],
+                operating_mode="supervised",
+                allow_auto_spawn=False,
+            )
+            run = await AgentOrchestrator(llm).execute(session, request)
+
+            assert run.status == "awaiting_agent_revision", run.result
+            assert llm.turns_by_agent == {builder.id: 3, reviewer.id: 3}
+            assert llm.handoff_result["status"] == "shared"
+            assert llm.handoff_result["recipient_agent_ids"] == [reviewer.id]
+            assert llm.snapshot_evidence["manifest"]["artifact_revision_sha256"] == (
+                llm.handoff_result["artifact_revision_sha256"]
+            )
+            assert llm.review_context is not None
+            supervisor_candidate = next(
+                value for label, value in llm.review_context
+                if label == "Candidate deliverable"
+            )
+            assert "wrong answer" in supervisor_candidate.casefold()
+            assert "app.js line 1" in supervisor_candidate
+            assert run.execution_state["supervisor_review"]["review_decision"] == "REVISE"
+            assert run.execution_state["supervisor_review"]["target_agent_ids"] == [builder.id]
+            assert run.execution_state["supervisor_review"]["target_resolution_status"] == "resolved"
+
+            product = await session.scalar(
+                select(WorkspaceProduct).where(
+                    WorkspaceProduct.created_by_agent_id == builder.id,
+                    WorkspaceProduct.name == product_name,
+                )
+            )
+            assert product is not None
+            assert product.files["app.js"] == llm.snapshot_evidence["app_source"]
+            assert _canonical_product_revision(product.files) == (
+                llm.handoff_result["artifact_revision_sha256"]
+            )
+            with pytest.raises(ValueError, match="different or unassigned"):
+                _require_agent_product_ownership(product, reviewer)
+
+            repository = await session.get(
+                WorkspaceRepository,
+                llm.handoff_result["repository_id"],
+            )
+            assert repository is not None
+            assert repository.scope == "group"
+            assert repository.agent_ids == [builder.id, reviewer.id]
+            assert await is_product_handoff_snapshot(
+                session,
+                repository_id=repository.id,
+            )
+            with pytest.raises(ValueError, match="not a member"):
+                await _authorize_shared_repository_for_agent(
+                    session,
+                    repository_id=repository.id,
+                    agent_id=outsider.id,
+                    current_workflow_agent_ids={builder.id, reviewer.id, outsider.id},
+                )
+            manifest_row = await session.scalar(
+                select(WorkspaceRepositoryFile).where(
+                    WorkspaceRepositoryFile.repository_id == repository.id,
+                    WorkspaceRepositoryFile.path == HANDOFF_MANIFEST_PATH,
+                    WorkspaceRepositoryFile.source_type == HANDOFF_MANIFEST_SOURCE_TYPE,
+                )
+            )
+            assert manifest_row is not None
+            manifest = json.loads(bytes(manifest_row.data).decode("utf-8"))
+            assert manifest["artifact_revision_sha256"] == _canonical_product_revision(product.files)
+            assert "private_product_id" not in manifest
+
+            actions = list((await session.scalars(
+                select(AgentToolAction).where(AgentToolAction.run_id == run.id)
+            )).all())
+            assert {
+                "create_or_update_workspace_product",
+                "workspace_group_repository_operation",
+            } <= {action.tool_name for action in actions}
+            reviewer_read_actions = [
+                action for action in actions
+                if action.agent_id == reviewer.id
+                and action.tool_name == "workspace_group_repository_operation"
+                and action.operation_id == "read_file"
+                and action.status == "executed"
+            ]
+            assert {
+                "app.js", "app.test.js", HANDOFF_MANIFEST_PATH,
+            } <= {
+                (action.arguments or {}).get("path")
+                for action in reviewer_read_actions
+            }
+            for action in reviewer_read_actions:
+                assert action.result
+                receipt = json.loads(action.result)
+                assert receipt["status"] == "read"
+                assert receipt["complete"] is True
+                assert receipt["offset"] == 0
+                assert re.fullmatch(r"[0-9a-f]{64}", receipt["file_sha256"])
+                assert "content" not in receipt
+            assert any(
+                action.agent_id == builder.id
+                and action.tool_name == "workspace_group_repository_operation"
+                and action.operation_id == "handoff_product_snapshot"
+                and action.status == "executed"
+                for action in actions
+            )
+            reviewer_step = next(
+                step for step in run.steps
+                if step.agent_id == reviewer.id and step.phase == "work"
+            )
+            assert "app.js line 1" in reviewer_step.output
+            assert llm.handoff_result["artifact_revision_sha256"] in reviewer_step.output
+
+            queued_runs = []
+            monkeypatch.setattr(
+                main_module,
+                "schedule_queued_run",
+                lambda run_id, revised_request: queued_runs.append((run_id, revised_request)),
+            )
+            queued = await main_module.decide_run(
+                run.id,
+                RunDecision(
+                    approved=False,
+                    feedback="Please correct the wrong-answer response and include a passing behavior test.",
+                ),
+                session,
+            )
+            assert queued.status == "queued"
+            assert len(queued_runs) == 1
+            assert queued_runs[0][0] == run.id
+            revised_request = queued_runs[0][1]
+            assert revised_request.user_feedback_target_agent_ids == [builder.id]
+            assert "Independent QA review" in revised_request.user_feedback
+            assert "correct the wrong-answer response" in revised_request.user_feedback
+            assert queued.execution_state["revision_target_agent_ids"] == [builder.id]
+            assert queued.execution_state["revision_scope_agent_ids"] == [
+                builder.id,
+                reviewer.id,
+            ]
+            assert builder.id not in queued.execution_state["completed_agent_ids"]
+            assert reviewer.id not in queued.execution_state["completed_agent_ids"]
+
+            resumed = await AgentOrchestrator(llm).execute(
+                session,
+                revised_request,
+                queued_run_id=run.id,
+                queued_run_lease_token="cross-agent-revision-queue-lease",
+            )
+            assert resumed.status == "awaiting_user_approval", {
+                "result": resumed.result,
+                "review_count": llm.review_count,
+                "supervisor_calls": llm.supervisor_calls,
+            }
+            assert llm.turns_by_agent == {builder.id: 7, reviewer.id: 6}
+            assert llm.review_count == 2
+            assert llm.second_handoff_result["status"] == "shared"
+            assert llm.second_handoff_result["recipient_agent_ids"] == [reviewer.id]
+            assert llm.second_handoff_result["artifact_revision_sha256"] != (
+                llm.handoff_result["artifact_revision_sha256"]
+            )
+            assert llm.revision_snapshot_evidence["manifest"]["artifact_revision_sha256"] == (
+                llm.second_handoff_result["artifact_revision_sha256"]
+            )
+            assert len(sandbox_calls) == 1
+            assert sandbox_calls[0]["action"] == "node_run"
+            assert "Try again." in sandbox_calls[0]["files"]["app.js"]
+
+            revised_product = await session.get(WorkspaceProduct, llm.product_id)
+            assert revised_product is not None
+            assert revised_product.created_by_agent_id == builder.id
+            assert "answer==='correct'?'Correct!':'Try again.'" in revised_product.files["app.js"]
+            assert _canonical_product_revision(revised_product.files) == (
+                llm.second_handoff_result["artifact_revision_sha256"]
+            )
+            revised_repository = await session.get(
+                WorkspaceRepository,
+                llm.second_handoff_result["repository_id"],
+            )
+            assert revised_repository is not None
+            assert revised_repository.agent_ids == [builder.id, reviewer.id]
+            old_snapshot_app = await session.scalar(
+                select(WorkspaceRepositoryFile).where(
+                    WorkspaceRepositoryFile.repository_id == repository.id,
+                    WorkspaceRepositoryFile.path == "app.js",
+                )
+            )
+            revised_snapshot_app = await session.scalar(
+                select(WorkspaceRepositoryFile).where(
+                    WorkspaceRepositoryFile.repository_id == revised_repository.id,
+                    WorkspaceRepositoryFile.path == "app.js",
+                )
+            )
+            assert old_snapshot_app is not None and revised_snapshot_app is not None
+            assert b"answer==='correct'?'Correct!':'Correct!'" in bytes(old_snapshot_app.data)
+            assert b"answer==='correct'?'Correct!':'Try again.'" in bytes(revised_snapshot_app.data)
+
+            all_actions = list((await session.scalars(
+                select(AgentToolAction).where(AgentToolAction.run_id == run.id)
+            )).all())
+            builder_handoffs = [
+                item for item in all_actions
+                if item.agent_id == builder.id
+                and item.tool_name == "workspace_group_repository_operation"
+                and item.operation_id == "handoff_product_snapshot"
+                and item.status == "executed"
+            ]
+            assert len(builder_handoffs) == 2
+            assert sandbox_calls[0]["files"]["app.js"] == revised_product.files["app.js"]
+            approval = await main_module.decide_run(
+                run.id,
+                RunDecision(approved=True),
+                session,
+            )
+            assert approval.status == "completed"
+            assert approval.execution_state is None
+        await engine.dispose()
+
+    asyncio.run(scenario())
+
+
+def test_native_image_edit_requires_direct_user_intent_and_rejects_negated_requests():
+    assert _native_generation_tool_intent_allowed(
+        "edit_workspace_image",
+        "Please edit the existing product photo and replace its background.",
+    )
+    assert not _native_generation_tool_intent_allowed(
+        "edit_workspace_image",
+        "Explain how product photos are usually edited.",
+    )
+    assert not _native_generation_tool_intent_allowed(
+        "edit_workspace_image",
+        "Please do not edit the product photo.",
+    )
+
+
+def test_agent_edits_existing_workspace_image_and_preserves_original_asset(monkeypatch):
+    async def scenario():
+        engine, sessions = _database()
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+
+        source_bytes = b"\x89PNG\r\n\x1a\noriginal-test-image"
+        edited_bytes = b"\x89PNG\r\n\x1a\nedited-test-image"
+        agent = Agent(
+            id="image-edit-agent",
+            name="Image editor",
+            role="Visual designer",
+            query="Please edit the existing product photo to replace its background with a white studio background while preserving the product.",
+            model="stub/test-model",
+            system_prompt="You are a capable visual editor.",
+            web_research_enabled=False,
+            max_research_searches=1,
+            research_instructions="",
+        )
+        openai_provider = Provider(
+            id="openai-provider",
+            provider_type="openai",
+            name="OpenAI",
+            api_base="https://api.openai.com/v1",
+            api_key_encrypted="encrypted-test-key",
+            enabled=True,
+        )
+        source_asset = WorkspaceAsset(
+            id="source-image-asset",
+            name="original-product.png",
+            mime_type="image/png",
+            data=source_bytes,
+            size_bytes=len(source_bytes),
+            agent_name="Uploader",
+            integration_name="Workspace upload",
+        )
+
+        class ImageEditLLM(VerifiedTestLLMMixin):
+            def __init__(self):
+                self.tools = []
+                self.turn = 0
+
+            async def complete_with_tools(self, **kwargs):
+                self.tools = kwargs["tools"]
+                names = {item["function"]["name"] for item in self.tools}
+                assert "edit_workspace_image" in names
+                if self.turn == 0:
+                    self.turn += 1
+                    call = {
+                        "id": "edit-image-call-1",
+                        "name": "edit_workspace_image",
+                        "arguments": json.dumps({
+                            "source_asset_id": "source-image-asset",
+                            "prompt": "Replace the background with a clean white studio backdrop; preserve the product's shape, color, and label.",
+                            "size": "1024x1024",
+                            "quality": "high",
+                            "output_format": "png",
+                        }),
+                    }
+                    return {
+                        "tool_calls": [call],
+                        "assistant_message": {
+                            "role": "assistant",
+                            "content": None,
+                            "tool_calls": [{
+                                "id": call["id"],
+                                "type": "function",
+                                "function": {"name": call["name"], "arguments": call["arguments"]},
+                            }],
+                        },
+                    }
+                return {
+                    "tool_calls": [],
+                    "content": "The product photo was edited and saved as a new asset. The original remains unchanged.",
+                    "assistant_message": {
+                        "role": "assistant",
+                        "content": "The product photo was edited and saved as a new asset. The original remains unchanged.",
+                    },
+                }
+
+        async def fake_edit(api_key, prompt, image, filename, mime_type, **kwargs):
+            async with sessions() as audit_session:
+                action = await audit_session.scalar(
+                    select(AgentToolAction).where(
+                        AgentToolAction.integration_id == "openai-image-generator",
+                        AgentToolAction.operation_id == "edit_workspace_image",
+                    )
+                )
+                assert action is not None and action.status == "started"
+                assert action.completed_at is None
+            assert api_key == "decrypted-openai-key"
+            assert image == source_bytes
+            assert filename == "original-product.png"
+            assert mime_type == "image/png"
+            assert "white studio backdrop" in prompt
+            return [{
+                "name": "edited-product.png",
+                "mime_type": "image/png",
+                "data": edited_bytes,
+                "size_bytes": len(edited_bytes),
+                "revised_prompt": "A preserved product on a clean studio background.",
+                "model": "gpt-image-2.6-flare",
+            }]
+
+        monkeypatch.setattr("app.orchestrator.decrypt_secret", lambda value: "decrypted-openai-key")
+        monkeypatch.setattr("app.orchestrator.edit_openai_image", fake_edit)
+        llm = ImageEditLLM()
+        async with sessions() as session:
+            session.add_all([agent, openai_provider, source_asset])
+            _grant_native_plugin_actions(
+                session,
+                agent_id=agent.id,
+                integration_id="openai-image-generator",
+                name="OpenAI GPT Image",
+                base_url="https://api.openai.com/v1",
+                operation_ids=[
+                    "generate_workspace_image",
+                    "generate_workspace_animation",
+                    "edit_workspace_image",
+                ],
+            )
+            session.add(_test_stub_model_provider())
+            await session.commit()
+            run = await AgentOrchestrator(llm).execute(
+                session,
+                RunCreate(agent_ids=[agent.id]),
+            )
+            assert run.status == "completed"
+            assert "edited and saved" in run.result.lower()
+            asset_rows = list((await session.scalars(
+                select(WorkspaceAsset).order_by(WorkspaceAsset.id.asc())
+            )).all())
+            assert len(asset_rows) == 2
+            original = next(item for item in asset_rows if item.id == "source-image-asset")
+            derivative = next(item for item in asset_rows if item.id != "source-image-asset")
+            assert original.data == source_bytes
+            assert original.name == "original-product.png"
+            assert derivative.data == edited_bytes
+            assert derivative.name == "edited-product.png"
+            assert derivative.mime_type == "image/png"
+            assert derivative.integration_name == "OpenAI GPT Image Edit"
+            action = await session.scalar(
+                select(AgentToolAction).where(AgentToolAction.operation_id == "edit_workspace_image")
+            )
+            assert action is not None
+            assert action.status == "executed"
+            assert action.path == "/v1/images/edits"
         await engine.dispose()
 
     asyncio.run(scenario())

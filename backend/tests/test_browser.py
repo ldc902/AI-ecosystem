@@ -10,6 +10,7 @@ from app.browser import (
     browser_audit_url,
     browser_operation_matches_task,
     open_public_browser_page,
+    validate_browser_steps,
     validate_public_https_url,
 )
 
@@ -96,9 +97,68 @@ def test_browser_intent_requires_a_public_page_read_request():
     assert browser_operation_matches_task("Please open the website and read its documentation.")
     assert browser_operation_matches_task("Visit this URL and inspect the page.")
     assert browser_operation_matches_task("Browse the public site and review the article.")
+    assert browser_operation_matches_task("Click the Documentation link on the website and read the page.")
+    assert browser_operation_matches_task("Click the Show details button on this public website.")
+    assert browser_operation_matches_task("Use the browser to fill the public search field and inspect results.")
     assert not browser_operation_matches_task("Create a new website for my business.")
     assert not browser_operation_matches_task("Explain how browser automation works.")
+    assert not browser_operation_matches_task("How does a web browser navigate pages?")
+    assert not browser_operation_matches_task("What is computer use automation?")
     assert not browser_operation_matches_task("Do not browse the website; use only local files.")
+
+
+def test_browser_steps_allow_only_bounded_read_only_ui_actions():
+    steps = validate_browser_steps([
+        {"action": "click_link", "text": "API Reference"},
+        {"action": "click_button", "text": "Show details"},
+        {"action": "fill_field", "label": "Search", "value": "authentication"},
+        {"action": "scroll", "direction": "down", "pages": 2},
+        {"action": "wait", "milliseconds": 500},
+    ])
+    assert [item["action"] for item in steps] == [
+        "click_link", "click_button", "fill_field", "scroll", "wait"
+    ]
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [{"action": "submit_form"}],
+        [{"action": "click_button", "text": "x" * 161}],
+        [{"action": "run_script", "script": "fetch('/delete')"}],
+        [{"action": "fill_field", "label": "Search", "value": "x" * 501}],
+        [{"action": "scroll", "direction": "sideways", "pages": 1}],
+        [{"action": "wait", "milliseconds": 10_000}],
+        [{"action": "click_link", "text": "Next"}] * 7,
+    ],
+)
+def test_browser_steps_reject_submission_scripts_and_out_of_bounds_actions(steps):
+    with pytest.raises(ValueError):
+        validate_browser_steps(steps)
+
+
+def test_browser_worker_accepts_only_safe_standalone_buttons():
+    assert browser_execute.validate_button_metadata({
+        "tag": "button", "type": "button", "disabled": False,
+        "visible": True, "inside_form": False,
+    }) is None
+    for metadata in (
+        {"tag": "button", "type": "submit", "disabled": False, "visible": True, "inside_form": False},
+        {"tag": "button", "type": "button", "disabled": False, "visible": True, "inside_form": True},
+        {"tag": "button", "type": "button", "disabled": True, "visible": True, "inside_form": False},
+        {"tag": "button", "type": "button", "disabled": False, "visible": False, "inside_form": False},
+        {"tag": "div", "type": "button", "disabled": False, "visible": True, "inside_form": False},
+    ):
+        with pytest.raises(ValueError):
+            browser_execute.validate_button_metadata(metadata)
+
+
+def test_browser_worker_accepts_click_button_step_with_the_same_limits():
+    assert browser_execute._validate_steps([
+        {"action": "click_button", "text": "Expand section"}
+    ]) == [{"action": "click_button", "text": "Expand section"}]
+    with pytest.raises(ValueError):
+        browser_execute._validate_steps([{"action": "click_button", "text": "x" * 161}])
 
 
 def test_proxy_accepts_public_https_connect_authorities():
@@ -177,6 +237,10 @@ def test_backend_submits_bounded_browser_job_and_validates_result(tmp_path, monk
                     assert request["url"] == "https://example.com/docs"
                     assert request["timeout_seconds"] <= 25
                     assert request["max_text_chars"] == 5000
+                    assert request["steps"] == [
+                        {"action": "click_button", "text": "Show details"},
+                        {"action": "scroll", "direction": "down", "pages": 1},
+                    ]
                     (outbox / (request["id"] + ".json")).write_text(
                         json.dumps({
                             "job_id": request["id"],
@@ -190,6 +254,11 @@ def test_backend_submits_bounded_browser_job_and_validates_result(tmp_path, monk
                                 {"text": "Next", "url": "https://example.com/docs/next"},
                                 {"text": "Unsafe", "url": "https://127.0.0.1/admin"},
                             ],
+                            "steps": [
+                                {"action": "click_button", "status": "performed", "detail": "Clicked Show details."},
+                                {"action": "scroll", "status": "performed", "detail": "Scrolled down."},
+                            ],
+                            "controls": [{"label": "Search", "type": "search", "tag": "input", "placeholder": "Search docs"}],
                             "duration_ms": 123,
                         }),
                         encoding="utf-8",
@@ -203,6 +272,10 @@ def test_backend_submits_bounded_browser_job_and_validates_result(tmp_path, monk
             "https://example.com/docs",
             timeout_seconds=99,
             max_text_chars=5000,
+            steps=[
+                {"action": "click_button", "text": "Show details"},
+                {"action": "scroll", "direction": "down", "pages": 1},
+            ],
         )
         await worker
         assert result["status"] == "passed"
@@ -210,6 +283,11 @@ def test_backend_submits_bounded_browser_job_and_validates_result(tmp_path, monk
         assert result["text"] == "Rendered page text"
         assert result["links"] == [
             {"text": "Next", "url": "https://example.com/docs/next"}
+        ]
+        assert [item["action"] for item in result["steps"]] == ["click_button", "scroll"]
+        assert result["steps"][0]["status"] == "performed"
+        assert result["controls"] == [
+            {"label": "Search", "type": "search", "tag": "input", "placeholder": "Search docs"}
         ]
         assert list(inbox.iterdir()) == []
         assert list(outbox.iterdir()) == []

@@ -36,6 +36,12 @@ def test_native_plugin_modules_are_discovered_and_share_one_operation_registry()
             "fal.ai Kling 4.0 video",
             "/kling/v4/text-to-video",
         ),
+        "edit_workspace_image": (
+            "openai-image-generator",
+            "edit_workspace_image",
+            "OpenAI GPT Image",
+            "/v1/images/edits",
+        ),
         "generate_workspace_image": (
             "openai-image-generator",
             "generate_workspace_image",

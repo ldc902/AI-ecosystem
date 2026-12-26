@@ -238,6 +238,7 @@ async def _api_get(client: httpx.AsyncClient, url: str, token: str, params=None)
 # exported to portable Office formats while ordinary document files are copied
 # without modification. Executables, archives and arbitrary binary formats are
 # deliberately excluded from this import path.
+GOOGLE_GMAIL_READ_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 GOOGLE_DRIVE_READ_SCOPE = "https://www.googleapis.com/auth/drive.readonly"
 _GOOGLE_DRIVE_NATIVE_EXPORTS = {
     "application/vnd.google-apps.document": (
@@ -355,6 +356,56 @@ async def download_google_drive_file(
         "filename": filename,
         "mime_type": download_mime,
         "content": data,
+    }
+
+
+async def verify_google_workspace_connection(
+    session: AsyncSession,
+    account: WorkspaceOAuthAccount,
+    *,
+    verify_gmail: bool = True,
+    verify_drive: bool = True,
+) -> dict[str, Any]:
+    """Verify read-only Gmail and Drive API access without returning account data.
+
+    This function may refresh the OAuth access token. It is only called from
+    the owner-invoked connector verification endpoint, never from background
+    readiness inventory.
+    """
+    if not verify_gmail and not verify_drive:
+        raise ValueError("Select at least one owner-authorized Google read service.")
+
+    previous_expiry = account.token_expires_at
+    token = await get_google_access_token(session, account)
+    # Persist a rotated refresh token before probing either API. A later API
+    # error must not roll back a refresh-token rotation that Google accepted.
+    await session.commit()
+
+    checks: dict[str, int] = {}
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(20.0, connect=8.0),
+        follow_redirects=False,
+    ) as client:
+        if verify_gmail:
+            gmail_response = await _api_get(
+                client,
+                GOOGLE_GMAIL_API + "/profile",
+                token,
+            )
+            checks["gmail_read"] = int(gmail_response.status_code)
+        if verify_drive:
+            drive_response = await _api_get(
+                client,
+                GOOGLE_DRIVE_API + "/about",
+                token,
+                {"fields": "user(permissionId)"},
+            )
+            checks["drive_read"] = int(drive_response.status_code)
+
+    return {
+        "status": "verified",
+        "checks": checks,
+        "token_refreshed": account.token_expires_at != previous_expiry,
     }
 
 

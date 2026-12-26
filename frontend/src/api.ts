@@ -101,6 +101,30 @@ export type IntegrationConnection = {
   last_health_error: string | null;
 };
 
+export type ConnectorVerificationResult = {
+  status: "verified" | "partial" | "blocked" | "failed";
+  code: string;
+  message: string;
+  integration_id: string;
+  integration_name: string;
+  connector_type: string;
+  agent_id: string;
+  checked_at: string;
+  duration_ms: number;
+  external_writes_executed: false;
+  mcp_tool_calls_executed: number;
+  response_data_returned: false;
+  checked_operations?: string[];
+  http_statuses?: Record<string, number>;
+  http_status?: number;
+  token_refreshed?: boolean;
+  protocol_version?: string;
+  remote_tool_count?: number;
+  granted_read_tool_count?: number;
+  matching_read_tool_count?: number;
+  missing_scopes?: string[];
+};
+
 export type GoogleOAuthStatus = {
   configured: boolean;
   connected: boolean;
@@ -194,6 +218,160 @@ export type WorkspaceProductSummary = {
 
 export type WorkspaceProductDetail = WorkspaceProductSummary & {
   files: Record<string, string>;
+};
+
+export type ProductValidationEvidenceEventType =
+  | "problem_interview"
+  | "prototype_demo"
+  | "pricing_feedback"
+  | "pilot_interest"
+  | "pilot_proposal"
+  | "delivery_feedback";
+
+export type ProductValidationEvidenceOutcome =
+  | "positive"
+  | "neutral"
+  | "negative"
+  | "inconclusive";
+
+export type ProductValidationEvidenceInput = {
+  event_type: ProductValidationEvidenceEventType;
+  outcome: ProductValidationEvidenceOutcome;
+  buyer_segment: string;
+  buyer_count: number;
+  evidence_note: string;
+  evidence_url: string | null;
+  occurred_at: string | null;
+  owner_confirmed: true;
+};
+
+export type ProductValidationEvidence = Omit<ProductValidationEvidenceInput, "occurred_at"> & {
+  id: string;
+  product_id: string;
+  occurred_at: string;
+  recorded_at: string;
+  event_source: "owner_attestation";
+};
+
+export type ProductCommercialPilotInput = {
+  agreement_reference: string;
+  title: string;
+  buyer_segment: string;
+  scope_of_work: string;
+  amount: string;
+  currency: string;
+  payment_terms: string;
+  milestones: string[];
+  accepted_at: string;
+  evidence_note: string;
+  evidence_url: string | null;
+  owner_confirmed: true;
+  prospect_reference?: string;
+  source_plan_id?: string;
+  source_channel_id?: string;
+};
+
+export type ProductCommercialPilot = Omit<ProductCommercialPilotInput, "amount"> & {
+  amount: string | number;
+  id: string;
+  product_id: string;
+  income_opportunity_id: string;
+  event_source: "owner_attestation";
+  recorded_at: string;
+};
+
+
+export type ProductProspectStage =
+  | "identified"
+  | "qualified"
+  | "demo_completed"
+  | "proposal_prepared"
+  | "proposal_sent"
+  | "paid_pilot_accepted"
+  | "lost";
+
+export type ProductProspectStageInput = {
+  plan_id: string;
+  prospect_reference: string;
+  event_reference: string;
+  channel_id: string;
+  stage: Exclude<ProductProspectStage, "paid_pilot_accepted">;
+  buyer_segment: string;
+  observed_at: string;
+  evidence_note: string;
+  evidence_url: string | null;
+  owner_confirmed: true;
+};
+
+export type ProductProspectStageEvent = ProductProspectStageInput & {
+  id: string;
+  product_id: string;
+  commercial_pilot_id: string | null;
+  event_source: "owner_attestation";
+  recorded_at: string;
+};
+
+export type ProductProspectLatestRecord = {
+  prospect_reference: string;
+  channel_id: string;
+  latest_stage: ProductProspectStage;
+  buyer_segment: string;
+  observed_at: string;
+  event_count: number;
+};
+
+export type ProductProspectChannelEconomics = {
+  channel_id: string;
+  prospect_record_count: number;
+  latest_stage_counts: Record<ProductProspectStage, number>;
+  accepted_paid_pilot_count: number;
+  performance_snapshot: null | {
+    snapshot_id: string;
+    observed_at: string;
+    cumulative_metrics: Record<string, number | null>;
+    owner_reported_spend: {
+      amount: string | null;
+      currency: string | null;
+      cost_per_qualified_lead: string | null;
+    };
+    evidence: {
+      source: string;
+      owner_confirmed: boolean;
+      independently_verified: boolean;
+      reported_sales_are_verified: boolean;
+    };
+  };
+  contract_value_by_currency: Record<string, string>;
+  invoice_value_by_currency: Record<string, string>;
+  verified_received_cash_by_currency: Record<string, string>;
+};
+
+export type ProductProspectPipelineSummary = {
+  plan_id: string;
+  summary_status: "complete" | "partial";
+  prospect_record_count: number;
+  event_count: number;
+  latest_stage_counts: Record<ProductProspectStage, number>;
+  funnel_progression_counts: Record<string, number>;
+  channel_economics: ProductProspectChannelEconomics[];
+  channel_funnels: Array<{
+    channel_id: string;
+    prospect_records: number;
+    latest_stage_counts: Record<ProductProspectStage, number>;
+    conversion_rates: {
+      identified_to_qualified: number | null;
+      qualified_to_proposal_sent: number | null;
+      proposal_sent_to_paid_pilot: number | null;
+    };
+  }>;
+  latest_prospects: ProductProspectLatestRecord[];
+  paid_pilot_count: number;
+  accepted_paid_pilots: Array<Record<string, unknown>>;
+  contract_value_by_currency: Record<string, string>;
+  invoice_value_by_currency: Record<string, string>;
+  verified_received_cash_by_currency: Record<string, string>;
+  has_more_events: boolean;
+  interpretation_guardrails: Record<string, boolean | string>;
 };
 
 export type WorkspaceRepositoryFile = {
@@ -460,6 +638,19 @@ export type Metrics = {
   configured_providers: number;
   agents: number;
   runs: number;
+};
+
+export type IncomeOpportunityListFilters = {
+  status?: string;
+  category?: string;
+  currency?: string;
+  economics_complete?: boolean;
+  search?: string;
+  min_gross_payout?: number;
+  sort_by?: "last_seen" | "discovered" | "gross_payout" | "name";
+  sort_order?: "asc" | "desc";
+  limit?: number;
+  offset?: number;
 };
 
 export type IncomeOpportunityAssessmentInput = {
@@ -844,7 +1035,25 @@ export const api = {
   checkApplicationKey: () => request<{ authenticated: boolean }>("/auth/check"),
   capabilities: () => request<Capabilities>("/capabilities"),
   metrics: () => request<Metrics>("/metrics"),
-  incomeOpportunities: () => request<IncomeOpportunityLead[]>("/income-opportunities?limit=100"),
+  incomeOpportunities: (filters: IncomeOpportunityListFilters = {}) => {
+    const params = new URLSearchParams({
+      limit: String(filters.limit ?? 100),
+      offset: String(filters.offset ?? 0)
+    });
+    if (filters.status) params.set("status", filters.status);
+    if (filters.category) params.set("category", filters.category);
+    if (filters.currency) params.set("currency", filters.currency);
+    if (filters.economics_complete !== undefined) {
+      params.set("economics_complete", String(filters.economics_complete));
+    }
+    if (filters.search) params.set("search", filters.search);
+    if (filters.min_gross_payout !== undefined) {
+      params.set("min_gross_payout", String(filters.min_gross_payout));
+    }
+    if (filters.sort_by) params.set("sort_by", filters.sort_by);
+    if (filters.sort_order) params.set("sort_order", filters.sort_order);
+    return request<IncomeOpportunityLead[]>("/income-opportunities?" + params.toString());
+  },
   incomeOpportunitySummary: () => request<IncomeOpportunitySummary>("/income-opportunities/summary"),
   assessIncomeOpportunity: (id: string, body: IncomeOpportunityAssessmentInput) =>
     request<IncomeOpportunityLead>("/income-opportunities/" + encodeURIComponent(id) + "/assess", {
@@ -933,6 +1142,11 @@ export const api = {
   deleteProvider: (id: string) => request<void>("/providers/" + id, { method: "DELETE" }),
 
   integrations: () => request<IntegrationConnection[]>("/integrations"),
+  verifyIntegration: (id: string, body: { agent_id: string; operation_id?: string }) =>
+    request<ConnectorVerificationResult>("/integrations/" + encodeURIComponent(id) + "/verify", {
+      method: "POST",
+      body: JSON.stringify(body)
+    }),
   toolCatalog: () => request<ToolCatalogEntry[]>("/tools/catalog?limit=500"),
   searchMcpRegistry: (query: string, limit = 8) =>
     request<MCPRegistryServer[]>(
@@ -1196,6 +1410,33 @@ export const api = {
   },
   products: () => request<WorkspaceProductSummary[]>("/products?limit=100"),
   product: (id: string) => request<WorkspaceProductDetail>("/products/" + encodeURIComponent(id)),
+  productValidationEvidence: (id: string) =>
+    request<ProductValidationEvidence[]>(
+      "/products/" + encodeURIComponent(id) + "/validation-evidence?limit=100"
+    ),
+  recordProductValidationEvidence: (id: string, body: ProductValidationEvidenceInput) =>
+    request<ProductValidationEvidence>(
+      "/products/" + encodeURIComponent(id) + "/validation-evidence",
+      { method: "POST", body: JSON.stringify(body) }
+    ),
+  productCommercialPilots: (id: string) =>
+    request<ProductCommercialPilot[]>(
+      "/products/" + encodeURIComponent(id) + "/commercial-pilots?limit=100"
+    ),
+  createProductCommercialPilot: (id: string, body: ProductCommercialPilotInput) =>
+    request<ProductCommercialPilot>(
+      "/products/" + encodeURIComponent(id) + "/commercial-pilots",
+      { method: "POST", body: JSON.stringify(body) }
+    ),
+  productProspectPipeline: (id: string, planId: string) =>
+    request<ProductProspectPipelineSummary>(
+      "/products/" + encodeURIComponent(id) + "/prospect-pipeline?plan_id=" + encodeURIComponent(planId) + "&limit=1000"
+    ),
+  recordProductProspectStage: (id: string, body: ProductProspectStageInput) =>
+    request<ProductProspectStageEvent>(
+      "/products/" + encodeURIComponent(id) + "/prospect-stages",
+      { method: "POST", body: JSON.stringify(body) }
+    ),
   renameProductFile: (id: string, body: { old_path: string; new_path: string }) =>
     request<WorkspaceProductDetail>(
       "/products/" + encodeURIComponent(id) + "/files/rename",

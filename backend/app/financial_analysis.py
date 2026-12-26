@@ -6,6 +6,7 @@ market data, recommend securities, or execute trades, payments, or transfers.
 
 import math
 from typing import Any
+from urllib.parse import urlsplit
 
 
 _MAX_PERIODS = 60
@@ -545,6 +546,284 @@ def analyze_business_unit_economics(arguments: dict[str, Any]) -> dict[str, Any]
         ],
     }
 
+
+
+
+def evaluate_business_models(arguments: dict[str, Any]) -> dict[str, Any]:
+    """Compare business models using evidence, delivery and supplied unit economics.
+
+    The readiness score is a transparent prioritization heuristic, not a
+    probability of success, forecast, recommendation, or authorization.
+    Incomplete models are returned without a score; blocked models are never ranked.
+    """
+    if not isinstance(arguments, dict):
+        raise ValueError("Arguments must be an object.")
+    models = arguments.get("models")
+    if not isinstance(models, list) or not 2 <= len(models) <= 8:
+        raise ValueError("models must contain 2-8 business model objects.")
+
+    raw_currency = arguments.get("currency")
+    if not isinstance(raw_currency, str):
+        raise ValueError("currency must be a short alphanumeric label.")
+    currency = raw_currency.strip().upper()
+    if not 1 <= len(currency) <= 12 or not currency.replace("-", "").isalnum():
+        raise ValueError("currency must be a short alphanumeric label.")
+    raw_period = arguments.get("period_label")
+    if not isinstance(raw_period, str) or not 2 <= len(raw_period.strip()) <= 24:
+        raise ValueError("period_label must contain 2-24 characters, such as month or week.")
+    period = " ".join(raw_period.split())
+
+    allowed = {
+        "demand_evidence_status": {"verified", "partial", "hypothesis", "unknown"},
+        "buyer_validation_status": {"paid_customer", "signed_commitment", "interviewed", "waitlist", "none", "unknown"},
+        "acquisition_channel_status": {"repeatable", "tested", "untested", "unknown"},
+        "legal_platform_status": {"cleared", "review_required", "blocked", "unknown"},
+    }
+    mapped = {
+        "demand_evidence_status": {"verified": 1.0, "partial": 0.5, "hypothesis": 0.25, "unknown": 0.0},
+        "buyer_validation_status": {"paid_customer": 1.0, "signed_commitment": 0.9, "interviewed": 0.6, "waitlist": 0.3, "none": 0.0, "unknown": 0.0},
+        "acquisition_channel_status": {"repeatable": 1.0, "tested": 0.6, "untested": 0.25, "unknown": 0.0},
+    }
+    weights = {
+        "demand_evidence": 0.15, "buyer_validation": 0.15,
+        "acquisition_channel": 0.10, "delivery_feasibility": 0.10,
+        "unit_economics": 0.20, "repeatability": 0.08,
+        "scalability": 0.05, "downside_risk_control": 0.07,
+        "cash_efficiency": 0.05, "time_to_cash_efficiency": 0.05,
+    }
+
+    def text_field(model: dict[str, Any], key: str, limit: int = 600) -> str | None:
+        value = model.get(key)
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ValueError(f"models[].{key} must be text.")
+        value = " ".join(value.split())
+        if len(value) > limit:
+            raise ValueError(f"models[].{key} must contain at most {limit} characters.")
+        return value or None
+
+    def score_field(model: dict[str, Any], key: str) -> float | None:
+        raw = model.get(key)
+        if raw is None:
+            return None
+        value = _finite_number(raw, f"models[].{key}")
+        if not 0 <= value <= 1:
+            raise ValueError(f"models[].{key} must be between 0 and 1.")
+        return value
+
+    names: set[str] = set()
+    results: list[dict[str, Any]] = []
+    text_keys = (
+        "buyer", "problem", "value_proposition", "monetization",
+        "acquisition_channel", "delivery_plan", "validation_experiment",
+    )
+    numeric_keys = (
+        "startup_cash_required", "time_to_first_cash_days",
+        "price_per_unit", "variable_cost_per_unit",
+        "fixed_cost_per_period", "units_sold_per_period",
+    )
+    for index, model in enumerate(models):
+        if not isinstance(model, dict):
+            raise ValueError(f"models[{index}] must be an object.")
+        name = text_field(model, "name", 100)
+        model_type = text_field(model, "model_type", 80)
+        if not name or not model_type:
+            raise ValueError(f"models[{index}] requires a non-empty name and model_type.")
+        if name.casefold() in names:
+            raise ValueError("Business model names must be unique, ignoring case.")
+        names.add(name.casefold())
+
+        narrative = {key: text_field(model, key) for key in text_keys}
+        evidence_note = text_field(model, "evidence_note", 2000)
+        if evidence_note is not None and len(evidence_note) < 20:
+            raise ValueError(f"models[{index}].evidence_note must contain at least 20 characters.")
+        raw_urls = model.get("evidence_urls", [])
+        if not isinstance(raw_urls, list) or len(raw_urls) > 8:
+            raise ValueError(f"models[{index}].evidence_urls must contain at most 8 HTTPS URLs.")
+        urls = []
+        for raw_url in raw_urls:
+            if not isinstance(raw_url, str) or len(raw_url) > 2000:
+                raise ValueError(f"models[{index}].evidence_urls entries must be HTTPS URLs.")
+            try:
+                parsed = urlsplit(raw_url.strip())
+                _ = parsed.port
+            except ValueError as exc:
+                raise ValueError(f"models[{index}].evidence_urls entries must be valid HTTPS URLs.") from exc
+            if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+                raise ValueError(f"models[{index}].evidence_urls entries must be valid public HTTPS URLs.")
+            urls.append(raw_url.strip())
+
+        statuses = {}
+        for key, values in allowed.items():
+            value = model.get(key)
+            if value is not None and (not isinstance(value, str) or value not in values):
+                raise ValueError(f"models[{index}].{key} has an unsupported status value.")
+            statuses[key] = value
+        if statuses["demand_evidence_status"] == "verified" and not urls:
+            raise ValueError(f"models[{index}] cannot mark demand evidence verified without at least one source URL.")
+
+        numeric = {}
+        for key in numeric_keys:
+            raw = model.get(key)
+            numeric[key] = _finite_number(raw, f"models[{index}].{key}") if raw is not None else None
+        for key in ("startup_cash_required", "time_to_first_cash_days", "variable_cost_per_unit", "fixed_cost_per_period", "units_sold_per_period"):
+            if numeric[key] is not None and numeric[key] < 0:
+                raise ValueError(f"models[{index}].{key} must not be negative.")
+        if numeric["price_per_unit"] is not None and numeric["price_per_unit"] <= 0:
+            raise ValueError(f"models[{index}].price_per_unit must be greater than zero.")
+        scores = {key: score_field(model, key) for key in ("delivery_feasibility", "repeatability", "scalability", "downside_risk")}
+
+        missing = [key for key, value in narrative.items() if value is None]
+        missing.extend(key for key, value in statuses.items() if value is None)
+        if evidence_note is None:
+            missing.append("evidence_note")
+        missing.extend(key for key, value in numeric.items() if value is None)
+        missing.extend(key for key, value in scores.items() if value is None)
+
+        legal_status = statuses["legal_platform_status"]
+        item = {
+            "name": name, "model_type": model_type, **narrative,
+            "evidence_note": evidence_note, "evidence_urls": urls,
+            **statuses, **numeric, **scores, "currency": currency,
+            "period_label": period, "missing_inputs": sorted(set(missing)),
+            "readiness_score": None, "score_components": None,
+            "unit_economics": None, "eligible_for_validation": False,
+            "excluded_from_ranking": True,
+        }
+        if legal_status == "blocked":
+            item["status"] = "blocked"
+            item["hold_reasons"] = ["Legal or platform rules were explicitly marked as blocked."]
+            results.append(item)
+            continue
+        if missing:
+            item["status"] = "incomplete"
+            item["hold_reasons"] = ["Material business, evidence, delivery, risk, cash, timing or unit-economics inputs are missing."]
+            results.append(item)
+            continue
+
+        economics_args = {
+            "price_per_unit": numeric["price_per_unit"],
+            "variable_cost_per_unit": numeric["variable_cost_per_unit"],
+            "fixed_cost_per_period": numeric["fixed_cost_per_period"],
+            "units_sold_per_period": numeric["units_sold_per_period"],
+            "currency": currency,
+        }
+        for optional in ("units_per_customer_per_period", "customer_acquisition_cost", "customer_lifetime_periods"):
+            if model.get(optional) is not None:
+                economics_args[optional] = model[optional]
+        economics = analyze_business_unit_economics(economics_args)
+        margin_score = max(0.0, min(1.0, economics["unit_economics"]["contribution_margin_percent"] / 100.0))
+        be_units = economics["period_economics"]["break_even_units"]
+        if be_units is None:
+            be_coverage = 0.0
+        elif be_units == 0:
+            be_coverage = 1.0
+        else:
+            be_coverage = max(0.0, min(1.0, numeric["units_sold_per_period"] / be_units))
+        unit_score = 0.6 * margin_score + 0.4 * be_coverage
+        item["unit_economics"] = economics
+        item["_score_data"] = {
+            "demand_evidence": mapped["demand_evidence_status"][statuses["demand_evidence_status"]],
+            "buyer_validation": mapped["buyer_validation_status"][statuses["buyer_validation_status"]],
+            "acquisition_channel": mapped["acquisition_channel_status"][statuses["acquisition_channel_status"]],
+            "delivery_feasibility": scores["delivery_feasibility"],
+            "unit_economics": unit_score,
+            "repeatability": scores["repeatability"],
+            "scalability": scores["scalability"],
+            "downside_risk_control": 1.0 - scores["downside_risk"],
+        }
+        item["status"] = "validation_candidate" if legal_status == "cleared" else "hold_for_legal_review"
+        item["eligible_for_validation"] = legal_status == "cleared"
+        item["excluded_from_ranking"] = legal_status != "cleared"
+        holds = []
+        if legal_status == "review_required":
+            holds.append("Complete the required legal/platform review before external validation.")
+        elif legal_status == "unknown":
+            holds.append("Legal/platform status is unknown; resolve it before external validation.")
+        if statuses["demand_evidence_status"] != "verified":
+            holds.append("Demand evidence is not yet verified.")
+        if statuses["buyer_validation_status"] not in {"paid_customer", "signed_commitment"}:
+            holds.append("No paid customer or signed buyer commitment is recorded.")
+        if statuses["acquisition_channel_status"] != "repeatable":
+            holds.append("A repeatable acquisition channel has not been demonstrated.")
+        if not economics["period_economics"]["break_even_reached"]:
+            holds.append("Supplied sales-volume assumptions do not reach modeled operating break-even.")
+        item["hold_reasons"] = holds
+        results.append(item)
+
+    scored = [
+        item for item in results
+        if item["status"] in {"validation_candidate", "hold_for_legal_review"}
+        and item.get("_score_data") is not None
+    ]
+    if scored:
+        cash = [item["startup_cash_required"] for item in scored]
+        time = [item["time_to_first_cash_days"] for item in scored]
+        cmin, cmax = min(cash), max(cash)
+        tmin, tmax = min(time), max(time)
+        for item in scored:
+            cash_score = 1.0 if cmin == cmax else (cmax - item["startup_cash_required"]) / (cmax - cmin)
+            time_score = 1.0 if tmin == tmax else (tmax - item["time_to_first_cash_days"]) / (tmax - tmin)
+            components = {
+                **item["_score_data"],
+                "cash_efficiency": cash_score,
+                "time_to_cash_efficiency": time_score,
+            }
+            total = sum(components[key] * weights[key] for key in weights)
+            item["score_components"] = {
+                key: {
+                    "score": round(components[key], 6),
+                    "weight": weights[key],
+                    "weighted_points": round(components[key] * weights[key] * 100.0, 6),
+                }
+                for key in weights
+            }
+            item["readiness_score"] = round(total * 100.0, 4)
+            item.pop("_score_data", None)
+    else:
+        for item in results:
+            item.pop("_score_data", None)
+
+    ranked = [
+        item for item in results
+        if item["status"] == "validation_candidate" and item["readiness_score"] is not None
+    ]
+    ranked.sort(key=lambda item: item["readiness_score"], reverse=True)
+    ranking = []
+    prior_score = None
+    prior_rank = 0
+    for index, item in enumerate(ranked, start=1):
+        score = item["readiness_score"]
+        rank = prior_rank if score == prior_score else index
+        ranking.append({"rank": rank, "name": item["name"], "readiness_score": score})
+        prior_score, prior_rank = score, rank
+
+    return {
+        "status": "compared",
+        "currency": currency,
+        "period_label": period,
+        "models": results,
+        "ranked_by_readiness": ranking,
+        "scoring_weights": weights,
+        "comparison_basis": (
+            "All options use one currency and operating period. Cash and time efficiency are relative only within this submitted set; "
+            "unit contribution margin and break-even use the explicit volume/cost assumptions provided for each model. "
+            "Only models marked legally/platform clear are ranked. Equal displayed scores share a rank."
+        ),
+        "score_interpretation": (
+            "The readiness score is a weighted prioritization heuristic, not a probability of success, expected return, demand forecast, "
+            "financial recommendation or authorization. Unknown statuses score as zero only when explicitly supplied as unknown; "
+            "missing material inputs leave that model unscored."
+        ),
+        "limitations": [
+            "Every numeric input is a supplied assumption; the function does not infer customers, traffic, sales, conversions, churn, market size or future cash receipts.",
+            "Relative cash/time scores depend on the other models submitted in this comparison and should not be compared across separate runs.",
+            "Unit economics omit taxes, financing, refunds, working capital, owner compensation, one-off costs and payment fees unless included in supplied values.",
+            "A validation candidate is not permission to contact buyers, publish content, accept commitments, buy inventory, subscribe, invest, spend money, or make external changes.",
+            "The tool does not forecast revenue, guarantee profit, issue invoices, execute payments, or verify received cash.",
+        ],
+    }
 
 
 def analyze_affiliate_marketing_economics(arguments: dict[str, Any]) -> dict[str, Any]:

@@ -9,7 +9,10 @@ from typing import Callable
 from litellm import acompletion
 
 from app.config import settings
-from app.agent_planning import extract_acceptance_criteria
+from app.agent_planning import (
+    MAX_EXECUTION_ACCEPTANCE_CRITERIA,
+    extract_execution_acceptance_criteria,
+)
 from app.income_opportunities import build_income_discovery_contract, is_income_related_task
 from app.models import Agent
 from app.web_research import WebSource
@@ -364,6 +367,38 @@ def _tool_history_names(tool_history: list[dict] | None) -> set[str]:
     return names
 
 
+_TOOL_ACTION_INTENT_RE = re.compile(
+    r"\b(?:solve|complete|execute|perform|build|create|make|develop|implement|design|produce|"
+    r"generate|research|investigate|find|search|discover|connect|integrate|automate|fix|debug|"
+    r"deploy|publish|configure|run|launch|improve|optimi[sz]e|handle|organize|organise|"
+    r"send|email|mail|message|communicate|write|draw|render|edit|assemble|upload|download|save|store|"
+    r"maintain|manage|delete|purchase|pay|transfer|book|reserve|test|inspect|verify)\b",
+    re.IGNORECASE,
+)
+
+# These are cross-domain bootstrap capabilities, not a specialist allowlist.
+# They let a small tool-calling model discover or construct the capability it
+# needs when literal task/tool wording does not overlap at all.
+_UNIVERSAL_BOOTSTRAP_TOOL_PRIORITY = (
+    "discover_mcp_servers",
+    "discover_public_apis",
+    "browser_open_public_page",
+    "create_or_update_workspace_product",
+    "generate_workspace_image",
+    "generate_workspace_animation",
+    "generate_workspace_video",
+    "assemble_workspace_film",
+    "run_workspace_product_check",
+    "run_workspace_powershell",
+    "agent_private_repository_operation",
+)
+
+
+def _task_requires_execution_capability(prompt: str) -> bool:
+    """Distinguish action-oriented requests from ordinary text-only questions."""
+    return bool(_TOOL_ACTION_INTENT_RE.search(str(prompt or "")))
+
+
 def _compact_tool_definitions(
     tools: list[dict],
     prompt: str,
@@ -421,6 +456,7 @@ def _compact_tool_definitions(
             score += 1_000
         scored.append((score, index, tool))
 
+    bootstrap_rank: dict[str, int] = {}
     if relevance_only:
         relevant = [
             item for item in scored
@@ -428,14 +464,52 @@ def _compact_tool_definitions(
             or str((item[2].get("function") or {}).get("name") or "") in used_names
             or str((item[2].get("function") or {}).get("name") or "") == recent_used_name
         ]
+        if not used_names and _task_requires_execution_capability(prompt):
+            # A partial lexical match must not hide the discovery route for a
+            # capability the currently matched tool cannot deliver. Keep the
+            # two discovery tools beside direct matches; on a full lexical miss,
+            # offer the broader local-build/media/check bootstrap as well.
+            bootstrap = {
+                str((item[2].get("function") or {}).get("name") or ""): item
+                for item in scored
+            }
+            bootstrap_rank = {
+                name: rank for rank, name in enumerate(_UNIVERSAL_BOOTSTRAP_TOOL_PRIORITY)
+            }
+            retained_names = {
+                str((item[2].get("function") or {}).get("name") or "")
+                for item in relevant
+            }
+            if not relevant:
+                bootstrap_names = _UNIVERSAL_BOOTSTRAP_TOOL_PRIORITY
+            else:
+                bootstrap_names = (
+                    "discover_mcp_servers",
+                    "discover_public_apis",
+                )
+            relevant.extend(
+                bootstrap[name]
+                for name in bootstrap_names
+                if name in bootstrap and name not in retained_names
+            )
         # Never offer an arbitrary tool list when no capability matches the task.
-        # This prevents small tool-calling models from selecting unrelated operations
-        # merely because those schemas happened to fit the context budget.
+        # For action-oriented lexical misses, only the universal capability
+        # bootstrap set is retained; unrelated operations remain excluded.
         scored = relevant
 
     selected_indices: set[int] = set()
     selected_size = 2
-    for score, index, tool in sorted(scored, key=lambda item: (-item[0], item[1])):
+    for score, index, tool in sorted(
+        scored,
+        key=lambda item: (
+            -item[0],
+            bootstrap_rank.get(
+                str((item[2].get("function") or {}).get("name") or ""),
+                len(bootstrap_rank) + item[1],
+            ),
+            item[1],
+        ),
+    ):
         if index in selected_indices:
             continue
         tool_size = len(json.dumps(tool, ensure_ascii=False, default=str)) + 1
@@ -1357,22 +1431,25 @@ class LLMService:
         usage_callback: Callable[[dict], None] | None = None,
     ) -> dict:
         """Verify a candidate against its plan using a bounded no-tools model pass."""
-        required_criteria = extract_acceptance_criteria(task_plan, max_items=25)
-        if len(required_criteria) > 24:
+        required_criteria = extract_execution_acceptance_criteria(
+            task_plan,
+            max_items=MAX_EXECUTION_ACCEPTANCE_CRITERIA + 1,
+        )
+        if len(required_criteria) > MAX_EXECUTION_ACCEPTANCE_CRITERIA:
             return {
                 "verified": False,
                 "decision": "INCOMPLETE",
                 "summary": "The plan exceeds the kernel's bounded acceptance-criteria verification capacity.",
                 "checks": [],
-                "blockers": ["More than 24 acceptance criteria require verification; split the task into bounded deliverables."],
+                "blockers": ["More than 32 execution acceptance criteria require verification; split the task into bounded deliverables."],
             }
-        if any(len(criterion) > 500 for criterion in required_criteria):
+        if any(len(criterion) > 700 for criterion in required_criteria):
             return {
                 "verified": False,
                 "decision": "INCOMPLETE",
                 "summary": "At least one acceptance criterion exceeds the exact-match verification bound.",
                 "checks": [],
-                "blockers": ["Split acceptance criteria longer than 500 characters into concise, independently verifiable items."],
+                "blockers": ["Split acceptance criteria longer than 700 characters into concise, independently verifiable items."],
             }
         if not required_criteria:
             return {
@@ -1442,7 +1519,7 @@ class LLMService:
             agent=agent,
             provider=provider,
             user_content=user_content,
-            max_tokens=max(256, min(int(max_tokens or 512), 768)),
+            max_tokens=max(256, min(int(max_tokens or 512), 1024)),
             system_prompt_override=agent.system_prompt,
             usage_callback=usage_callback,
             usage_operation="task_verification",
@@ -1563,10 +1640,10 @@ class LLMService:
         checks = []
         raw_checks = payload.get("checks")
         if isinstance(raw_checks, list):
-            for item in raw_checks[:24]:
+            for item in raw_checks[:MAX_EXECUTION_ACCEPTANCE_CRITERIA]:
                 if not isinstance(item, dict):
                     continue
-                criterion = " ".join(str(item.get("criterion") or "").split())[:500]
+                criterion = " ".join(str(item.get("criterion") or "").split())[:700]
                 status = str(item.get("status") or "").strip().upper()
                 evidence = " ".join(str(item.get("evidence") or "").split())[:1000]
                 if not criterion:
@@ -1602,7 +1679,7 @@ class LLMService:
         )
         blockers.extend(
             "Verifier omitted required acceptance criterion: " + criterion[:400]
-            for criterion in missing_criteria[:24]
+            for criterion in missing_criteria[:MAX_EXECUTION_ACCEPTANCE_CRITERIA]
         )
         verified = bool(
             decision == "VERIFIED"

@@ -31,6 +31,8 @@ def test_product_check_intent_requires_action_and_software_context():
     assert product_check_matches_task("Make a simple website for a local bakery.")
     assert product_check_matches_task("Build and test the mobile app.")
     assert product_check_matches_task("Compile the Python project.")
+    assert product_check_matches_task("Verify the generated report document.")
+    assert product_check_matches_task("Validate the exported CSV dataset.")
     assert product_check_matches_task("Run the JavaScript game.")
     assert not product_check_matches_task("Research web design trends.")
     assert not product_check_matches_task("Summarize this article.")
@@ -534,3 +536,1028 @@ def test_git_sandbox_is_disabled_outside_the_containerized_runtime(monkeypatch):
                 "git_init",
             )
         )
+
+
+
+def test_html_check_passes_when_local_pages_and_assets_exist(tmp_path):
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "index.html").write_text(
+        """<!doctype html>
+<html><head><title>Home</title>
+<link rel="stylesheet" href="assets/site.css">
+<script src="assets/app.js"></script></head>
+<body><img src="assets/logo.svg" alt="Brand">
+<a href="about.html">About</a></body></html>""",
+        encoding="utf-8",
+    )
+    (tmp_path / "about.html").write_text(
+        "<!doctype html><html><head><title>About</title></head><body></body></html>",
+        encoding="utf-8",
+    )
+    for asset in ("site.css", "app.js", "logo.svg"):
+        (tmp_path / "assets" / asset).write_text("/* local asset */", encoding="utf-8")
+
+    result = runner._html_check_job(tmp_path)
+
+    assert result["status"] == "passed"
+    assert result["exit_code"] == 0
+    assert "Checked 2 HTML document(s)" in result["stdout"]
+    assert "4 local reference(s)" in result["stdout"]
+    assert result["stderr"] == ""
+
+
+def test_html_check_reports_duplicate_ids_missing_assets_and_accessibility_warnings(tmp_path):
+    (tmp_path / "index.html").write_text(
+        """<html><body>
+<div id="repeated"></div><section id="repeated"></section>
+<img src="assets/missing.svg">
+<script src="app.js"></script>
+</body></html>""",
+        encoding="utf-8",
+    )
+
+    result = runner._html_check_job(tmp_path)
+
+    assert result["status"] == "failed"
+    assert result["exit_code"] == 1
+    assert "duplicate element id 'repeated'" in result["stderr"]
+    assert "missing local src target 'assets/missing.svg'" in result["stderr"]
+    assert "missing a document <title>" in result["stderr"]
+    assert "image(s) missing an alt attribute" in result["stderr"]
+    assert "missing <!doctype html>" in result["stderr"]
+
+
+def test_html_check_rejects_local_reference_that_escapes_workspace(tmp_path):
+    (tmp_path / "index.html").write_text(
+        '<!doctype html><html><head><title>Safe</title></head><body><script src="../../outside.js"></script></body></html>',
+        encoding="utf-8",
+    )
+
+    result = runner._html_check_job(tmp_path)
+
+    assert result["status"] == "failed"
+    assert "escapes the product workspace" in result["stderr"]
+
+
+def test_html_check_supports_one_document_and_rejects_invalid_paths(tmp_path):
+    (tmp_path / "index.html").write_text(
+        "<!doctype html><html><head><title>Home</title></head></html>",
+        encoding="utf-8",
+    )
+    (tmp_path / "nested").mkdir()
+    (tmp_path / "nested" / "page.htm").write_text(
+        "<!doctype html><html><head><title>Nested</title></head></html>",
+        encoding="utf-8",
+    )
+
+    selected = runner._html_check_job(tmp_path, "nested/page.htm")
+    assert selected["status"] == "passed"
+    assert "Checked 1 HTML document(s)" in selected["stdout"]
+
+    with pytest.raises(ValueError, match="at least one"):
+        runner._html_check_job(tmp_path / "missing")
+    with pytest.raises(ValueError, match="\\.html or \\.htm"):
+        runner._html_check_job(tmp_path, "README.md")
+
+
+def test_html_check_is_a_supported_backend_sandbox_action():
+    from app.sandbox import SUPPORTED_ACTIONS
+
+    assert "html_check" in SUPPORTED_ACTIONS
+
+
+
+def test_html_check_validates_local_download_links_and_reports_missing_files(tmp_path):
+    (tmp_path / "index.html").write_text(
+        """<!doctype html><html><head><title>Downloads</title></head><body>
+<a href="guide.pdf">Download guide</a>
+<a href="missing-report.pdf">Missing report</a>
+</body></html>""",
+        encoding="utf-8",
+    )
+    (tmp_path / "guide.pdf").write_bytes(b"%PDF-1.4")
+
+    result = runner._html_check_job(tmp_path)
+
+    assert result["status"] == "failed"
+    assert "missing local href target 'missing-report.pdf'" in result["stderr"]
+    assert "missing local href target 'guide.pdf'" not in result["stderr"]
+
+
+def test_html_check_validates_same_page_and_cross_page_anchor_fragments(tmp_path):
+    (tmp_path / "index.html").write_text(
+        """<!doctype html><html><head><title>Home</title></head><body>
+<section id="intro"></section>
+<a href="#intro">Same page</a>
+<a href="#not-present">Broken same-page link</a>
+<a href="about.html#details">Cross-page link</a>
+<a href="about.html#missing">Broken cross-page link</a>
+</body></html>""",
+        encoding="utf-8",
+    )
+    (tmp_path / "about.html").write_text(
+        """<!doctype html><html><head><title>About</title></head><body>
+<a name="details"></a>
+</body></html>""",
+        encoding="utf-8",
+    )
+
+    result = runner._html_check_job(tmp_path)
+
+    assert result["status"] == "failed"
+    assert "missing local fragment target #not-present" in result["stderr"]
+    assert "about.html' is missing fragment target #missing" in result["stderr"]
+    assert "about.html' is missing fragment target #details" not in result["stderr"]
+
+
+def test_html_check_validates_query_plus_fragment_against_current_page(tmp_path):
+    (tmp_path / "index.html").write_text(
+        """<!doctype html><html><head><title>Home</title></head><body>
+<section id="results"></section>
+<a href="?sort=recent#results">Results</a>
+<a href="?sort=recent#absent">Missing</a>
+</body></html>""",
+        encoding="utf-8",
+    )
+
+    result = runner._html_check_job(tmp_path)
+
+    assert result["status"] == "failed"
+    assert "missing local fragment target #absent" in result["stderr"]
+    assert "missing local fragment target #results" not in result["stderr"]
+
+
+
+def test_html_check_follows_local_css_imports_and_asset_references(tmp_path):
+    (tmp_path / "assets" / "nested").mkdir(parents=True)
+    (tmp_path / "images").mkdir()
+    (tmp_path / "index.html").write_text(
+        """<!doctype html><html><head><title>Site</title>
+<link rel="stylesheet" href="assets/site.css">
+</head><body></body></html>""",
+        encoding="utf-8",
+    )
+    (tmp_path / "assets" / "site.css").write_text(
+        """/* url("missing-comment.png") */
+@import "nested/theme.css";
+.hero { background: url("../images/hero.webp"); }
+.logo { mask: url("../missing-logo.svg"); }
+.remote { background: url("https://cdn.example.test/site.png"); }
+.inline { background: url("data:image/svg+xml,%3Csvg%3E"); }
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "assets" / "nested" / "theme.css").write_text(
+        """@import url("colors.css");
+@font-face { src: url("../../../outside-font.woff2"); }
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "assets" / "nested" / "colors.css").write_text(
+        """.texture { background: url("../../images/texture.png"); }
+@import "../site.css";
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "images" / "hero.webp").write_bytes(b"image")
+    (tmp_path / "images" / "texture.png").write_bytes(b"image")
+
+    result = runner._html_check_job(tmp_path)
+
+    assert result["status"] == "failed"
+    assert "missing local CSS target '../missing-logo.svg'" in result["stderr"]
+    assert "local CSS reference escapes the product workspace" in result["stderr"]
+    assert "missing-comment.png" not in result["stderr"]
+    assert "cdn.example.test" not in result["stderr"]
+    assert "data:image" not in result["stderr"]
+    assert "missing local CSS target '../images/hero.webp'" not in result["stderr"]
+    assert "missing local CSS target '../../images/texture.png'" not in result["stderr"]
+
+
+
+def test_node_dependency_check_resolves_static_dynamic_and_commonjs_local_imports(tmp_path):
+    (tmp_path / "src" / "utils").mkdir(parents=True)
+    (tmp_path / "components").mkdir()
+    (tmp_path / "src" / "main.ts").write_text(
+        """// import './missing-comment.js'
+import React from "react";
+import type { Theme } from "./theme";
+export { format } from "./utils/index.js";
+const lazy = import("../components/Lazy");
+const config = require("./config");
+const example = "require('./missing-string.js')";
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "src" / "theme.ts").write_text("export type Theme = string;", encoding="utf-8")
+    (tmp_path / "src" / "utils" / "index.js").write_text("export const format = value => value;", encoding="utf-8")
+    (tmp_path / "components" / "Lazy.tsx").write_text("export default function Lazy() { return null; }", encoding="utf-8")
+    (tmp_path / "src" / "config.json").write_text('{"mode":"test"}', encoding="utf-8")
+
+    result = runner._node_dependency_check_job(tmp_path)
+
+    assert result["status"] == "passed"
+    assert "4 local module reference(s)" in result["stdout"]
+    assert "missing-comment.js" not in result["stderr"]
+    assert "missing-string.js" not in result["stderr"]
+
+
+def test_node_dependency_check_reports_missing_modules_and_workspace_escapes(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.js").write_text(
+        """import "./missing.js";
+const outside = require("../../outside.js");
+import React from "react";
+import Alias from "@/components/Alias";
+""",
+        encoding="utf-8",
+    )
+
+    result = runner._node_dependency_check_job(tmp_path)
+
+    assert result["status"] == "failed"
+    assert "missing local module target './missing.js'" in result["stderr"]
+    assert "escapes the product workspace" in result["stderr"]
+    assert "react" not in result["stderr"]
+    assert "@/components/Alias" not in result["stderr"]
+
+
+def test_node_dependency_check_supports_selected_files_and_rejects_invalid_paths(tmp_path):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.ts").write_text('import "./module";', encoding="utf-8")
+    (tmp_path / "src" / "module.ts").write_text("export const value = 1;", encoding="utf-8")
+
+    result = runner._node_dependency_check_job(tmp_path, "src/main.ts")
+    assert result["status"] == "passed"
+    assert "1 JavaScript/TypeScript source file(s)" in result["stdout"]
+
+    with pytest.raises(ValueError, match="JavaScript or TypeScript"):
+        runner._node_dependency_check_job(tmp_path, "README.md")
+
+    with pytest.raises(ValueError, match="does not exist"):
+        runner._node_dependency_check_job(tmp_path, "src/missing.ts")
+
+
+def test_node_dependency_check_is_a_supported_backend_sandbox_action():
+    from app.sandbox import SUPPORTED_ACTIONS
+
+    assert "node_dependency_check" in SUPPORTED_ACTIONS
+    assert "node_dependency_check" in runner.ACTIONS
+
+
+
+def test_openapi_check_validates_json_openapi_32_and_31_documents(tmp_path):
+    document = {
+        "openapi": "3.2.1",
+        "info": {"title": "Inventory API", "version": "1.0.0"},
+        "paths": {
+            "/items/{itemId}": {
+                "get": {
+                    "operationId": "getItem",
+                    "parameters": [
+                        {"name": "itemId", "in": "path", "required": True, "schema": {"type": "string"}}
+                    ],
+                    "responses": {"200": {"description": "Item returned"}},
+                }
+            },
+            "/search": {
+                "query": {
+                    "operationId": "searchItems",
+                    "responses": {"200": {"description": "Search results"}},
+                }
+            },
+        },
+        "components": {
+            "securitySchemes": {
+                "BearerAuth": {"type": "http", "scheme": "bearer"}
+            }
+        },
+    }
+    (tmp_path / "openapi.json").write_text(json.dumps(document), encoding="utf-8")
+
+    result = runner._openapi_check_job(tmp_path, "openapi.json")
+
+    assert result["status"] == "passed"
+    assert "2 operation(s)" in result["stdout"]
+    assert "0 error(s)" in result["stdout"]
+
+    document["openapi"] = "3.1.2"
+    document["paths"] = {"/items": {"get": {"responses": {"200": {"description": "OK"}}}}}
+    (tmp_path / "openapi-31.json").write_text(json.dumps(document), encoding="utf-8")
+    assert runner._openapi_check_job(tmp_path, "openapi-31.json")["status"] == "passed"
+
+
+def test_openapi_check_validates_yaml_and_local_external_references(tmp_path):
+    (tmp_path / "schemas").mkdir()
+    (tmp_path / "schemas" / "common.yaml").write_text(
+        """components:
+  schemas:
+    Item:
+      type: object
+      properties:
+        name:
+          type: string
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "openapi.yaml").write_text(
+        """openapi: 3.2.1
+info:
+  title: Catalog API
+  version: 2.0.0
+paths:
+  /items:
+    get:
+      operationId: listItems
+      responses:
+        '200':
+          description: Items
+          content:
+            application/json:
+              schema:
+                $ref: './schemas/common.yaml#/components/schemas/Item'
+components:
+  schemas:
+    LocalItem:
+      type: object
+""",
+        encoding="utf-8",
+    )
+
+    result = runner._openapi_check_job(tmp_path, "openapi.yaml")
+
+    assert result["status"] == "passed"
+    assert "1 $ref value(s)" in result["stdout"]
+
+
+def test_openapi_check_reports_structural_errors_and_duplicate_operation_ids(tmp_path):
+    document = {
+        "openapi": "3.1.0",
+        "info": {"title": "", "version": "1"},
+        "paths": {
+            "items": {
+                "get": {"operationId": "invalidPath", "responses": {}}
+            },
+            "/items": {
+                "post": {
+                    "operationId": "same",
+                    "parameters": [{"name": "itemId", "in": "path", "schema": {"type": "string"}}],
+                    "responses": {"200": {}},
+                }
+            },
+            "/items/alternate": {
+                "get": {"operationId": "same", "responses": {"200": {"description": "OK"}}}
+            },
+            "/empty-responses": {
+                "get": {"responses": {}}
+            },
+        },
+    }
+    (tmp_path / "invalid.json").write_text(json.dumps(document), encoding="utf-8")
+
+    result = runner._openapi_check_job(tmp_path, "invalid.json")
+
+    assert result["status"] == "failed"
+    assert "info.title must be a non-empty string" in result["stderr"]
+    assert "must start with '/'" in result["stderr"]
+    assert "duplicate operationId 'same'" in result["stderr"]
+    assert "must define a non-empty responses object" in result["stderr"]
+    assert "must set required: true" in result["stderr"]
+
+
+def test_openapi_check_reports_broken_refs_and_workspace_escapes(tmp_path):
+    document = {
+        "openapi": "3.0.4",
+        "info": {"title": "API", "version": "1"},
+        "paths": {
+            "/items": {
+                "get": {
+                    "responses": {
+                        "200": {
+                            "description": "OK",
+                            "content": {
+                                "application/json": {
+                                    "schema": {"$ref": "#/components/schemas/Missing"}
+                                }
+                            },
+                        }
+                    }
+                }
+            }
+        },
+        "components": {"schemas": {"Other": {"type": "string"}}},
+        "x-broken-file-ref": {"$ref": "./missing-schema.yaml#/Item"},
+        "x-outside-ref": {"$ref": "../../outside.yaml#/Item"},
+    }
+    (tmp_path / "openapi.json").write_text(json.dumps(document), encoding="utf-8")
+
+    result = runner._openapi_check_job(tmp_path, "openapi.json")
+
+    assert result["status"] == "failed"
+    assert "missing JSON Pointer target #/components/schemas/Missing" in result["stderr"]
+    assert "missing local $ref target './missing-schema.yaml'" in result["stderr"]
+    assert "local $ref escapes the product workspace" in result["stderr"]
+
+
+def test_openapi_check_rejects_duplicate_yaml_keys_and_invalid_document_paths(tmp_path):
+    (tmp_path / "duplicate.yaml").write_text(
+        """openapi: 3.1.0
+openapi: 3.2.1
+info:
+  title: Duplicate
+  version: 1
+paths: {}
+""",
+        encoding="utf-8",
+    )
+    parse_result = runner._openapi_check_job(tmp_path, "duplicate.yaml")
+    assert parse_result["status"] == "failed"
+    assert "duplicate YAML mapping key 'openapi'" in parse_result["stderr"]
+
+    with pytest.raises(ValueError, match="relative .json"):
+        runner._openapi_check_job(tmp_path)
+
+    with pytest.raises(ValueError, match="JSON or YAML"):
+        runner._openapi_check_job(tmp_path, "README.md")
+
+    with pytest.raises(ValueError, match="does not exist"):
+        runner._openapi_check_job(tmp_path, "missing.json")
+
+
+def test_openapi_check_is_a_supported_backend_sandbox_action():
+    from app.sandbox import SUPPORTED_ACTIONS
+
+    assert "openapi_check" in SUPPORTED_ACTIONS
+    assert "openapi_check" in runner.ACTIONS
+
+
+
+def test_document_check_validates_markdown_csv_json_yaml_xml_toml_and_ini(tmp_path):
+    (tmp_path / "README.md").write_text(
+        "# Deliverable\n\nA useful document.\n\n~~~python\nprint('ok')\n~~~\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "items.csv").write_text(
+        'id,name,note\n1,Widget,"contains, comma"\n2,Gadget,plain\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "settings.json").write_text('{"enabled": true, "count": 2}', encoding="utf-8")
+    (tmp_path / "settings.yaml").write_text(
+        "enabled: true\ncount: 2\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "document.xml").write_text(
+        '<?xml version="1.0"?><root><item id="1"/></root>',
+        encoding="utf-8",
+    )
+    (tmp_path / "settings.toml").write_text(
+        '[app]\nenabled = true\ncount = 2\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "settings.ini").write_text(
+        "[app]\nenabled = true\ncount = 2\n",
+        encoding="utf-8",
+    )
+
+    result = runner._document_check_job(tmp_path)
+
+    assert result["status"] == "passed"
+    assert "7 document(s)" in result["stdout"]
+    assert "2 CSV/TSV data row(s)" in result["stdout"]
+
+
+def test_document_check_reports_markdown_fence_and_heading_problems(tmp_path):
+    (tmp_path / "guide.md").write_text(
+        "# Guide\n\n### Skipped section\n\n~~~python\nprint('unfinished')\n",
+        encoding="utf-8",
+    )
+
+    result = runner._document_check_job(tmp_path)
+
+    assert result["status"] == "failed"
+    assert "unclosed Markdown code fence" in result["stderr"]
+    assert "heading level jumps from H1 to H3" in result["stderr"]
+
+
+def test_document_check_reports_csv_header_and_row_shape_problems(tmp_path):
+    (tmp_path / "data.csv").write_text(
+        "id,name,NAME\n1,Widget\n2,Gadget,extra,value\n",
+        encoding="utf-8",
+    )
+
+    result = runner._document_check_job(tmp_path)
+
+    assert result["status"] == "failed"
+    assert "duplicate header column 'NAME'" in result["stderr"]
+    assert "expected 3 field(s), found 2" in result["stderr"]
+    assert "expected 3 field(s), found 4" in result["stderr"]
+
+
+def test_document_check_rejects_duplicate_json_yaml_keys_and_unsafe_xml(tmp_path):
+    (tmp_path / "duplicate.json").write_text(
+        '{"name": "first", "name": "second"}',
+        encoding="utf-8",
+    )
+    (tmp_path / "duplicate.yaml").write_text(
+        "name: first\nname: second\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "unsafe.xml").write_text(
+        '<!DOCTYPE root [<!ENTITY x "expanded">]><root>&x;</root>',
+        encoding="utf-8",
+    )
+
+    result = runner._document_check_job(tmp_path)
+
+    assert result["status"] == "failed"
+    assert "duplicate JSON object key 'name'" in result["stderr"]
+    assert "duplicate YAML mapping key 'name'" in result["stderr"]
+    assert "DTD and entity declarations are not allowed" in result["stderr"]
+
+
+def test_document_check_supports_selected_files_and_rejects_invalid_paths(tmp_path):
+    (tmp_path / "reports").mkdir()
+    (tmp_path / "reports" / "summary.md").write_text("# Summary\n\nDone.\n", encoding="utf-8")
+    (tmp_path / "other.txt").write_text("Another document.\n", encoding="utf-8")
+
+    selected = runner._document_check_job(tmp_path, "reports/summary.md")
+    assert selected["status"] == "passed"
+    assert "Checked 1 document(s)" in selected["stdout"]
+
+    with pytest.raises(ValueError, match="supported text-document extension"):
+        runner._document_check_job(tmp_path, "README.pdf")
+    with pytest.raises(ValueError, match="does not exist"):
+        runner._document_check_job(tmp_path, "missing.md")
+    with pytest.raises(ValueError, match="at least one"):
+        runner._document_check_job(tmp_path / "empty")
+
+
+def test_document_check_is_a_supported_backend_and_runner_sandbox_action():
+    from app.sandbox import SUPPORTED_ACTIONS
+
+    assert "document_check" in SUPPORTED_ACTIONS
+    assert "document_check" in runner.ACTIONS
+
+
+
+def test_api_smoke_test_runs_a_local_python_api_and_checks_json_and_headers(tmp_path):
+    (tmp_path / "app.py").write_text(
+        """import json
+import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+class Handler(BaseHTTPRequestHandler):
+    def _reply(self, payload, status=200):
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path == "/health":
+            return self._reply({"ok": True, "service": "catalog"})
+        return self._reply({"error": "not found"}, 404)
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        payload = json.loads(self.rfile.read(length))
+        return self._reply({"received": payload, "saved": True}, 201)
+
+HTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "openapi.json").write_text(
+        json.dumps({
+            "openapi": "3.1.0",
+            "info": {"title": "Catalog API", "version": "1.0"},
+            "paths": {
+                "/health": {"get": {"responses": {"200": {
+                    "description": "Healthy",
+                    "content": {"application/json": {
+                        "schema": {"$ref": "#/components/schemas/Health"}
+                    }},
+                }}}},
+                "/items": {"post": {
+                    "requestBody": {"$ref": "#/components/requestBodies/CreateItem"},
+                    "responses": {"201": {"$ref": "#/components/responses/Created"}},
+                }},
+                "/missing": {"get": {"responses": {"404": {"description": "Missing"}}}},
+            },
+            "components": {
+                "schemas": {
+                    "Health": {
+                        "type": "object",
+                        "required": ["ok", "service"],
+                        "properties": {"ok": {"type": "boolean"}, "service": {"type": "string"}},
+                    },
+                    "Item": {
+                        "type": "object",
+                        "required": ["name"],
+                        "properties": {"name": {"type": "string"}},
+                    },
+                    "CreatedItem": {
+                        "type": "object",
+                        "required": ["received", "saved"],
+                        "properties": {
+                            "received": {"$ref": "#/components/schemas/Item"},
+                            "saved": {"type": "boolean"},
+                        },
+                    },
+                },
+                "requestBodies": {
+                    "CreateItem": {
+                        "required": True,
+                        "content": {"application/json": {
+                            "schema": {"$ref": "#/components/schemas/Item"}
+                        }},
+                    }
+                },
+                "responses": {
+                    "Created": {
+                        "description": "Created",
+                        "content": {"application/json": {
+                            "schema": {"$ref": "#/components/schemas/CreatedItem"}
+                        }},
+                    }
+                },
+            },
+        }),
+        encoding="utf-8",
+    )
+    (tmp_path / "api-tests.json").write_text(
+        json.dumps({
+            "runtime": "python",
+            "entrypoint": "app.py",
+            "openapi_document": "openapi.json",
+            "startup_timeout_seconds": 5,
+            "cases": [
+                {
+                    "name": "health",
+                    "method": "GET",
+                    "path": "/health",
+                    "expected_status": 200,
+                    "expected_json": {"ok": True, "service": "catalog"},
+                    "expected_headers": {"Content-Type": "application/json"},
+                },
+                {
+                    "name": "create item",
+                    "method": "POST",
+                    "path": "/items",
+                    "json": {"name": "Widget"},
+                    "expected_status": 201,
+                    "expected_json": {"received": {"name": "Widget"}, "saved": True},
+                },
+                {
+                    "name": "missing route",
+                    "method": "GET",
+                    "path": "/missing",
+                    "expected_status": 404,
+                    "expected_text_contains": "not found",
+                },
+            ],
+        }),
+        encoding="utf-8",
+    )
+
+    result = asyncio.run(runner._api_smoke_test_job(tmp_path, "api-tests.json"))
+
+    assert result["status"] == "passed"
+    assert "3 local API case(s): 3 passed, 0 error(s)" in result["stdout"]
+    assert result["duration_ms"] >= 0
+
+
+def test_api_smoke_test_reports_contract_mismatches_without_hiding_other_cases(tmp_path):
+    (tmp_path / "app.py").write_text(
+        """import json
+import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = json.dumps({"status": "ready"}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(body)
+
+HTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "api-tests.json").write_text(
+        json.dumps({
+            "runtime": "python",
+            "entrypoint": "app.py",
+            "cases": [
+                {"name": "wrong status", "path": "/health", "expected_status": 201},
+                {
+                    "name": "wrong JSON",
+                    "path": "/health",
+                    "expected_status": 200,
+                    "expected_json": {"status": "missing"},
+                },
+            ],
+        }),
+        encoding="utf-8",
+    )
+
+    result = asyncio.run(runner._api_smoke_test_job(tmp_path, "api-tests.json"))
+
+    assert result["status"] == "failed"
+    assert "wrong status: expected HTTP 201, received 200" in result["stderr"]
+    assert "wrong JSON: JSON response did not match expected_json" in result["stderr"]
+
+
+def test_api_smoke_test_rejects_external_paths_and_invalid_manifests(tmp_path):
+    (tmp_path / "app.py").write_text("pass\n", encoding="utf-8")
+    (tmp_path / "bad.json").write_text(
+        json.dumps({
+            "runtime": "python",
+            "entrypoint": "app.py",
+            "cases": [{"path": "//example.com/health"}],
+        }),
+        encoding="utf-8",
+    )
+    external = asyncio.run(runner._api_smoke_test_job(tmp_path, "bad.json"))
+    assert external["status"] == "rejected"
+    assert "stay on the local API" in external["stderr"]
+
+    (tmp_path / "remote.json").write_text(
+        json.dumps({
+            "runtime": "python",
+            "entrypoint": "app.py",
+            "cases": [{"path": "//example.com/health"}],
+        }),
+        encoding="utf-8",
+    )
+    remote = asyncio.run(runner._api_smoke_test_job(tmp_path, "remote.json"))
+    assert remote["status"] == "rejected"
+
+    with pytest.raises(ValueError):
+        asyncio.run(runner._api_smoke_test_job(tmp_path, "../outside.json"))
+
+
+def test_api_smoke_test_is_registered_in_backend_and_runner():
+    from app.sandbox import SUPPORTED_ACTIONS
+
+    assert "api_smoke_test" in SUPPORTED_ACTIONS
+    assert "api_smoke_test" in runner.ACTIONS
+
+
+
+def test_api_smoke_test_cross_checks_openapi_paths_methods_and_status_codes(tmp_path):
+    (tmp_path / "app.py").write_text("pass\n", encoding="utf-8")
+    (tmp_path / "openapi.json").write_text(
+        json.dumps({
+            "openapi": "3.1.0",
+            "info": {"title": "Catalog API", "version": "1.0"},
+            "paths": {
+                "/health": {
+                    "get": {
+                        "responses": {
+                            "200": {"description": "Healthy"},
+                        }
+                    }
+                }
+            },
+        }),
+        encoding="utf-8",
+    )
+    (tmp_path / "api-tests.json").write_text(
+        json.dumps({
+            "runtime": "python",
+            "entrypoint": "app.py",
+            "openapi_document": "openapi.json",
+            "cases": [
+                {
+                    "name": "undocumented method",
+                    "method": "DELETE",
+                    "path": "/health",
+                    "expected_status": 204,
+                },
+                {
+                    "name": "undocumented path",
+                    "method": "GET",
+                    "path": "/items",
+                    "expected_status": 200,
+                },
+                {
+                    "name": "undocumented success status",
+                    "method": "GET",
+                    "path": "/health",
+                    "expected_status": 201,
+                },
+            ],
+        }),
+        encoding="utf-8",
+    )
+
+    result = asyncio.run(runner._api_smoke_test_job(tmp_path, "api-tests.json"))
+
+    assert result["status"] == "failed"
+    assert "undocumented method: HTTP DELETE is not declared" in result["stderr"]
+    assert "undocumented path: path '/items' is not declared" in result["stderr"]
+    assert "undocumented success status: expected HTTP 201 is not declared" in result["stderr"]
+
+
+
+
+def test_api_smoke_test_validates_request_and_response_json_schemas(tmp_path):
+    (tmp_path / "app.py").write_text(
+        """import json
+import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+class Handler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        json.loads(self.rfile.read(length))
+        body = json.dumps({"id": "not-an-integer"}).encode()
+        self.send_response(201)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+HTTPServer(("127.0.0.1", int(os.environ["PORT"])), Handler).serve_forever()
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "openapi.json").write_text(
+        json.dumps({
+            "openapi": "3.1.0",
+            "info": {"title": "Catalog API", "version": "1.0"},
+            "paths": {
+                "/items": {
+                    "post": {
+                        "requestBody": {"$ref": "#/components/requestBodies/CreateItem"},
+                        "responses": {"201": {"$ref": "#/components/responses/Created"}},
+                    }
+                }
+            },
+            "components": {
+                "schemas": {
+                    "CreateItem": {
+                        "type": "object",
+                        "required": ["name"],
+                        "properties": {"name": {"type": "string"}},
+                    },
+                    "CreatedItem": {
+                        "type": "object",
+                        "required": ["id"],
+                        "properties": {"id": {"type": "integer"}},
+                    },
+                },
+                "requestBodies": {
+                    "CreateItem": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref": "#/components/schemas/CreateItem"}
+                            }
+                        },
+                    }
+                },
+                "responses": {
+                    "Created": {
+                        "description": "Created",
+                        "content": {
+                            "application/json": {
+                                "schema": {"$ref": "#/components/schemas/CreatedItem"}
+                            }
+                        },
+                    }
+                },
+            },
+        }),
+        encoding="utf-8",
+    )
+    (tmp_path / "api-tests.json").write_text(
+        json.dumps({
+            "runtime": "python",
+            "entrypoint": "app.py",
+            "openapi_document": "openapi.json",
+            "startup_timeout_seconds": 5,
+            "cases": [{
+                "name": "bad create item",
+                "method": "POST",
+                "path": "/items",
+                "json": {"name": 17},
+                "expected_status": 201,
+            }],
+        }),
+        encoding="utf-8",
+    )
+
+    result = asyncio.run(runner._api_smoke_test_job(tmp_path, "api-tests.json"))
+
+    assert result["status"] == "failed"
+    assert "bad create item request body at $.name" in result["stderr"]
+    assert "bad create item response body at $.id" in result["stderr"]
+    assert "OpenAPI schema validations: 1 request and 1 response" in result["stdout"]
+
+
+def test_api_smoke_test_rejects_remote_schema_references_before_starting_api(tmp_path):
+    (tmp_path / "app.py").write_text("raise RuntimeError('must not start')\n", encoding="utf-8")
+    (tmp_path / "openapi.json").write_text(
+        json.dumps({
+            "openapi": "3.1.0",
+            "info": {"title": "Remote Ref API", "version": "1.0"},
+            "paths": {
+                "/items": {
+                    "get": {
+                        "responses": {
+                            "200": {
+                                "description": "OK",
+                                "content": {
+                                    "application/json": {
+                                        "schema": {"$ref": "https://schemas.invalid/item.json"}
+                                    }
+                                },
+                            }
+                        }
+                    }
+                }
+            },
+        }),
+        encoding="utf-8",
+    )
+    (tmp_path / "api-tests.json").write_text(
+        json.dumps({
+            "runtime": "python",
+            "entrypoint": "app.py",
+            "openapi_document": "openapi.json",
+            "cases": [{"name": "remote schema", "path": "/items", "expected_status": 200}],
+        }),
+        encoding="utf-8",
+    )
+
+    result = asyncio.run(runner._api_smoke_test_job(tmp_path, "api-tests.json"))
+
+    assert result["status"] == "failed"
+    assert "external $ref values are disabled" in result["stderr"]
+    assert "must not start" not in result["stderr"]
+
+
+def test_api_smoke_test_applies_openapi_30_nullable_schema_semantics():
+    document = {
+        "openapi": "3.0.3",
+        "info": {"title": "Nullable API", "version": "1.0"},
+        "paths": {},
+    }
+    document["components"] = {
+        "schemas": {
+            "NullableText": {"type": "string", "nullable": True},
+        }
+    }
+    schema = {"type": "string", "nullable": True}
+    referenced_schema = {"$ref": "#/components/schemas/NullableText"}
+
+    assert runner._api_validate_schema_value(document, schema, None, "nullable field") == []
+    assert runner._api_validate_schema_value(document, schema, 42, "nullable field")
+    assert runner._api_validate_schema_value(
+        document, referenced_schema, None, "referenced nullable field"
+    ) == []
+    assert runner._api_validate_schema_value(
+        document, referenced_schema, 42, "referenced nullable field"
+    )
+
+
+
+def test_api_schema_validator_resolves_local_component_references_without_network():
+    document = {
+        "openapi": "3.1.0",
+        "info": {"title": "Registry API", "version": "1.0"},
+        "components": {
+            "schemas": {
+                "Envelope": {
+                    "type": "object",
+                    "required": ["item"],
+                    "properties": {"item": {"$ref": "#/components/schemas/Item"}},
+                },
+                "Item": {
+                    "type": "object",
+                    "required": ["id"],
+                    "properties": {"id": {"type": "integer"}},
+                },
+            }
+        },
+    }
+
+    assert runner._api_validate_schema_value(
+        document,
+        {"$ref": "#/components/schemas/Envelope"},
+        {"item": {"id": 7}},
+        "valid local ref",
+    ) == []
+    assert runner._api_validate_schema_value(
+        document,
+        {"$ref": "#/components/schemas/Envelope"},
+        {"item": {"id": "wrong"}},
+        "invalid local ref",
+    )
+
+

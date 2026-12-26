@@ -227,7 +227,6 @@ async def run_agent_task_preflight(
             "provider_error" if planning_error_type else "invalid_or_incomplete_plan"
         )
     task_plan = enforce_income_task_acceptance_criteria(normalized_task, task_plan)
-    task_plan = enforce_income_task_acceptance_criteria(normalized_task, task_plan)
     execution_plan = build_task_plan_record(
         task_plan,
         source="kernel_fallback" if plan_source == "kernel_fallback" else "model",
@@ -477,12 +476,27 @@ async def run_all_agents_task_preflight(
     # Keep one request path active at a time. Each agent uses its own model and
     # provider while avoiding parallel bursts against local inference services.
     for selected_agent_id in selected_agent_ids:
-        results.append(await run_agent_task_preflight(
-            session,
-            agent_id=selected_agent_id,
-            task=task,
-            llm_service=llm_service,
-        ))
+        try:
+            result = await run_agent_task_preflight(
+                session,
+                agent_id=selected_agent_id,
+                task=task,
+                llm_service=llm_service,
+            )
+        except Exception as exc:
+            # An unexpected error from one configured agent must not abort the
+            # remaining stable batch. Never copy raw exception text into output.
+            result = {
+                "status": "failed",
+                "code": "agent_task_preflight_internal_error",
+                "agent_id": selected_agent_id,
+                "error_type": exc.__class__.__name__[:100],
+                "message": (
+                    "This agent's task preflight raised an unexpected error. "
+                    "The remaining agents will still be checked; raw error details are omitted."
+                ),
+            }
+        results.append(result)
 
     passed_count = sum(result.get("status") == "passed" for result in results)
     partial_count = sum(result.get("status") == "partial" for result in results)

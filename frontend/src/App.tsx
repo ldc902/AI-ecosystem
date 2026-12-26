@@ -71,6 +71,7 @@ import {
   type AgentAutonomySchedule,
   type IncomeOpportunityLead,
   type IncomeOpportunitySummary,
+  type IncomeOpportunityListFilters,
   type IncomeOpportunityAssessmentInput,
   type IncomeOpportunityQualificationInput,
   type IncomeOpportunityPreparationInput,
@@ -90,11 +91,21 @@ import {
   type AgentRunHistoryDeleteResult,
   type IntegrationConnection,
   type IntegrationAccess,
+  type ConnectorVerificationResult,
   type MCPRegistryServer,
   type ToolAction,
   type ToolCatalogEntry,
   type WorkspaceProductSummary,
   type WorkspaceProductDetail,
+  type ProductValidationEvidence,
+  type ProductValidationEvidenceEventType,
+  type ProductValidationEvidenceInput,
+  type ProductValidationEvidenceOutcome,
+  type ProductCommercialPilot,
+  type ProductCommercialPilotInput,
+  type ProductProspectPipelineSummary,
+  type ProductProspectStage,
+  type ProductProspectStageInput,
   type WorkspaceRepositorySummary,
   type WorkspaceAssetSummary,
   type Metrics,
@@ -1143,6 +1154,7 @@ function App () {
                   providers={providers}
                   agents={agents}
                   pendingActions={pendingToolActions}
+                  ownerKeyReady={authRequired === true && Boolean(appKey.trim())}
                   onSaveProvider={saveProvider}
                   onDeleteProvider={deleteProvider}
                   onRefresh={async () => {
@@ -2555,6 +2567,22 @@ function IncomePage ({
   const [summary, setSummary] = useState<IncomeOpportunitySummary | null>(null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
+  const [loadingMoreLeads, setLoadingMoreLeads] = useState(false)
+  const [hasMoreLeads, setHasMoreLeads] = useState(false)
+  const [filters, setFilters] = useState<IncomeOpportunityListFilters>({
+    sort_by: 'last_seen',
+    sort_order: 'desc'
+  })
+  const [filterDraft, setFilterDraft] = useState({
+    search: '',
+    status: '',
+    category: '',
+    currency: '',
+    economics: '',
+    minGrossPayout: '',
+    sortBy: 'last_seen' as NonNullable<IncomeOpportunityListFilters['sort_by']>,
+    sortOrder: 'desc' as NonNullable<IncomeOpportunityListFilters['sort_order']>
+  })
   const [error, setError] = useState('')
   const [scheduleBusy, setScheduleBusy] = useState(false)
   const [scheduleError, setScheduleError] = useState('')
@@ -2571,10 +2599,11 @@ function IncomePage ({
     setError('')
     try {
       const [leadResult, summaryResult] = await Promise.all([
-        api.incomeOpportunities(),
+        api.incomeOpportunities({ ...filters, limit: 100, offset: 0 }),
         api.incomeOpportunitySummary()
       ])
       setLeads(leadResult)
+      setHasMoreLeads(leadResult.length === 100)
       setSummary(summaryResult)
     } catch (issue) {
       setError(issue instanceof Error ? issue.message : 'Could not load income opportunities.')
@@ -2582,7 +2611,68 @@ function IncomePage ({
       setLoading(false)
       setRefreshing(false)
     }
-  }, [])
+  }, [filters])
+
+  const applyIncomeFilters = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const rawMinimum = filterDraft.minGrossPayout.trim()
+    const minimum = rawMinimum ? Number(rawMinimum) : undefined
+    if (rawMinimum && (!Number.isFinite(minimum) || minimum! < 0)) {
+      setError('Minimum payout must be a valid non-negative number.')
+      return
+    }
+    const next: IncomeOpportunityListFilters = {
+      sort_by: filterDraft.sortBy,
+      sort_order: filterDraft.sortOrder
+    }
+    if (filterDraft.search.trim()) next.search = filterDraft.search.trim()
+    if (filterDraft.status) next.status = filterDraft.status
+    if (filterDraft.category.trim()) next.category = filterDraft.category.trim()
+    if (filterDraft.currency.trim()) next.currency = filterDraft.currency.trim().toUpperCase()
+    if (filterDraft.economics) next.economics_complete = filterDraft.economics === 'complete'
+    if (minimum !== undefined) next.min_gross_payout = minimum
+    setFilters(next)
+    setError('')
+  }
+
+  const resetIncomeFilters = () => {
+    setFilterDraft({
+      search: '',
+      status: '',
+      category: '',
+      currency: '',
+      economics: '',
+      minGrossPayout: '',
+      sortBy: 'last_seen',
+      sortOrder: 'desc'
+    })
+    setFilters({ sort_by: 'last_seen', sort_order: 'desc' })
+    setError('')
+  }
+
+  const loadMoreIncomeLeads = async () => {
+    if (loadingMoreLeads || !hasMoreLeads || leads.length >= 10000) return
+    setLoadingMoreLeads(true)
+    setError('')
+    try {
+      const next = await api.incomeOpportunities({
+        ...filters,
+        limit: 100,
+        offset: leads.length
+      })
+      setLeads(previous => [...previous, ...next])
+      setHasMoreLeads(next.length === 100 && leads.length + next.length < 10000)
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not load more income opportunities.')
+    } finally {
+      setLoadingMoreLeads(false)
+    }
+  }
+
+  const hasActiveIncomeFilters = Boolean(
+    filters.search || filters.status || filters.category || filters.currency ||
+    filters.economics_complete !== undefined || filters.min_gross_payout !== undefined
+  )
 
   useEffect(() => {
     void refresh()
@@ -2596,10 +2686,18 @@ function IncomePage ({
     agent.enabled && agent.query.includes('[income-discovery-scout:v1]')
   )
   const incomeScoutDescription = 'General-purpose agent assigned to read-only income opportunity discovery.'
-  const incomeScoutQuery = [
+  const previousIncomeScoutQuery = [
     '[income-discovery-scout:v1]',
     'Income opportunity discovery: find current, legitimate, verifiable paid opportunities whose eligibility, work restrictions, deliverables, and payout access can be checked from reliable sources.',
     'Prioritize remote contract work, freelance projects, paid research, AI evaluation and data work, and well-documented partner or affiliate programs.',
+    'Return a concise ranked shortlist with original source URLs, publication or closing dates, applicant eligibility, payout availability and supported payment rails, compensation, effort, fees, payment terms, and relevant risks.',
+    'Unknown details must remain unknown. Exclude expired listings, pay-to-apply schemes, and offers whose legitimacy cannot be established.',
+    'For this run, perform public-source research only. Do not apply, contact anyone, submit forms, create accounts, pay fees, purchase assets, sign contracts, or claim income.'
+  ].join(' ')
+  const incomeScoutQuery = [
+    '[income-discovery-scout:v1]',
+    'Income opportunity discovery: find current, legitimate, verifiable paid opportunities whose eligibility, work restrictions, deliverables, and payout access can be checked from reliable sources.',
+    'Prioritize international remote job openings and employment roles, remote contract work, freelance projects, paid research, AI evaluation and data work, and well-documented partner or affiliate programs.',
     'Return a concise ranked shortlist with original source URLs, publication or closing dates, applicant eligibility, payout availability and supported payment rails, compensation, effort, fees, payment terms, and relevant risks.',
     'Unknown details must remain unknown. Exclude expired listings, pay-to-apply schemes, and offers whose legitimacy cannot be established.',
     'For this run, perform public-source research only. Do not apply, contact anyone, submit forms, create accounts, pay fees, purchase assets, sign contracts, or claim income.'
@@ -2655,6 +2753,12 @@ function IncomePage ({
         query: incomeScoutQuery,
         system_prompt: incomeScoutSystemPrompt
       })
+      changed = true
+    } else if (scout.query === previousIncomeScoutQuery) {
+      // Add explicit remote-job intent to the exact prior default, activating the
+      // built-in read-only job feeds during both one-time and recurring income scans.
+      // Any customized query remains untouched.
+      scout = await api.updateAgent(scout.id, { query: incomeScoutQuery })
       changed = true
     }
     if (changed) await onChanged()
@@ -2942,7 +3046,9 @@ function IncomePage ({
           connections: [],
           operating_mode: 'unsupervised',
           allow_auto_spawn: false,
-          session_id: undefined
+          // The initial scan and all future scheduled scans share the schedule's
+          // durable workflow session and therefore its context/memory history.
+          session_id: schedule.session_id ?? undefined
         })
         firstRunMessage = 'First scan queued (' + firstRun.id.slice(0, 8) + ').'
       } catch (issue) {
@@ -3165,10 +3271,110 @@ function IncomePage ({
         <div className='panel-heading'>
           <div>
             <div className='eyebrow'>DISCOVERY QUEUE</div>
-            <h2>Latest opportunities</h2>
+            <h2>Income opportunity backlog</h2>
           </div>
-          <span className='muted-count'>{leads.length} shown</span>
+          <span className='muted-count'>{leads.length} loaded</span>
         </div>
+        <form className='income-queue-filters' onSubmit={applyIncomeFilters}>
+          <div className='income-queue-filter-grid'>
+            <label>
+              Search evidence
+              <input
+                type='search'
+                maxLength={160}
+                value={filterDraft.search}
+                onChange={event => setFilterDraft(previous => ({ ...previous, search: event.target.value }))}
+                placeholder='Title, source, or evidence text'
+              />
+            </label>
+            <label>
+              Lifecycle status
+              <select
+                value={filterDraft.status}
+                onChange={event => setFilterDraft(previous => ({ ...previous, status: event.target.value }))}
+              >
+                <option value=''>All statuses</option>
+                {['discovered', 'assessed', 'eligible', 'prepared', 'approval_required', 'applied', 'accepted', 'in_progress', 'completed', 'approved_for_payment', 'received', 'reconciled', 'rejected', 'expired', 'withdrawn'].map(status => (
+                  <option value={status} key={status}>{status.replaceAll('_', ' ')}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Category
+              <input
+                type='text'
+                maxLength={80}
+                value={filterDraft.category}
+                onChange={event => setFilterDraft(previous => ({ ...previous, category: event.target.value }))}
+                placeholder='Exact category'
+              />
+            </label>
+            <label>
+              Payout currency
+              <input
+                type='text'
+                maxLength={8}
+                value={filterDraft.currency}
+                onChange={event => setFilterDraft(previous => ({ ...previous, currency: event.target.value.toUpperCase() }))}
+                placeholder='USD'
+              />
+            </label>
+            <label>
+              Disclosed economics
+              <select
+                value={filterDraft.economics}
+                onChange={event => setFilterDraft(previous => ({ ...previous, economics: event.target.value }))}
+              >
+                <option value=''>Any completeness</option>
+                <option value='complete'>Complete payout, hours and currency</option>
+                <option value='incomplete'>Missing one or more values</option>
+              </select>
+            </label>
+            <label>
+              Minimum advertised payout
+              <input
+                type='number'
+                min='0'
+                step='any'
+                value={filterDraft.minGrossPayout}
+                onChange={event => setFilterDraft(previous => ({ ...previous, minGrossPayout: event.target.value }))}
+                placeholder='No minimum'
+              />
+            </label>
+            <label>
+              Sort by
+              <select
+                value={filterDraft.sortBy}
+                onChange={event => setFilterDraft(previous => ({ ...previous, sortBy: event.target.value as NonNullable<IncomeOpportunityListFilters['sort_by']> }))}
+              >
+                <option value='last_seen'>Recently seen</option>
+                <option value='discovered'>Recently discovered</option>
+                <option value='gross_payout'>Advertised payout</option>
+                <option value='name'>Opportunity name</option>
+              </select>
+            </label>
+            <label>
+              Sort order
+              <select
+                value={filterDraft.sortOrder}
+                onChange={event => setFilterDraft(previous => ({ ...previous, sortOrder: event.target.value as NonNullable<IncomeOpportunityListFilters['sort_order']> }))}
+              >
+                <option value='desc'>Descending</option>
+                <option value='asc'>Ascending</option>
+              </select>
+            </label>
+          </div>
+          <div className='income-queue-filter-actions'>
+            <button className='button button-primary button-small' type='submit' disabled={refreshing}>
+              {refreshing ? <LoaderCircle className='spin' size={13} /> : <Search size={13} />}
+              Apply filters
+            </button>
+            <button className='button button-secondary button-small' type='button' onClick={resetIncomeFilters} disabled={refreshing}>
+              Clear filters
+            </button>
+            {hasActiveIncomeFilters && <span>Filtered results · opportunity counts above remain workspace-wide totals.</span>}
+          </div>
+        </form>
         {loading ? (
           <div className='loading-state income-loading'>
             <LoaderCircle className='spin' size={22} />
@@ -3177,13 +3383,13 @@ function IncomePage ({
         ) : leads.length === 0 ? (
           <Empty
             icon={<Wallet size={22} />}
-            title='No opportunities saved yet'
-            detail='Run an income-discovery workflow with enabled research agents. Public evidence will be saved here for assessment.'
-            action={
-              <button className='button button-primary button-small' onClick={() => onNavigate('workflow')}>
-                Open agent workflow
-              </button>
-            }
+            title={hasActiveIncomeFilters ? 'No matching opportunities' : 'No opportunities saved yet'}
+            detail={hasActiveIncomeFilters
+              ? 'No saved leads match these filters. Clear the filters or broaden your search.'
+              : 'Run an income-discovery workflow with enabled research agents. Public evidence will be saved here for assessment.'}
+            action={hasActiveIncomeFilters
+              ? <button className='button button-secondary button-small' onClick={resetIncomeFilters}>Clear filters</button>
+              : <button className='button button-primary button-small' onClick={() => onNavigate('workflow')}>Open agent workflow</button>}
           />
         ) : (
           <div className='income-lead-list'>
@@ -3407,6 +3613,19 @@ function IncomePage ({
                 </div>
               </article>
             ))}
+          </div>
+        )}
+        {!loading && hasMoreLeads && (
+          <div className='income-queue-load-more'>
+            <button
+              className='button button-secondary button-small'
+              type='button'
+              onClick={() => void loadMoreIncomeLeads()}
+              disabled={loadingMoreLeads}
+            >
+              {loadingMoreLeads ? <LoaderCircle className='spin' size={13} /> : <Plus size={13} />}
+              {loadingMoreLeads ? 'Loading more…' : 'Load next 100 opportunities'}
+            </button>
           </div>
         )}
       </div>
@@ -6410,6 +6629,7 @@ function IntegrationPermissionEditor ({
   )
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
 
   useEffect(() => {
     setAllowedOperations(access?.allowed_operations ?? integration.operation_ids)
@@ -6470,6 +6690,7 @@ function IntegrationPermissionEditor ({
     event.preventDefault()
     setSaving(true)
     setError('')
+    setNotice('')
     try {
       await api.setIntegrationAccess(integration.id, agent.id, {
         allowed_operations: allowedOperations,
@@ -6479,6 +6700,32 @@ function IntegrationPermissionEditor ({
       await onSaved()
     } catch (issue) {
       setError(issue instanceof Error ? issue.message : 'Could not save agent permissions.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const revokeAllAccess = async () => {
+    const confirmed = window.confirm(
+      `Revoke every ${integration.name} permission for ${agent.name}? Pending connector approvals will be cancelled. Requests already in progress may finish.`
+    )
+    if (!confirmed) return
+
+    setSaving(true)
+    setError('')
+    setNotice('')
+    try {
+      await api.setIntegrationAccess(integration.id, agent.id, {
+        allowed_operations: [],
+        allowed_write_operations: [],
+        allow_write: false,
+      })
+      setAllowedOperations([])
+      setAllowedWriteOperations([])
+      setNotice(`All ${integration.name} permissions were revoked for ${agent.name}. Pending approvals were cancelled; requests already in progress may finish.`)
+      await onSaved()
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not revoke agent access.')
     } finally {
       setSaving(false)
     }
@@ -6536,12 +6783,23 @@ function IntegrationPermissionEditor ({
             )
           })}
         </div>
-        {error && <div className='inline-error'>{error}</div>}
+        {error && <div className='inline-error' role='alert'>{error}</div>}
+        {notice && <p className='integration-permission-intro' role='status'>{notice}</p>}
         <div className='integration-permission-footer'>
           <small>Changes apply only to {agent.name} and this service.</small>
-          <button type='submit' className='button button-primary button-small' disabled={saving}>
-            {saving ? 'Saving…' : 'Save permissions'}
-          </button>
+          <div className='integration-permission-actions'>
+            <button
+              type='button'
+              className='button button-danger button-small'
+              disabled={saving || (allowedOperations.length === 0 && allowedWriteOperations.length === 0)}
+              onClick={revokeAllAccess}
+            >
+              {saving ? 'Saving…' : 'Revoke all access'}
+            </button>
+            <button type='submit' className='button button-primary button-small' disabled={saving}>
+              {saving ? 'Saving…' : 'Save permissions'}
+            </button>
+          </div>
         </div>
       </form>
     </details>
@@ -6674,6 +6932,171 @@ function getNativeServiceKind (integration: IntegrationConnection): 'github' | '
     return 'google'
   if (integration.connector_type === 'oauth') return 'oauth'
   return null
+}
+
+
+function ConnectorVerificationPanel ({
+  integration,
+  agents,
+  ownerKeyReady
+}: {
+  integration: IntegrationConnection
+  agents: Agent[]
+  ownerKeyReady: boolean
+}) {
+  const isOpenApi = integration.connector_type === 'openapi'
+  const [agentId, setAgentId] = useState('')
+  const [operationId, setOperationId] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [result, setResult] = useState<ConnectorVerificationResult | null>(null)
+
+  const eligibleAgents = useMemo(() => {
+    const readIds = integration.operations
+      .filter(operation => operation.permission === 'read' && (!isOpenApi || operation.method.toUpperCase() === 'GET'))
+      .map(operation => operation.operation_id)
+    return agents.filter(agent => {
+      if (!agent.enabled) return false
+      const access = integration.accesses.find(item => item.agent_id === agent.id)
+      if (!access) return false
+      const grants = new Set(access.allowed_operations || [])
+      return readIds.some(id => grants.has('*') || grants.has(id))
+    })
+  }, [agents, integration, isOpenApi])
+
+  useEffect(() => {
+    if (!eligibleAgents.some(agent => agent.id === agentId)) {
+      setAgentId(eligibleAgents[0]?.id || '')
+      setOperationId('')
+      setResult(null)
+    }
+  }, [eligibleAgents, agentId])
+
+  const selectedAccess = integration.accesses.find(item => item.agent_id === agentId)
+  const grantedIds = new Set(selectedAccess?.allowed_operations || [])
+  const selectableOperations = integration.read_operations.filter(operation =>
+    grantedIds.has('*') || grantedIds.has(operation.operation_id)
+  )
+
+  const verify = async () => {
+    if (!agentId) {
+      setError('Select an enabled agent that already has a read permission for this connector.')
+      return
+    }
+    if (isOpenApi && !operationId) {
+      setError('Select one GET operation to verify. The operation must not require input parameters.')
+      return
+    }
+    setBusy(true)
+    setError('')
+    setResult(null)
+    try {
+      const response = await api.verifyIntegration(integration.id, {
+        agent_id: agentId,
+        ...(isOpenApi ? { operation_id: operationId } : {})
+      })
+      setResult(response)
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Connector verification could not be completed.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <section className='connector-verification' aria-label={'Verify ' + integration.name + ' connector'}>
+      <div className='connector-verification-heading'>
+        <div>
+          <strong><ShieldCheck size={14} /> Verify live read access</strong>
+          <small>Owner-invoked check · existing agent permissions only</small>
+        </div>
+        <span className='connector-verification-readonly'>Read-only</span>
+      </div>
+      {!integration.enabled ? (
+        <small className='connector-verification-hint'>Enable this connector before verifying it.</small>
+      ) : !ownerKeyReady ? (
+        <small className='connector-verification-hint'>Configure the server application owner key and unlock the workspace before running a remote check.</small>
+      ) : eligibleAgents.length === 0 ? (
+        <small className='connector-verification-hint'>No enabled agent currently has a saved read grant for this connector. Verification will not add permissions.</small>
+      ) : (
+        <>
+          <div className='connector-verification-controls'>
+            <label>
+              <span>AGENT</span>
+              <select
+                value={agentId}
+                onChange={event => {
+                  setAgentId(event.target.value)
+                  setOperationId('')
+                  setResult(null)
+                  setError('')
+                }}
+                disabled={busy}
+              >
+                {eligibleAgents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+              </select>
+            </label>
+            {isOpenApi && (
+              <label>
+                <span>GET OPERATION</span>
+                <select
+                  value={operationId}
+                  onChange={event => {
+                    setOperationId(event.target.value)
+                    setResult(null)
+                    setError('')
+                  }}
+                  disabled={busy}
+                >
+                  <option value=''>Choose a read operation…</option>
+                  {selectableOperations.map(operation => (
+                    <option key={operation.operation_id} value={operation.operation_id}>
+                      {operation.operation_id} · {operation.path}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <button
+              type='button'
+              className='button button-secondary button-small'
+              onClick={() => void verify()}
+              disabled={busy || !integration.enabled || !ownerKeyReady || !agentId || (isOpenApi && !operationId)}
+            >
+              {busy ? <LoaderCircle className='spin' size={14} /> : <ShieldCheck size={14} />}
+              {busy ? 'Checking…' : 'Verify connection'}
+            </button>
+          </div>
+          {isOpenApi && <small className='connector-verification-hint'>The selected GET must not require path/query values or a request body. No arguments or response data are sent to the UI.</small>}
+        </>
+      )}
+      {error && <small className='inline-error' role='alert'>{error}</small>}
+      {result && (
+        <div className={'connector-verification-result ' + result.status} role='status' aria-live='polite'>
+          <div className='connector-verification-result-title'>
+            <strong>{result.status === 'verified' ? 'Remote check passed' : result.status === 'partial' ? 'Partially verified' : result.status === 'blocked' ? 'Verification blocked' : 'Remote check failed'}</strong>
+            <code>{result.code}</code>
+          </div>
+          <p>{result.message}</p>
+          {result.checked_operations && result.checked_operations.length > 0 && (
+            <small>Checked: {result.checked_operations.join(', ')}</small>
+          )}
+          {result.http_status !== undefined && <small>HTTP status: {result.http_status}</small>}
+          {result.http_statuses && (
+            <small>{Object.entries(result.http_statuses).map(([service, status]) => service + ': ' + status).join(' · ')}</small>
+          )}
+          {result.missing_scopes && result.missing_scopes.length > 0 && (
+            <small>Missing OAuth scopes: {result.missing_scopes.join(', ')}</small>
+          )}
+          {result.connector_type === 'mcp' && result.matching_read_tool_count !== undefined && (
+            <small>{result.matching_read_tool_count} of {result.granted_read_tool_count ?? 0} granted read tools matched the remote inventory.</small>
+          )}
+          <small>Checked {new Date(result.checked_at).toLocaleString()} · {result.duration_ms} ms{result.token_refreshed ? ' · access token refreshed' : ''}</small>
+          <small>External writes: none · MCP tool calls: {result.mcp_tool_calls_executed} · response data returned: no</small>
+        </div>
+      )}
+    </section>
+  )
 }
 
 function MCPRegistryConnectCard ({
@@ -6947,6 +7370,7 @@ function IntegrationsPage ({
   providers,
   agents,
   pendingActions,
+  ownerKeyReady,
   onRefresh,
   onSaveProvider,
   onDeleteProvider
@@ -6955,6 +7379,7 @@ function IntegrationsPage ({
   providers: Provider[]
   agents: Agent[]
   pendingActions: ToolAction[]
+  ownerKeyReady: boolean
   onRefresh: () => Promise<void>
   onSaveProvider: (id: string, body: { api_base: string | null; api_key?: string; enabled: boolean }) => Promise<void>
   onDeleteProvider: (id: string) => Promise<void>
@@ -7211,6 +7636,13 @@ function IntegrationsPage ({
                     <code key={operation}>{operation}</code>
                   ))}</div>
                 </details>
+                {(integration.connector_type === 'mcp' || integration.connector_type === 'openapi' || oauthService === 'github' || oauthService === 'google') && (
+                  <ConnectorVerificationPanel
+                    integration={integration}
+                    agents={agents}
+                    ownerKeyReady={ownerKeyReady}
+                  />
+                )}
                 <details className='autonomous-service-agents tool-agent-access'>
                   <summary><small>Agent access</small></summary>
                   <div>
@@ -8239,6 +8671,767 @@ function WorkspaceResourceIcon({ kind, size = 15 }: { kind: WorkspaceResourceKin
   if (kind === 'audio') return <FileAudio size={size} />
   if (kind === 'documents') return <FileText size={size} />
   return <Package size={size} />
+}
+
+
+function localDateTimeInputValue () {
+  const value = new Date()
+  value.setMinutes(value.getMinutes() - value.getTimezoneOffset())
+  return value.toISOString().slice(0, 16)
+}
+
+function ProductValidationPanel ({ product }: { product: WorkspaceProductDetail }) {
+  const goToMarketPlans = useMemo(() => {
+    return Object.entries(product.files ?? {}).flatMap(([path, content]) => {
+      const match = path.match(/^go-to-market\/plans\/([a-f0-9]{16})\/channel-experiments\.json$/)
+      if (!match || typeof content !== 'string') return []
+      try {
+        const parsed = JSON.parse(content) as {
+          plan_id?: string
+          product_id?: string
+          channels?: Array<{ channel_id?: string }>
+        }
+        if (parsed.plan_id !== match[1] || parsed.product_id !== product.id || !Array.isArray(parsed.channels)) return []
+        const channelIds = [...new Set(parsed.channels
+          .map(channel => String(channel.channel_id ?? ''))
+          .filter(Boolean))]
+        return [{ id: match[1], channels: channelIds }]
+      } catch {
+        return []
+      }
+    })
+  }, [product.files, product.id])
+  const [selectedPlanId, setSelectedPlanId] = useState(goToMarketPlans[0]?.id ?? '')
+  const [pipeline, setPipeline] = useState<ProductProspectPipelineSummary | null>(null)
+  const [prospectDraft, setProspectDraft] = useState({
+    prospect_reference: 'prospect-001',
+    stage: 'identified' as Exclude<ProductProspectStage, 'paid_pilot_accepted'>,
+    channel_id: goToMarketPlans[0]?.channels[0] ?? '',
+    buyer_segment: '',
+    observed_at: localDateTimeInputValue(),
+    evidence_note: '',
+    evidence_url: '',
+    owner_confirmed: false
+  })
+  const [events, setEvents] = useState<ProductValidationEvidence[]>([])
+  const [pilots, setPilots] = useState<ProductCommercialPilot[]>([])
+  const [pilotDraft, setPilotDraft] = useState({
+    agreement_reference: '',
+    title: '',
+    buyer_segment: '',
+    scope_of_work: '',
+    amount: '',
+    currency: 'USD',
+    payment_terms: '',
+    milestones: '',
+    accepted_at: localDateTimeInputValue(),
+    evidence_note: '',
+    evidence_url: '',
+    prospect_reference: '',
+    owner_confirmed: false
+  })
+  const [loading, setLoading] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  useEffect(() => {
+    if (goToMarketPlans.some(plan => plan.id === selectedPlanId)) return
+    const nextPlan = goToMarketPlans[0]
+    setSelectedPlanId(nextPlan?.id ?? '')
+    setPipeline(null)
+    setProspectDraft(current => ({
+      ...current,
+      channel_id: nextPlan?.channels[0] ?? ''
+    }))
+  }, [goToMarketPlans, selectedPlanId])
+
+  const selectedPlan = goToMarketPlans.find(plan => plan.id === selectedPlanId) ?? null
+  const formatCurrencyTotals = (values: Record<string, string>) =>
+    Object.entries(values).map(([currency, amount]) => currency + ' ' + amount).join(' · ') || '—'
+  const proposalStageProspects = (pipeline?.latest_prospects ?? [])
+    .filter(item => item.latest_stage === 'proposal_sent')
+  const selectedPilotProspect = proposalStageProspects.find(
+    item => item.prospect_reference === pilotDraft.prospect_reference
+  )
+
+  const [draft, setDraft] = useState({
+    event_type: 'problem_interview' as ProductValidationEvidenceEventType,
+    outcome: 'inconclusive' as ProductValidationEvidenceOutcome,
+    buyer_segment: '',
+    buyer_count: '1',
+    evidence_note: '',
+    evidence_url: '',
+    occurred_at: '',
+    owner_confirmed: false
+  })
+
+  const reload = useCallback(async () => {
+    setLoading(true)
+    setError('')
+    try {
+      const [validationEvents, commercialPilots, prospectPipeline] = await Promise.all([
+        api.productValidationEvidence(product.id),
+        product.created_by_agent_id
+          ? api.productCommercialPilots(product.id)
+          : Promise.resolve([]),
+        product.created_by_agent_id && selectedPlanId
+          ? api.productProspectPipeline(product.id, selectedPlanId)
+          : Promise.resolve(null)
+      ])
+      setEvents(validationEvents)
+      setPilots(commercialPilots)
+      setPipeline(prospectPipeline)
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not load validation evidence.')
+    } finally {
+      setLoading(false)
+    }
+  }, [product.id, selectedPlanId])
+
+  useEffect(() => {
+    void reload()
+  }, [reload])
+
+  const eventLabels: Record<ProductValidationEvidenceEventType, string> = {
+    problem_interview: 'Problem interview',
+    prototype_demo: 'Prototype demonstration',
+    pricing_feedback: 'Pricing feedback',
+    pilot_interest: 'Pilot interest',
+    pilot_proposal: 'Pilot proposal',
+    delivery_feedback: 'Delivery feedback'
+  }
+
+  const outcomeLabels: Record<ProductValidationEvidenceOutcome, string> = {
+    positive: 'Positive signal',
+    neutral: 'Neutral',
+    negative: 'Negative signal',
+    inconclusive: 'Inconclusive'
+  }
+
+  const positiveCount = events.filter(item => item.outcome === 'positive').length
+  const negativeCount = events.filter(item => item.outcome === 'negative').length
+  const representedBuyers = events.reduce((total, item) => total + item.buyer_count, 0)
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!product.created_by_agent_id || !draft.owner_confirmed) return
+    setSaving(true)
+    setError('')
+    setNotice('')
+    try {
+      const payload: ProductValidationEvidenceInput = {
+        event_type: draft.event_type,
+        outcome: draft.outcome,
+        buyer_segment: draft.buyer_segment.trim(),
+        buyer_count: Number(draft.buyer_count),
+        evidence_note: draft.evidence_note.trim(),
+        evidence_url: draft.evidence_url.trim() || null,
+        occurred_at: draft.occurred_at
+          ? new Date(draft.occurred_at).toISOString()
+          : null,
+        owner_confirmed: true
+      }
+      await api.recordProductValidationEvidence(product.id, payload)
+      setDraft({
+        event_type: 'problem_interview',
+        outcome: 'inconclusive',
+        buyer_segment: '',
+        buyer_count: '1',
+        evidence_note: '',
+        evidence_url: '',
+        occurred_at: '',
+        owner_confirmed: false
+      })
+      setNotice('Observation added to the append-only product evidence log.')
+      await reload()
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not save the validation observation.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const submitProspectStage = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!product.created_by_agent_id || !selectedPlanId || !prospectDraft.owner_confirmed) return
+    if (!selectedPlan?.channels.includes(prospectDraft.channel_id)) {
+      setError('Choose a channel contained in the selected private go-to-market plan.')
+      return
+    }
+    setSaving(true)
+    setError('')
+    setNotice('')
+    try {
+      const observedAt = new Date(prospectDraft.observed_at)
+      if (!Number.isFinite(observedAt.getTime())) throw new Error('Enter a valid prospect observation time.')
+      const reference = prospectDraft.prospect_reference.trim().toLowerCase()
+      const payload: ProductProspectStageInput = {
+        plan_id: selectedPlanId,
+        prospect_reference: reference,
+        event_reference: reference + '-' + prospectDraft.stage + '-' + Date.now().toString(36),
+        channel_id: prospectDraft.channel_id,
+        stage: prospectDraft.stage,
+        buyer_segment: prospectDraft.buyer_segment.trim(),
+        observed_at: observedAt.toISOString(),
+        evidence_note: prospectDraft.evidence_note.trim(),
+        evidence_url: prospectDraft.evidence_url.trim() || null,
+        owner_confirmed: true
+      }
+      await api.recordProductProspectStage(product.id, payload)
+      setProspectDraft(current => ({
+        ...current,
+        prospect_reference: '',
+        stage: 'identified',
+        buyer_segment: '',
+        observed_at: localDateTimeInputValue(),
+        evidence_note: '',
+        evidence_url: '',
+        owner_confirmed: false
+      }))
+      setNotice('Anonymised prospect stage added to the append-only pipeline. No buyer was contacted and no proposal was sent.')
+      await reload()
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not record the prospect stage.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const submitCommercialPilot = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    if (!product.created_by_agent_id || !pilotDraft.owner_confirmed) return
+    setSaving(true)
+    setError('')
+    setNotice('')
+    try {
+      const acceptedAt = new Date(pilotDraft.accepted_at)
+      if (!Number.isFinite(acceptedAt.getTime())) throw new Error('Enter a valid agreement acceptance time.')
+      const payload: ProductCommercialPilotInput = {
+        agreement_reference: pilotDraft.agreement_reference.trim(),
+        title: pilotDraft.title.trim(),
+        buyer_segment: pilotDraft.buyer_segment.trim(),
+        scope_of_work: pilotDraft.scope_of_work.trim(),
+        amount: pilotDraft.amount.trim(),
+        currency: pilotDraft.currency.trim().toUpperCase(),
+        payment_terms: pilotDraft.payment_terms.trim(),
+        milestones: pilotDraft.milestones.split(/\r?\n/).map(item => item.trim()).filter(Boolean),
+        accepted_at: acceptedAt.toISOString(),
+        evidence_note: pilotDraft.evidence_note.trim(),
+        evidence_url: pilotDraft.evidence_url.trim() || null,
+        ...(pilotDraft.prospect_reference && selectedPilotProspect && selectedPlanId
+          ? {
+              prospect_reference: pilotDraft.prospect_reference,
+              source_plan_id: selectedPlanId,
+              source_channel_id: selectedPilotProspect.channel_id
+            }
+          : {}),
+        owner_confirmed: true
+      }
+      if (pilotDraft.prospect_reference && !selectedPilotProspect) {
+        throw new Error('Select a current proposal-stage prospect from this plan, or clear the prospect link.')
+      }
+      const saved = await api.createProductCommercialPilot(product.id, payload)
+      setPilotDraft({
+        agreement_reference: '',
+        title: '',
+        buyer_segment: '',
+        scope_of_work: '',
+        amount: '',
+        currency: 'USD',
+        payment_terms: '',
+        milestones: '',
+        accepted_at: localDateTimeInputValue(),
+        evidence_note: '',
+        evidence_url: '',
+        prospect_reference: '',
+        owner_confirmed: false
+      })
+      setNotice('Accepted paid pilot recorded. Find income workflow ' + saved.income_opportunity_id + ' in the Income workspace to continue delivery and invoicing; no cash receipt was recorded.')
+      await reload()
+    } catch (issue) {
+      setError(issue instanceof Error ? issue.message : 'Could not record the accepted paid pilot.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <section className='product-validation-panel' aria-label='Buyer validation evidence'>
+      <div className='product-validation-heading'>
+        <div>
+          <div className='eyebrow'>BUSINESS VALIDATION</div>
+          <h3>Buyer evidence log</h3>
+          <p>Record actual, anonymised observations about this saved product or service prototype.</p>
+        </div>
+        <button type='button' className='button button-secondary button-small' disabled={loading} onClick={() => void reload()}>
+          {loading ? 'Refreshing…' : 'Refresh evidence'}
+        </button>
+      </div>
+
+      <div className='product-validation-stats'>
+        <div><strong>{events.length}</strong><span>Observations</span></div>
+        <div><strong>{positiveCount}</strong><span>Positive signals</span></div>
+        <div><strong>{negativeCount}</strong><span>Negative signals</span></div>
+        <div><strong>{representedBuyers}</strong><span>Buyer-reports represented</span></div>
+      </div>
+      <p className='product-validation-disclaimer'>
+        These are owner-attested records, not independently verified demand, a contract, a sale or revenue.
+        Counts are recorded observations, not unique verified customers.
+      </p>
+
+      {product.created_by_agent_id ? (
+        <form className='product-validation-form' onSubmit={event => void submit(event)}>
+          <div className='product-validation-form-heading'>
+            <strong>Add a validation observation</strong>
+            <span>Do not enter buyer names, email addresses, phone numbers or confidential customer data.</span>
+          </div>
+          <div className='product-validation-fields'>
+            <label>
+              <span>Observation type</span>
+              <select
+                value={draft.event_type}
+                onChange={event => setDraft(current => ({ ...current, event_type: event.target.value as ProductValidationEvidenceEventType }))}
+              >
+                {Object.entries(eventLabels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+              </select>
+            </label>
+            <label>
+              <span>Outcome</span>
+              <select
+                value={draft.outcome}
+                onChange={event => setDraft(current => ({ ...current, outcome: event.target.value as ProductValidationEvidenceOutcome }))}
+              >
+                {Object.entries(outcomeLabels).map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+              </select>
+            </label>
+            <label>
+              <span>Buyer segment</span>
+              <input
+                required
+                minLength={2}
+                maxLength={200}
+                value={draft.buyer_segment}
+                placeholder='e.g. Small operations teams'
+                onChange={event => setDraft(current => ({ ...current, buyer_segment: event.target.value }))}
+              />
+            </label>
+            <label>
+              <span>Number represented</span>
+              <input
+                required
+                type='number'
+                min={1}
+                max={1000}
+                step={1}
+                value={draft.buyer_count}
+                onChange={event => setDraft(current => ({ ...current, buyer_count: event.target.value }))}
+              />
+            </label>
+            <label>
+              <span>Observation date (optional)</span>
+              <input
+                type='datetime-local'
+                value={draft.occurred_at}
+                onChange={event => setDraft(current => ({ ...current, occurred_at: event.target.value }))}
+              />
+            </label>
+            <label>
+              <span>Public evidence link (optional)</span>
+              <input
+                type='url'
+                placeholder='https://…'
+                value={draft.evidence_url}
+                onChange={event => setDraft(current => ({ ...current, evidence_url: event.target.value }))}
+              />
+            </label>
+          </div>
+          <label className='product-validation-note'>
+            <span>What was observed?</span>
+            <textarea
+              required
+              minLength={20}
+              maxLength={2000}
+              rows={3}
+              value={draft.evidence_note}
+              placeholder='Summarise the actual feedback, what was tested, and any important limitations.'
+              onChange={event => setDraft(current => ({ ...current, evidence_note: event.target.value }))}
+            />
+          </label>
+          <label className='product-validation-confirm'>
+            <input
+              type='checkbox'
+              checked={draft.owner_confirmed}
+              onChange={event => setDraft(current => ({ ...current, owner_confirmed: event.target.checked }))}
+            />
+            <span>I confirm this is a truthful summary of evidence I reviewed.</span>
+          </label>
+          <div className='product-validation-actions'>
+            <button className='button button-primary button-small' type='submit' disabled={saving || !draft.owner_confirmed}>
+              {saving ? 'Saving observation…' : 'Add to evidence log'}
+            </button>
+            <span>Saving a record does not contact buyers or change payment status.</span>
+          </div>
+        </form>
+      ) : (
+        <div className='product-validation-empty'>
+          This product is not assigned to an agent's private workspace, so validation evidence cannot be attached.
+        </div>
+      )}
+
+      {error && <div className='product-validation-message error'>{error}</div>}
+      {notice && <div className='product-validation-message'>{notice}</div>}
+      <div className='product-validation-events'>
+        <strong>Recorded observations</strong>
+        {loading && !events.length ? (
+          <p>Loading evidence…</p>
+        ) : events.length ? (
+          events.map(item => (
+            <article className='product-validation-event' key={item.id}>
+              <div className='product-validation-event-meta'>
+                <strong>{eventLabels[item.event_type]}</strong>
+                <span className={'product-validation-outcome outcome-' + item.outcome}>{outcomeLabels[item.outcome]}</span>
+                <time dateTime={item.occurred_at}>{new Date(item.occurred_at).toLocaleString()}</time>
+              </div>
+              <div className='product-validation-event-segment'>
+                {item.buyer_segment} · {item.buyer_count} represented
+              </div>
+              <p>{item.evidence_note}</p>
+              {item.evidence_url && (
+                <a href={item.evidence_url} target='_blank' rel='noreferrer'>Open public evidence source</a>
+              )}
+              <small>Owner-attested · logged {new Date(item.recorded_at).toLocaleString()}</small>
+            </article>
+          ))
+        ) : (
+          <p>No buyer-validation observations have been recorded for this product.</p>
+        )}
+      </div>
+
+      <div className='product-validation-events product-prospect-pipeline'>
+        <div className='product-validation-heading'>
+          <div>
+            <strong>Prospect conversion pipeline</strong>
+            <p>Track anonymised, owner-confirmed stages against experiments in this product's private go-to-market plans.</p>
+          </div>
+          <button type='button' className='button button-secondary button-small' disabled={loading || !selectedPlanId} onClick={() => void reload()}>
+            Refresh pipeline
+          </button>
+        </div>
+        {goToMarketPlans.length ? (
+          <>
+            <label className='product-prospect-plan-select'>
+              <span>Go-to-market plan</span>
+              <select
+                value={selectedPlanId}
+                onChange={event => {
+                  const plan = goToMarketPlans.find(item => item.id === event.target.value)
+                  setSelectedPlanId(event.target.value)
+                  setProspectDraft(current => ({ ...current, channel_id: plan?.channels[0] ?? '' }))
+                  setPilotDraft(current => ({ ...current, prospect_reference: '' }))
+                }}
+              >
+                {goToMarketPlans.map(plan => <option value={plan.id} key={plan.id}>{plan.id}</option>)}
+              </select>
+            </label>
+            {pipeline ? (
+              <>
+                <div className='product-validation-stats product-prospect-stats'>
+                  <div><strong>{pipeline.funnel_progression_counts.identified ?? 0}</strong><span>Identified</span></div>
+                  <div><strong>{pipeline.funnel_progression_counts.qualified ?? 0}</strong><span>Qualified</span></div>
+                  <div><strong>{pipeline.funnel_progression_counts.proposal_sent ?? 0}</strong><span>Proposal stage</span></div>
+                  <div><strong>{pipeline.paid_pilot_count}</strong><span>Accepted pilots</span></div>
+                </div>
+                <div className='product-prospect-value-grid'>
+                  <div><span>Contract value</span><strong>{Object.entries(pipeline.contract_value_by_currency).map(([currency, amount]) => currency + ' ' + amount).join(' · ') || '—'}</strong></div>
+                  <div><span>Invoice value</span><strong>{Object.entries(pipeline.invoice_value_by_currency).map(([currency, amount]) => currency + ' ' + amount).join(' · ') || '—'}</strong></div>
+                  <div><span>Verified received cash</span><strong>{Object.entries(pipeline.verified_received_cash_by_currency).map(([currency, amount]) => currency + ' ' + amount).join(' · ') || '—'}</strong></div>
+                </div>
+                <p className='product-validation-disclaimer'>
+                  {pipeline.summary_status === 'partial' ? 'This is a partial pipeline history. Increase the API page limit to inspect all events. ' : ''}
+                  Prospect references are anonymised records, not verified unique people. Contracts and invoices are not cash.
+                  Only current, signature-verified received ledger entries count as verified receipts.
+                </p>
+                <div className='product-prospect-channel-list'>
+                  <strong>Channel conversion</strong>
+                  {pipeline.channel_funnels.length ? pipeline.channel_funnels.map(item => (
+                    <div className='product-prospect-channel-row' key={item.channel_id}>
+                      <strong>{item.channel_id.replace(/_/g, ' ')}</strong>
+                      <span>{item.prospect_records} records</span>
+                      <span>Qualified {item.conversion_rates.identified_to_qualified === null ? '—' : Math.round(item.conversion_rates.identified_to_qualified * 100) + '%'}</span>
+                      <span>Proposal {item.conversion_rates.qualified_to_proposal_sent === null ? '—' : Math.round(item.conversion_rates.qualified_to_proposal_sent * 100) + '%'}</span>
+                      <span>Pilot {item.conversion_rates.proposal_sent_to_paid_pilot === null ? '—' : Math.round(item.conversion_rates.proposal_sent_to_paid_pilot * 100) + '%'}</span>
+                    </div>
+                  )) : <p>No prospect stages have been recorded for this plan.</p>}
+                </div>
+                <div className='product-prospect-economics'>
+                  <div>
+                    <strong>Acquisition spend and commercial outcomes by channel</strong>
+                    <p>Latest cumulative owner-reported spend is shown beside contract, issued-invoice and reconciled-cash outcomes attributed to the recorded source channel.</p>
+                  </div>
+                  {pipeline.channel_economics.length ? pipeline.channel_economics.map(item => {
+                    const performance = item.performance_snapshot
+                    const spend = performance?.owner_reported_spend
+                    const spendText = spend && spend.amount !== null && spend.currency
+                      ? spend.currency + ' ' + spend.amount
+                      : '—'
+                    const qualifiedLeads = performance?.cumulative_metrics.qualified_leads
+                    return (
+                      <article className='product-prospect-economics-row' key={item.channel_id}>
+                        <div className='product-prospect-economics-title'>
+                          <strong>{item.channel_id.replace(/_/g, ' ')}</strong>
+                          <span>{item.prospect_record_count} prospect records · {item.accepted_paid_pilot_count} accepted pilots</span>
+                        </div>
+                        <div><span>Latest cumulative spend</span><strong>{spendText}</strong></div>
+                        <div><span>Qualified leads</span><strong>{qualifiedLeads === null || qualifiedLeads === undefined ? '—' : qualifiedLeads}</strong></div>
+                        <div><span>Cost per qualified lead</span><strong>
+                          {spend && spend.cost_per_qualified_lead !== null && spend.currency
+                            ? spend.currency + ' ' + spend.cost_per_qualified_lead
+                            : '—'}
+                        </strong></div>
+                        <div><span>Contract value</span><strong>{formatCurrencyTotals(item.contract_value_by_currency)}</strong></div>
+                        <div><span>Issued invoice value</span><strong>{formatCurrencyTotals(item.invoice_value_by_currency)}</strong></div>
+                        <div><span>Verified received cash</span><strong>{formatCurrencyTotals(item.verified_received_cash_by_currency)}</strong></div>
+                        <small>
+                          {performance
+                            ? 'Spend and funnel figures are owner-attested; latest snapshot ' + new Date(performance.observed_at).toLocaleString() + '.'
+                            : 'No channel-performance snapshot has been recorded.'}
+                        </small>
+                      </article>
+                    )
+                  }) : <p>No channel outcomes are available for this plan yet.</p>}
+                  <p className='product-validation-disclaimer'>
+                    Spend snapshots and commercial outcomes may cover different time periods. Contract and invoice values are not cash; verified cash requires current, signature-verified received ledger entries. This comparison is not profit or ROI.
+                  </p>
+                </div>
+                <div className='product-prospect-records'>
+                  <strong>Latest anonymised prospect stages</strong>
+                  {pipeline.latest_prospects.length ? pipeline.latest_prospects.map(item => (
+                    <article className='product-validation-event' key={item.prospect_reference}>
+                      <div className='product-validation-event-meta'>
+                        <strong>{item.prospect_reference}</strong>
+                        <span className='product-validation-outcome'>{item.latest_stage.replace(/_/g, ' ')}</span>
+                        <time dateTime={item.observed_at}>{new Date(item.observed_at).toLocaleString()}</time>
+                      </div>
+                      <div className='product-validation-event-segment'>{item.buyer_segment} · {item.channel_id.replace(/_/g, ' ')}</div>
+                      <small>{item.event_count} stage record{item.event_count === 1 ? '' : 's'} · owner-attested · not independently verified</small>
+                    </article>
+                  )) : <p>No anonymised prospects have been recorded for this plan.</p>}
+                </div>
+              </>
+            ) : (
+              <p>{loading ? 'Loading prospect pipeline…' : 'No pipeline data is available for this plan yet.'}</p>
+            )}
+            {product.created_by_agent_id ? (
+              <form className='product-validation-form' onSubmit={event => void submitProspectStage(event)}>
+                <div className='product-validation-form-heading'>
+                  <strong>Record an observed prospect stage</strong>
+                  <span>Use an opaque reference such as prospect-001. Never enter names, email addresses or phone numbers.</span>
+                </div>
+                <div className='product-validation-fields'>
+                  <label>
+                    <span>Opaque prospect reference</span>
+                    <input required minLength={11} maxLength={80} pattern='(prospect|lead)-[a-zA-Z0-9][a-zA-Z0-9_-]{1,60}'
+                      placeholder='prospect-001' value={prospectDraft.prospect_reference}
+                      onChange={event => setProspectDraft(current => ({ ...current, prospect_reference: event.target.value }))} />
+                  </label>
+                  <label>
+                    <span>Observed stage</span>
+                    <select value={prospectDraft.stage}
+                      onChange={event => setProspectDraft(current => ({ ...current, stage: event.target.value as Exclude<ProductProspectStage, 'paid_pilot_accepted'> }))}>
+                      <option value='identified'>Identified</option>
+                      <option value='qualified'>Qualified</option>
+                      <option value='demo_completed'>Demo completed</option>
+                      <option value='proposal_prepared'>Proposal prepared</option>
+                      <option value='proposal_sent'>Proposal sent (owner-reported prior event)</option>
+                      <option value='lost'>Lost</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Acquisition channel</span>
+                    <select required value={prospectDraft.channel_id}
+                      onChange={event => setProspectDraft(current => ({ ...current, channel_id: event.target.value }))}>
+                      {(selectedPlan?.channels ?? []).map(channel => <option value={channel} key={channel}>{channel.replace(/_/g, ' ')}</option>)}
+                    </select>
+                  </label>
+                  <label>
+                    <span>Anonymised buyer segment</span>
+                    <input required minLength={2} maxLength={200} value={prospectDraft.buyer_segment}
+                      placeholder='e.g. Independent operations consultancies'
+                      onChange={event => setProspectDraft(current => ({ ...current, buyer_segment: event.target.value }))} />
+                  </label>
+                  <label>
+                    <span>Observation date and time</span>
+                    <input required type='datetime-local' value={prospectDraft.observed_at}
+                      onChange={event => setProspectDraft(current => ({ ...current, observed_at: event.target.value }))} />
+                  </label>
+                  <label>
+                    <span>Public evidence link (optional)</span>
+                    <input type='url' value={prospectDraft.evidence_url} placeholder='https://…'
+                      onChange={event => setProspectDraft(current => ({ ...current, evidence_url: event.target.value }))} />
+                  </label>
+                </div>
+                <label className='product-validation-note'>
+                  <span>What was observed?</span>
+                  <textarea required minLength={20} maxLength={2000} rows={3} value={prospectDraft.evidence_note}
+                    placeholder='Describe only the observed stage and evidence. Do not paste contact details.'
+                    onChange={event => setProspectDraft(current => ({ ...current, evidence_note: event.target.value }))} />
+                </label>
+                <label className='product-validation-confirm'>
+                  <input type='checkbox' checked={prospectDraft.owner_confirmed}
+                    onChange={event => setProspectDraft(current => ({ ...current, owner_confirmed: event.target.checked }))} />
+                  <span>I confirm this anonymised reference and stage reflect an event I reviewed.</span>
+                </label>
+                <div className='product-validation-actions'>
+                  <button className='button button-primary button-small' type='submit'
+                    disabled={saving || !prospectDraft.owner_confirmed || !(selectedPlan?.channels.length ?? 0)}>
+                    {saving ? 'Recording stage…' : 'Record prospect stage'}
+                  </button>
+                  <span>Recording proposal sent is historical evidence only; this form sends nothing and does not create a commitment.</span>
+                </div>
+              </form>
+            ) : null}
+          </>
+        ) : (
+          <div className='product-validation-empty'>
+            Create a go-to-market plan for this private product before recording prospects. The pipeline is scoped to channels already selected in that saved plan.
+          </div>
+        )}
+      </div>
+
+      <div className='product-validation-events product-commercial-pilots'>
+        <strong>Accepted paid pilots</strong>
+        <p>
+          Record only a paid agreement the buyer has already accepted. This does not send a proposal,
+          contact a buyer, issue an invoice or mark money as received.
+        </p>
+        {product.created_by_agent_id ? (
+          <form className='product-validation-form' onSubmit={event => void submitCommercialPilot(event)}>
+            <div className='product-validation-form-heading'>
+              <strong>Connect an accepted pilot to delivery and invoicing</strong>
+              <span>Use an anonymised buyer segment and agreement reference. Do not enter personal contact details.</span>
+            </div>
+            <div className='product-validation-fields'>
+              {proposalStageProspects.length > 0 && selectedPlanId ? (
+                <label className='product-prospect-link-select'>
+                  <span>Link to a recorded proposal-stage prospect (optional)</span>
+                  <select value={pilotDraft.prospect_reference}
+                    onChange={event => {
+                      const reference = event.target.value
+                      const prospect = proposalStageProspects.find(item => item.prospect_reference === reference)
+                      setPilotDraft(current => ({
+                        ...current,
+                        prospect_reference: reference,
+                        buyer_segment: prospect?.buyer_segment ?? current.buyer_segment
+                      }))
+                    }}>
+                    <option value=''>No prospect link</option>
+                    {proposalStageProspects.map(item => (
+                      <option value={item.prospect_reference} key={item.prospect_reference}>
+                        {item.prospect_reference} · {item.channel_id.replace(/_/g, ' ')} · {item.buyer_segment}
+                      </option>
+                    ))}
+                  </select>
+                  <small>Only an owner-recorded proposal_sent prospect can be linked. Acceptance is recorded by the accepted-pilot workflow.</small>
+                </label>
+              ) : null}
+              <label>
+                <span>Agreement reference</span>
+                <input required minLength={2} maxLength={120} value={pilotDraft.agreement_reference}
+                  onChange={event => setPilotDraft(current => ({ ...current, agreement_reference: event.target.value }))} />
+              </label>
+              <label>
+                <span>Pilot title</span>
+                <input required minLength={3} maxLength={240} value={pilotDraft.title}
+                  onChange={event => setPilotDraft(current => ({ ...current, title: event.target.value }))} />
+              </label>
+              <label>
+                <span>Anonymised buyer segment</span>
+                <input required minLength={2} maxLength={200} placeholder='e.g. Independent design studios'
+                  value={pilotDraft.buyer_segment}
+                  onChange={event => setPilotDraft(current => ({ ...current, buyer_segment: event.target.value }))} />
+              </label>
+              <label>
+                <span>Agreed amount</span>
+                <input required type='number' min='0.000001' step='0.000001' value={pilotDraft.amount}
+                  onChange={event => setPilotDraft(current => ({ ...current, amount: event.target.value }))} />
+              </label>
+              <label>
+                <span>Currency</span>
+                <input required minLength={3} maxLength={3} value={pilotDraft.currency}
+                  onChange={event => setPilotDraft(current => ({ ...current, currency: event.target.value }))} />
+              </label>
+              <label>
+                <span>Acceptance date and time</span>
+                <input required type='datetime-local' value={pilotDraft.accepted_at}
+                  onChange={event => setPilotDraft(current => ({ ...current, accepted_at: event.target.value }))} />
+              </label>
+              <label>
+                <span>Payment terms</span>
+                <input required minLength={5} maxLength={1000} value={pilotDraft.payment_terms}
+                  placeholder='e.g. Deposit, then balance on accepted delivery'
+                  onChange={event => setPilotDraft(current => ({ ...current, payment_terms: event.target.value }))} />
+              </label>
+              <label>
+                <span>Public agreement evidence link (optional)</span>
+                <input type='url' placeholder='https://…' value={pilotDraft.evidence_url}
+                  onChange={event => setPilotDraft(current => ({ ...current, evidence_url: event.target.value }))} />
+              </label>
+            </div>
+            <label className='product-validation-note'>
+              <span>Agreed scope of work</span>
+              <textarea required minLength={20} maxLength={5000} rows={3} value={pilotDraft.scope_of_work}
+                onChange={event => setPilotDraft(current => ({ ...current, scope_of_work: event.target.value }))} />
+            </label>
+            <label className='product-validation-note'>
+              <span>Agreed delivery milestones (one per line)</span>
+              <textarea required rows={3} value={pilotDraft.milestones}
+                placeholder={'Prototype and review\nFinal deliverable and handoff'}
+                onChange={event => setPilotDraft(current => ({ ...current, milestones: event.target.value }))} />
+            </label>
+            <label className='product-validation-note'>
+              <span>What confirms that the agreement was accepted?</span>
+              <textarea required minLength={20} maxLength={2000} rows={3} value={pilotDraft.evidence_note}
+                placeholder='Describe the acceptance evidence you reviewed; do not paste confidential terms or contact details.'
+                onChange={event => setPilotDraft(current => ({ ...current, evidence_note: event.target.value }))} />
+            </label>
+            <label className='product-validation-confirm'>
+              <input type='checkbox' checked={pilotDraft.owner_confirmed}
+                onChange={event => setPilotDraft(current => ({ ...current, owner_confirmed: event.target.checked }))} />
+              <span>I confirm this is a real, already accepted paid agreement and the terms above match it.</span>
+            </label>
+            <div className='product-validation-actions'>
+              <button className='button button-primary button-small' type='submit' disabled={saving || !pilotDraft.owner_confirmed}>
+                {saving ? 'Recording pilot…' : 'Record accepted paid pilot'}
+              </button>
+              <span>Creates a delivery record only. It does not create an invoice or verified cash.</span>
+            </div>
+          </form>
+        ) : (
+          <div className='product-validation-empty'>A private agent-owned product is required to record a commercial pilot.</div>
+        )}
+        {pilots.length ? pilots.map(pilot => (
+          <article className='product-validation-event' key={pilot.id}>
+            <div className='product-validation-event-meta'>
+              <strong>{pilot.title}</strong>
+              <span className='product-validation-outcome outcome-positive'>Owner-attested accepted</span>
+              <time dateTime={pilot.accepted_at}>{new Date(pilot.accepted_at).toLocaleString()}</time>
+            </div>
+            <div className='product-validation-event-segment'>
+              {pilot.currency} {pilot.amount} · {pilot.buyer_segment}
+            </div>
+            <p>{pilot.scope_of_work}</p>
+            <p>Payment terms: {pilot.payment_terms}</p>
+            <small>
+              Income workflow: {pilot.income_opportunity_id} · Agreement {pilot.agreement_reference}
+              {pilot.prospect_reference ? ' · Prospect ' + pilot.prospect_reference : ''}
+            </small>
+          </article>
+        )) : (
+          <p>No accepted paid pilots have been recorded for this product.</p>
+        )}
+      </div>
+    </section>
+  )
 }
 
 function ProductsPage ({
@@ -9496,6 +10689,7 @@ function ProductsPage ({
             </div>
             <button type='button' className='icon-button' aria-label='Close repository source' onClick={() => { setSelectedProduct(null); setSelectedFilePath('') }}><X size={16} /></button>
           </div>
+          <ProductValidationPanel product={selectedProduct} />
           {previewDocument && (
             <div className='product-preview'>
               <div className='product-preview-heading'>
