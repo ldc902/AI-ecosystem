@@ -250,6 +250,12 @@ _STRUCTURED_FINANCIAL_MODEL_REQUEST = re.compile(
     r".{0,180}\b(?:model|calculate|compute|analy[sz]e|evaluate|compare|forecast|assess)\b",
     re.IGNORECASE,
 )
+_PRODUCT_LAUNCH_TOOL_REQUEST = re.compile(
+    r"\b(?:prepare|identify|develop|build|plan|create|evaluate|compare)\b"
+    r".{0,180}\b(?:product launch|launch plan|go[ -]to[ -]market|market entry|"
+    r"commercialization|service offering|product deliverables?|launch deliverables?)\b",
+    re.IGNORECASE,
+)
 _QUANTITATIVE_INPUT = re.compile(
     r"(?:[$€£]\s*\d|\b\d+(?:[.,]\d+)?\s*(?:%|usd|eur|gbp|dollars?|euros?|"
     r"per\s+(?:month|year|unit|period)|units?|shares?|years?|months?)\b|"
@@ -291,6 +297,9 @@ def task_requires_tool_execution(task: str) -> bool:
         _STRUCTURED_FINANCIAL_MODEL_REQUEST.search(normalized)
         and _QUANTITATIVE_INPUT.search(normalized)
     )
+    has_product_launch_tool_request = bool(
+        _PRODUCT_LAUNCH_TOOL_REQUEST.search(normalized)
+    )
     if _EXPLANATORY_TEXT_REQUEST.match(normalized):
         has_chained_side_effect = bool(re.search(
             r"\b(?:and|then)\s+(?:send|submit|post|purchase|pay|transfer|book|reserve|"
@@ -306,6 +315,7 @@ def task_requires_tool_execution(task: str) -> bool:
             or has_chained_side_effect
             or has_chained_artifact_action
             or has_structured_financial_model
+            or has_product_launch_tool_request
         )
     return bool(
         has_explicit_action
@@ -315,6 +325,7 @@ def task_requires_tool_execution(task: str) -> bool:
         or is_product_or_service_build_task(normalized)
         or is_external_connection_task(normalized)
         or has_structured_financial_model
+        or has_product_launch_tool_request
     )
 
 

@@ -190,6 +190,7 @@ def test_real_execution_research_and_artifact_requests_keep_tool_capabilities():
         "Write a short report as a PDF file.",
         "Draw a simple flowchart for this process.",
         "Draft the update and then send it to the team.",
+        "Prepare a practical product launch plan and identify useful deliverables.",
         "Build a small web app with a working login form.",
         "Create an image of a lighthouse at sunset.",
         "Run the test suite in this repository and fix failing tests.",
