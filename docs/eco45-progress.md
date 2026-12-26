@@ -4,7 +4,7 @@
 **Active branch:** `eco45`  
 **Base branch:** `main`  
 **Base revision:** `d3d126b06947a466c59bb6b853ef632149ad9f75`  
-**Implementation head covered by this status:** `1625e02c18d42c56f09547908804d5c7bb91a828`
+**Implementation head covered by this status:** `34e1dd53dec15693848bcce9a4fb5fca3aa4ec0d`
 
 This is the single current progress record. The mandatory [owner directive](direct-instructions-from-the-owner.md) is preserved unchanged and remains authoritative. Earlier dated progress entries have been consolidated into this current status; the full implementation history remains available in Git. The `docs/` directory contains only the owner directive and this canonical progress record.
 
@@ -337,3 +337,31 @@ The regressions cover successful, failed, unavailable and inconsistent check res
 - These tests verify the code paths and recorded evidence only. They do not establish a production deployment, live customer acceptance, received revenue or readiness for unattended external commercial actions.
 
 No new external permissions, email sending, purchases, payments, publication or deployment was enabled. The owner directive remains unchanged. The `docs/` directory still contains only the owner directive and this canonical progress record. Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against `main`; it has not been merged or deployed.
+
+
+## Product/service delivery and external-connection execution contracts
+
+**Implementation commits:** [c366b41](https://github.com/ldc902/AI-ecosystem/commit/c366b41e0395dbd5783f25f3eb0d4ebc0d720722) and [34e1dd5](https://github.com/ldc902/AI-ecosystem/commit/34e1dd53dec15693848bcce9a4fb5fca3aa4ec0d)
+
+The universal agent contract now adds task-conditioned build and integration instructions when the task explicitly asks to create or materially develop a product/service, or connect an external capability. The contract is part of the shared planning context and is carried into the execution/tool context; it applies to every agent regardless of its display name, role or workflow position.
+
+For product and service creation, agents are directed to:
+- build the requested deliverable instead of stopping at a proposal, roadmap, validation bundle, screenshot or marketing pack;
+- implement a complete working vertical slice, including the real user flow, behavior, data handling, validation, meaningful error/empty states and persistence where needed;
+- create source, critical-behavior tests, sample data, safe example configuration, setup/run instructions and usage documentation for software products;
+- create the actual offer, intake, operating procedure, reusable templates, quality checklist, sample finished output and handoff instructions for non-software services;
+- use existing creation capabilities for actual media/content assets and distinguish a prompt or plan from the deliverable;
+- run behavior-focused checks against the final saved revision, fix failures and accurately describe what the checks covered;
+- distinguish a prototype, locally tested product, externally connected product, deployed service, customer-accepted delivery and received revenue.
+
+For external connections, agents are directed to inspect already available tools first; discover suitable services through the official MCP Registry or public OpenAPI catalogue when necessary; connect candidates only through the existing eligibility-checked connection tools; inspect imported schemas and grants; and verify connectivity with a safe read-only call where available. Owner OAuth, secrets, tenant configuration and service-owner approval are not invented or bypassed. When an owner-only step blocks one integration, agents should continue unrelated/local work and clearly mark the integration as unconnected. A connection never grants write permission.
+
+The workspace product-creation tool description was strengthened to explicitly require actual usable deliverables rather than plan-only validation bundles. Regression coverage adds tests for positive and negative product/service-build intent, non-software service deliverables, integration guidance, read-only connection verification and preservation of permission boundaries.
+
+**Exact-head verification for 34e1dd53dec15693848bcce9a4fb5fca3aa4ec0d:**
+- Push workflow [#51931532861](https://github.com/ldc902/AI-ecosystem/actions/runs/51931532861) completed successfully. Backend: **1,515 passed, 6 warnings in 72.92 seconds**. Database migration/recovery checks passed.
+- Pull-request workflow [#51931537722](https://github.com/ldc902/AI-ecosystem/actions/runs/51931537722) completed successfully; **all five jobs passed**. Backend: **1,515 passed, 6 warnings in 61.70 seconds**. Frontend type-check, production build and Docker/API proxy smoke tests passed; isolated sandbox policy checks passed (**4 tests**); the general-purpose-agent-to-real-isolated-sandbox-worker round trip passed (**1 test in 5.02 seconds**); and the isolated public-browser/no-direct-egress check passed.
+- The six backend warnings are non-failing warnings. These CI results verify the prompt/tool contract, regression tests and isolated CI scenarios. They do not prove that agents have now independently created a production service, that a real external customer has used one, that a customer relationship has been established, or that revenue has been received.
+- No new external permissions, credentials, email sending, publishing, spending, purchase, payment or deployment behavior was introduced or executed.
+
+The owner directive remains unchanged. Pull request [#88](https://github.com/ldc902/AI-ecosystem/pull/88) remains open as a draft against main; it has not been merged or deployed.
