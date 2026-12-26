@@ -3093,12 +3093,34 @@ def _build_tool_failure_recovery_guidance(
     return "\\n".join(lines)[:3500]
 
 
+def _tool_failure_is_hard_authority_or_policy_block(result: object) -> bool:
+    """Keep explicit permission, approval, and platform-policy blocks unresolved."""
+    payload = result if isinstance(result, dict) else {}
+    status = str(payload.get("status") or "").strip().casefold()
+    if payload.get("blocked") is True or status in {
+        "blocked", "denied", "rejected", "pending_permission", "waiting_for_auth", "not_dispatched",
+    }:
+        return True
+    detail = str(payload.get("error") or payload.get("message") or "").casefold()
+    return any(marker in detail for marker in (
+        "owner approval required", "permission required", "not authorized", "not authorised",
+        "oauth consent required", "required checks have failed", "combined commit status",
+        "platform policy blocked", "safety policy blocked",
+    ))
+
+
 def _tool_failures_resolved_by_task_verification(
     tool_execution_failed: bool,
     verification: object,
+    *,
+    authority_or_policy_blocked: bool = False,
 ) -> bool:
     """Only a complete, evidence-backed task verdict can clear an earlier tool-failure flag."""
-    if tool_execution_failed is not True or not isinstance(verification, dict):
+    if (
+        tool_execution_failed is not True
+        or authority_or_policy_blocked is True
+        or not isinstance(verification, dict)
+    ):
         return False
     if (
         verification.get("verified") is not True
@@ -8265,6 +8287,9 @@ class AgentOrchestrator:
                     if type(raw_failure_recovery_attempts) is int and raw_failure_recovery_attempts >= 0
                     else 0
                 )
+                tool_failure_authority_or_policy_blocked = (
+                    (resume_state or {}).get("tool_failure_authority_or_policy_blocked") is True
+                )
                 # build_pause_state is used by the mandatory pre-action checkpoint
                 # before direct-tool routing runs. Define these closure values first
                 # so ordinary model-selected tool calls can checkpoint safely.
@@ -8289,6 +8314,7 @@ class AgentOrchestrator:
                         "tool_execution_failed": tool_execution_failed,
                         "tool_execution_error": tool_execution_error,
                         "tool_failure_recovery_attempts": tool_failure_recovery_attempts,
+                        "tool_failure_authority_or_policy_blocked": tool_failure_authority_or_policy_blocked,
                         "web_evidence": [
                             {
                                 "source_id": source.source_id,
@@ -13647,6 +13673,8 @@ class AgentOrchestrator:
                                 )
                                 if result_failed:
                                     tool_execution_failed = True
+                                    if _tool_failure_is_hard_authority_or_policy_block(tool_result):
+                                        tool_failure_authority_or_policy_blocked = True
                                     failure_detail = str(
                                         result_payload.get("error")
                                         or result_payload.get("message")
@@ -13930,12 +13958,31 @@ class AgentOrchestrator:
                             task_plan,
                             verification,
                         )
+                        if tool_failure_authority_or_policy_blocked:
+                            blocked_verification = (
+                                dict(verification) if isinstance(verification, dict) else {}
+                            )
+                            blocked_verification["verified"] = False
+                            blocked_verification["decision"] = "INCOMPLETE"
+                            blocked_verification["summary"] = (
+                                "The task remains incomplete because a requested tool operation was blocked by an "
+                                "explicit permission, approval, authentication, or platform-policy boundary."
+                            )
+                            existing_blockers = blocked_verification.get("blockers")
+                            if not isinstance(existing_blockers, list):
+                                existing_blockers = []
+                            blocked_verification["blockers"] = [
+                                *existing_blockers[:MAX_EXECUTION_ACCEPTANCE_CRITERIA - 1],
+                                "A requested tool action was explicitly blocked; no successful result for that action was recorded.",
+                            ]
+                            verification = blocked_verification
                         verification_failed = not bool(
                             isinstance(verification, dict) and verification.get("verified") is True
                         )
                         if _tool_failures_resolved_by_task_verification(
                             tool_execution_failed,
                             verification,
+                            authority_or_policy_blocked=tool_failure_authority_or_policy_blocked,
                         ):
                             tool_execution_failed = False
                             tool_execution_error = ""

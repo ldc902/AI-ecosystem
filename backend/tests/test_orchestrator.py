@@ -57,6 +57,7 @@ from app.orchestrator import (
     _tool_call_fingerprint,
     _tool_result_indicates_failure,
     _build_tool_failure_recovery_guidance,
+    _tool_failure_is_hard_authority_or_policy_block,
     _tool_failures_resolved_by_task_verification,
     RunExecutionLeaseLost,
     AGENT_BUDGET_TOOL_DESCRIPTION,
@@ -121,6 +122,12 @@ def test_tool_failure_recovery_guidance_diagnoses_failure_without_bypassing_auth
     assert "Do not retry the blocked operation" in permission_block
     assert "do not bypass the boundary" in permission_block
     assert "owner action needed" in permission_block
+    assert _tool_failure_is_hard_authority_or_policy_block(
+        {"blocked": True, "status": "blocked", "message": "Owner approval required"}
+    ) is True
+    assert _tool_failure_is_hard_authority_or_policy_block(
+        {"status": "failed", "error": "400: missing required files property"}
+    ) is False
 
     uncertain_write = _build_tool_failure_recovery_guidance(
         "remote_payment_operation",
@@ -143,6 +150,9 @@ def test_prior_tool_failures_clear_only_after_complete_evidence_backed_verificat
         "blockers": [],
     }
     assert _tool_failures_resolved_by_task_verification(True, verified) is True
+    assert _tool_failures_resolved_by_task_verification(
+        True, verified, authority_or_policy_blocked=True
+    ) is False
     assert _tool_failures_resolved_by_task_verification(False, verified) is False
 
     for invalid in (
