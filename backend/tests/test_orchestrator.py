@@ -57,6 +57,7 @@ from app.orchestrator import (
     _tool_call_fingerprint,
     _tool_result_indicates_failure,
     _build_tool_failure_recovery_guidance,
+    _incomplete_workflow_step_summaries,
     _tool_failure_is_hard_authority_or_policy_block,
     _tool_failures_resolved_by_task_verification,
     RunExecutionLeaseLost,
@@ -8138,6 +8139,26 @@ def test_workflow_wide_agent_capacity_stops_recursive_fan_out():
     assert _require_workflow_agent_capacity(MAX_WORKFLOW_AGENTS - 1) is None
     with pytest.raises(ValueError, match=f"at most {MAX_WORKFLOW_AGENTS} agents"):
         _require_workflow_agent_capacity(MAX_WORKFLOW_AGENTS)
+
+
+def test_unverified_delegation_assessment_blocks_approval_even_when_synthesis_completed():
+    from types import SimpleNamespace
+
+    step = SimpleNamespace(
+        agent_id=None,
+        agent_name="Delegation synthesis: Market brief",
+        phase="aggregation",
+        status="completed",
+        execution_plan={
+            "kind": "delegation_acceptance_assessment",
+            "status": "incomplete",
+            "criteria_count": 5,
+            "verified_count": 0,
+        },
+    )
+    assert _incomplete_workflow_step_summaries([step]) == [
+        "Delegation synthesis: Market brief (phase=delegation_acceptance, status=incomplete)"
+    ]
 
 
 def test_specialists_spawned_by_agents_execute_recursively_in_the_same_run():

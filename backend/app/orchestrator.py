@@ -2186,7 +2186,7 @@ def _parse_workflow_review_decision(output: str) -> str:
 
 
 def _incomplete_workflow_step_summaries(steps: list[AgentExecution]) -> list[str]:
-    """Return latest non-review attempts that cannot satisfy the approval gate."""
+    """Return latest non-review attempts and unaccepted delegation plans that block approval."""
     latest_by_agent: dict[str, AgentExecution] = {}
     for index, step in enumerate(steps):
         if str(getattr(step, "phase", "") or "").casefold() == "review":
@@ -2203,10 +2203,23 @@ def _incomplete_workflow_step_summaries(steps: list[AgentExecution]) -> list[str
     summaries = []
     for step in latest_by_agent.values():
         status = str(getattr(step, "status", "") or "unknown").casefold()
+        name = " ".join(str(getattr(step, "agent_name", "") or "Unnamed agent").split())[:120]
+        phase = str(getattr(step, "phase", "") or "unknown").casefold()
+        plan = getattr(step, "execution_plan", None)
+        if (
+            phase == "aggregation"
+            and isinstance(plan, dict)
+            and plan.get("kind") == "delegation_acceptance_assessment"
+            and str(plan.get("status") or "").casefold() != "assessed"
+        ):
+            assessment_status = " ".join(str(plan.get("status") or "incomplete").split())[:40]
+            summaries.append(
+                f"{name} (phase=delegation_acceptance, status={assessment_status})"
+            )
+            continue
         if status != "completed":
-            name = " ".join(str(getattr(step, "agent_name", "") or "Unnamed agent").split())[:120]
-            phase = " ".join(str(getattr(step, "phase", "") or "unknown").split())[:40]
-            summaries.append(f"{name} (phase={phase}, status={status})")
+            phase_label = " ".join(phase.split())[:40]
+            summaries.append(f"{name} (phase={phase_label}, status={status})")
     return summaries[:24]
 
 
@@ -15433,17 +15446,18 @@ class AgentOrchestrator:
                     assessment_targets: list[dict] = []
                     for child_agent in delegated_children_by_parent[parent_id]:
                         child_step = latest_agent_work_step(child_agent.id)
-                        child_status = effective_statuses.get(
-                            child_agent.id,
-                            (
-                                str(child_step.status or "unknown").casefold()
-                                if child_step is not None
-                                else (
-                                    "completed"
-                                    if child_agent.id in effective_outputs
-                                    else "failed"
-                                )
-                            ),
+                        # Judge the child's own work/revision result here. A
+                        # nested aggregation is a separate acceptance gate and
+                        # must not overwrite the status of the direct work that
+                        # this parent assigned to the child.
+                        child_status = (
+                            str(child_step.status or "unknown").casefold()
+                            if child_step is not None
+                            else (
+                                "completed"
+                                if child_agent.id in effective_outputs
+                                else "failed"
+                            )
                         )
                         child_statuses.append(child_status)
                         child_result = str(
@@ -16049,11 +16063,15 @@ class AgentOrchestrator:
                             )
                         )
                     )
+                    # The aggregation step records whether synthesis successfully
+                    # integrated the parent's work and its direct specialists.
+                    # Acceptance criteria are an independent approval gate stored
+                    # in execution_plan; incomplete evidence must not rewrite a
+                    # completed synthesis operation into a failed execution.
                     aggregate_status = (
                         "completed"
                         if parent_status == "completed"
                         and all(status == "completed" for status in child_statuses)
-                        and criteria_accepted
                         else "partial"
                     )
                     incomplete_children = [
@@ -16585,7 +16603,10 @@ class AgentOrchestrator:
                     run.status = "review_failed"
                     run.execution_state = dict(run.execution_state or execution_state or {})
                     run.completed_at = datetime.now(timezone.utc)
-            elif any(step.status in {"failed", "partial"} for step in steps):
+            elif (
+                any(step.status in {"failed", "partial"} for step in steps)
+                or bool(_incomplete_workflow_step_summaries(steps))
+            ):
                 await _assert_run_execution_lease(
                     session, run.id, execution_lease_token, lock=True
                 )
