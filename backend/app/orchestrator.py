@@ -35,6 +35,7 @@ from app.repository_versions import (
 from app.browser import (
     browser_audit_url, browser_operation_matches_task, open_public_browser_page,
 )
+from app.media_editing import assemble_workspace_film, is_media_assembly_task
 from app.llm import LLMService, ProviderRuntime
 from app.models import (
     Agent, AgentAutonomySchedule, AgentExecution, AgentIntegrationAccess, AgentToolAction,
@@ -1141,6 +1142,7 @@ _AGENT_CAPABILITY_TOOL_GROUPS = (
             "generate_workspace_video",
             "generate_image",
             "generate_video",
+            "assemble_workspace_film",
         }),
     ),
     (
@@ -6644,6 +6646,45 @@ class AgentOrchestrator:
                         },
                     },
                 ]
+                if settings.media_editor_enabled:
+                    product_tools.append({
+                        "type": "function",
+                        "function": {
+                            "name": "assemble_workspace_film",
+                            "description": (
+                                "Assemble a finished MP4 film from 2 to 12 MP4 scene assets already saved in the shared workspace. "
+                                "First use list_workspace_assets to identify exact scene asset IDs; scene_asset_ids order is the final timeline order. "
+                                "Use this after creating separate video scenes for a short film, movie, documentary, trailer, or montage. "
+                                "Optionally supply a saved audio asset as soundtrack_asset_id. The editor normalizes scenes to the requested resolution and frame rate, joins them with clean cuts, optionally adds the soundtrack, and stores the verified H.264 MP4 as a new WorkspaceAsset. "
+                                "It does not invent scenes, add transitions, preserve source-clip audio, create subtitles, or publish the film. "
+                                "The editor runs in a network-disabled container and rejects missing, non-MP4, invalid, oversized, or overlong inputs. "
+                                "After assembly, inspect the returned asset ID and use its content endpoint for preview or later delivery."
+                            ),
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "scene_asset_ids": {
+                                        "type": "array",
+                                        "minItems": 2,
+                                        "maxItems": 12,
+                                        "items": {"type": "string", "format": "uuid"},
+                                        "description": "Ordered WorkspaceAsset UUIDs for the MP4 scenes, in final playback order.",
+                                    },
+                                    "soundtrack_asset_id": {
+                                        "type": ["string", "null"],
+                                        "format": "uuid",
+                                        "description": "Optional saved audio asset UUID for the film soundtrack.",
+                                    },
+                                    "title": {"type": "string", "minLength": 1, "maxLength": 160},
+                                    "resolution": {"type": "string", "enum": ["720p", "1080p"], "default": "1080p"},
+                                    "fps": {"type": "integer", "enum": [24, 25, 30], "default": 24},
+                                },
+                                "required": ["scene_asset_ids"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    })
+
                 product_tools.extend([
                     {
                         "type": "function",
@@ -13003,6 +13044,74 @@ class AgentOrchestrator:
                                             research_notes.append(
                                                 f"Listed {len(assets)} shared {media_type} media asset(s)."
                                             )
+                                        elif tool_name == "assemble_workspace_film":
+                                            if not is_media_assembly_task(original_user_text):
+                                                tool_result = {
+                                                    "status": "blocked",
+                                                    "error": "The original task does not request creating or editing a film/video. No media asset was changed.",
+                                                }
+                                                await record_product_action(
+                                                    tool_name,
+                                                    "assemble_workspace_film",
+                                                    {},
+                                                    "blocked",
+                                                    json.dumps(tool_result, ensure_ascii=False),
+                                                    "Media assembly was not requested by the original task.",
+                                                    integration_id="isolated-media-editor",
+                                                    integration_name="Isolated FFmpeg media editor",
+                                                    path="/api/v1/assets",
+                                                )
+                                            else:
+                                                media_arguments = {
+                                                    "scene_asset_ids": arguments.get("scene_asset_ids"),
+                                                    "soundtrack_asset_id": arguments.get("soundtrack_asset_id"),
+                                                    "title": str(arguments.get("title") or "Assembled film")[:160],
+                                                    "resolution": str(arguments.get("resolution") or "1080p"),
+                                                    "fps": arguments.get("fps", 24),
+                                                }
+                                                try:
+                                                    tool_result = await assemble_workspace_film(
+                                                        session,
+                                                        agent=agent,
+                                                        run_id=run.id,
+                                                        **media_arguments,
+                                                    )
+                                                    await record_product_action(
+                                                        tool_name,
+                                                        "assemble_workspace_film",
+                                                        media_arguments,
+                                                        "executed",
+                                                        json.dumps(tool_result, ensure_ascii=False, default=str),
+                                                        integration_id="isolated-media-editor",
+                                                        integration_name="Isolated FFmpeg media editor",
+                                                        path="/api/v1/assets",
+                                                    )
+                                                    output_asset = tool_result.get("asset") or {}
+                                                    research_notes.append(
+                                                        "Assembled "
+                                                        + str(tool_result.get("scene_count") or 0)
+                                                        + " saved video scene(s) into a verified MP4 film asset "
+                                                        + str(output_asset.get("id") or "")
+                                                        + "; duration "
+                                                        + str(tool_result.get("duration_seconds") or "unknown")
+                                                        + " seconds."
+                                                    )
+                                                except Exception as media_error:
+                                                    tool_result = {
+                                                        "status": "failed",
+                                                        "error": " ".join(str(media_error).split())[:800],
+                                                    }
+                                                    await record_product_action(
+                                                        tool_name,
+                                                        "assemble_workspace_film",
+                                                        media_arguments,
+                                                        "failed",
+                                                        json.dumps(tool_result, ensure_ascii=False),
+                                                        tool_result["error"],
+                                                        integration_id="isolated-media-editor",
+                                                        integration_name="Isolated FFmpeg media editor",
+                                                        path="/api/v1/assets",
+                                                    )
                                         elif tool_name == "browser_open_public_page":
                                             requested_url = arguments.get("url")
                                             audit_url = browser_audit_url(requested_url)

@@ -371,7 +371,7 @@ _TOOL_ACTION_INTENT_RE = re.compile(
     r"\b(?:solve|complete|execute|perform|build|create|make|develop|implement|design|produce|"
     r"generate|research|investigate|find|search|discover|connect|integrate|automate|fix|debug|"
     r"deploy|publish|configure|run|launch|improve|optimi[sz]e|handle|organize|organise|"
-    r"send|email|mail|message|communicate|write|draw|render|edit|upload|download|save|store|"
+    r"send|email|mail|message|communicate|write|draw|render|edit|assemble|upload|download|save|store|"
     r"maintain|manage|delete|purchase|pay|transfer|book|reserve|test|inspect|verify)\b",
     re.IGNORECASE,
 )
@@ -387,6 +387,7 @@ _UNIVERSAL_BOOTSTRAP_TOOL_PRIORITY = (
     "generate_workspace_image",
     "generate_workspace_animation",
     "generate_workspace_video",
+    "assemble_workspace_film",
     "run_workspace_product_check",
     "run_workspace_powershell",
     "agent_private_repository_operation",

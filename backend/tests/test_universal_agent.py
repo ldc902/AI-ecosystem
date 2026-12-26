@@ -180,6 +180,7 @@ def test_real_execution_research_and_artifact_requests_keep_tool_capabilities():
         "Use the browser to fill the public search field and inspect results.",
         "Maintain private working files for this agent.",
         "Create a short film with animated sequences.",
+        "Assemble a feature film from these video scenes.",
         "Produce a movie trailer from this concept.",
         "Write a tool that generates videos.",
         "Write code for a small calculation utility.",
@@ -216,6 +217,12 @@ def test_computer_use_is_a_capability_domain_not_a_role_restriction():
         "Use browser automation to navigate a web interface and inspect a public service."
     )
     assert "computer_use" in domains
+
+
+def test_film_assembly_requests_use_tool_execution_but_explanations_do_not():
+    assert task_requires_tool_execution("Assemble a feature film from these video scenes.") is True
+    assert task_requires_model_planning("Assemble a feature film from these video scenes.") is True
+    assert task_requires_tool_execution("Explain how to assemble a feature film.") is False
 
 
 def test_complex_text_tasks_still_receive_model_authored_plans():
