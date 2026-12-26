@@ -25,7 +25,7 @@ def _validate_steps(value: object) -> list[dict]:
         if not isinstance(raw, dict):
             raise ValueError("Browser steps must be objects.")
         action = str(raw.get("action") or "").strip().casefold()
-        if action == "click_link" and set(raw) == {"action", "text"}:
+        if action in {"click_link", "click_button"} and set(raw) == {"action", "text"}:
             label = " ".join(str(raw.get("text") or "").split())
             if not label or len(label) > 160:
                 raise ValueError("Link text is empty or too long.")
@@ -52,6 +52,24 @@ def _validate_steps(value: object) -> list[dict]:
         else:
             raise ValueError("Unsupported browser action. Form submission and arbitrary scripts are disabled.")
     return normalized
+
+
+
+def validate_button_metadata(value: object) -> None:
+    """Allow only visible, enabled, explicit type=button elements outside forms."""
+    required = {"tag", "type", "disabled", "visible", "inside_form"}
+    if not isinstance(value, dict) or set(value) != required:
+        raise ValueError("Button metadata is incomplete or invalid.")
+    if (
+        value.get("tag") != "button"
+        or value.get("type") != "button"
+        or value.get("disabled") is not False
+        or value.get("visible") is not True
+        or value.get("inside_form") is not False
+    ):
+        raise ValueError(
+            "Only visible, enabled HTML buttons explicitly marked type=button and outside forms can be clicked."
+        )
 
 
 def _parse_public_url(value: object) -> str:
@@ -189,6 +207,26 @@ async def _render(job: dict) -> dict:
                             "action": action,
                             "status": "performed",
                             "detail": f"Followed public link: {step['text']}",
+                        })
+                    elif action == "click_button":
+                        locator = page.get_by_role("button", name=step["text"], exact=True)
+                        if await locator.count() != 1:
+                            raise ValueError("Button text did not identify exactly one visible HTML button.")
+                        metadata = await locator.evaluate("""element => ({
+                            tag: element.tagName.toLowerCase(),
+                            type: (element.getAttribute('type') || 'submit').toLowerCase(),
+                            disabled: Boolean(element.disabled),
+                            visible: Boolean(element.getClientRects().length),
+                            inside_form: Boolean(element.closest('form'))
+                        })""")
+                        validate_button_metadata(metadata)
+                        await locator.click(timeout=4_000, no_wait_after=True)
+                        await page.wait_for_timeout(150)
+                        await validate_public_url(page.url)
+                        step_results.append({
+                            "action": action,
+                            "status": "performed",
+                            "detail": f"Clicked standalone non-submit button: {step['text']}. Non-GET network requests remain blocked.",
                         })
                     elif action == "fill_field":
                         locator = page.get_by_label(step["label"], exact=True)

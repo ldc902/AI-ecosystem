@@ -1,8 +1,8 @@
 # AI Ecosystem — eco45 progress
 
 **Updated:** 2026-12-26  
-**Branch:** \`eco45\`  
-**Base:** \`main\` (the branch was based on the current main head when this work was started).
+**Branch:** `eco45`  
+**Base:** `main` (the branch was based on the current main head when this work was started).
 
 ## Mission
 
@@ -14,20 +14,20 @@ Capability labels are routing hints rather than role limits. A missing connector
 
 ### Create and edit images
 
-The OpenAI Images integration supports still-image generation and now exposes \`edit_workspace_image\` as a first-class, task-scoped action.
+The OpenAI Images integration supports still-image generation and now exposes `edit_workspace_image` as a first-class, task-scoped action.
 
-- The agent finds an existing binary image with \`list_workspace_assets\` and supplies its exact asset ID.
+- The agent finds an existing binary image with `list_workspace_assets` and supplies its exact asset ID.
 - The edit adapter submits a PNG, JPEG, or WebP file to OpenAI's official image-edits endpoint using multipart upload.
 - The returned image binary is validated and saved as a new shared workspace asset. The source image is never overwritten.
 - The tool is available only for an explicit user edit request, an eligible configured OpenAI provider, and the existing per-agent native-operation grant.
-- The request is audited before dispatch. When a request may have been accepted but cannot be confirmed, the action is recorded as \`outcome_unknown\` to prevent automatic billable retries.
+- The request is audited before dispatch. When a request may have been accepted but cannot be confirmed, the action is recorded as `outcome_unknown` to prevent automatic billable retries.
 - The existing image-generation budget also bounds edits. No schema migration or new provider credential is introduced; provider usage may be billable.
 
 The initial implementation supports whole-image edits, not masks, inpainting, multiple-source composition, layers, or pixel-level local editing.
 
 ### Generate short video and assemble multi-scene films
 
-The branch supports short MP4 generation through the configured fal.ai integration. It also exposes \`assemble_workspace_film\`, which uses stored MP4 scene assets, an optional stored soundtrack, and the isolated FFmpeg worker to create a new H.264 MP4 asset.
+The branch supports short MP4 generation through the configured fal.ai integration. It also exposes `assemble_workspace_film`, which uses stored MP4 scene assets, an optional stored soundtrack, and the isolated FFmpeg worker to create a new H.264 MP4 asset.
 
 - 2–12 stored MP4 scene assets are supplied in final playback order.
 - Scenes are normalized to supported frame rates and 720p/1080p dimensions, then joined with hard cuts.
@@ -36,6 +36,17 @@ The branch supports short MP4 generation through the configured fal.ai integrati
 - Assembly is distinct from short text-to-video generation.
 
 This is sequential clip assembly, not a complete nonlinear editor: transitions, precision trimming, source-audio retention, overlays, subtitles, compositing, colour grading, and advanced sound mixing are not claimed.
+
+### Safe interaction with public page controls
+
+The isolated Chromium browser now supports a bounded `click_button{text}` action for public-page controls such as expanding a disclosure panel or revealing a tab section.
+
+- The action locates exactly one visible button by its accessible name.
+- It only activates a native HTML `<button type="button">` that is enabled and outside every form. Implicit submit buttons, explicit submit buttons, form-contained buttons, hidden buttons, and arbitrary DOM elements are rejected.
+- The existing browser request guard continues to allow only GET/HEAD requests; non-GET requests are blocked, and no authenticated session, cookies, downloads, uploads, private-network destinations, or scripts are available.
+- The action is available only as one step in an explicitly requested public-page inspection and is returned in the browser action history.
+
+This advances public web interaction; it is not a general desktop-control runtime and does not permit account changes, purchases, posting, or message sending.
 
 ## Existing foundations confirmed in eco45
 
@@ -64,14 +75,16 @@ This is sequential clip assembly, not a complete nonlinear editor: transitions, 
 - Orchestrator tests check explicit user intent, negation blocking, audited dispatch, derivative asset creation, and preservation of the original image.
 - Universal-agent tests confirm that editing an existing saved image is included in the shared agent contract.
 
-Run the focused backend suite from \`backend/\`:
+Run the focused backend suite from `backend/`:
 
-\`\`\`bash
+```bash
 pytest tests/test_openai_media.py tests/test_universal_agent.py tests/test_native_services.py tests/test_integration_permissions.py tests/test_orchestrator.py
-\`\`\`
+```
 
-The provider request is mocked in tests. These tests do not make a paid OpenAI request or prove that a production OpenAI credential is enabled. The film assembler also has existing tests in \`tests/test_media_editing.py\` and orchestration-level tests.
+The provider request is mocked in tests. These tests do not make a paid OpenAI request or prove that a production OpenAI credential is enabled. The film assembler also has existing tests in `tests/test_media_editing.py` and orchestration-level tests. Browser tests cover the standalone-button DOM safety gate and reject submit/form-contained buttons.
+
+The most recent full GitHub Actions run for commit `c20b89b` completed with 993 backend tests passing and one failure in the existing downstream failed-tool handoff test (`test_tool_execution_failure_is_marked_partial_and_handed_to_downstream_agent`). The isolated public-browser and sandbox smoke jobs passed; the frontend job was skipped by path filtering. CI is not currently green.
 
 ## Documentation housekeeping
 
-The \`eco45\` branch had no \`docs/\` directory when reviewed. The current main-branch owner directive has therefore been restored verbatim at \`docs/direct-instructions-from-the-owner.md\`. There were no older branch-local progress records to delete. This file is the single maintained \`eco45\` status record.
+The `eco45` branch had no `docs/` directory when reviewed. The current main-branch owner directive has therefore been restored verbatim at `docs/direct-instructions-from-the-owner.md`. There were no older branch-local progress records to delete. This file is the single maintained `eco45` status record.

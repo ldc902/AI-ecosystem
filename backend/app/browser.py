@@ -24,6 +24,7 @@ MAX_BROWSER_CONTROLS = 20
 ALLOWED_BROWSER_STATUSES = {"passed", "failed", "rejected", "timed_out"}
 _BROWSER_STEP_KEYS = {
     "click_link": {"action", "text"},
+    "click_button": {"action", "text"},
     "fill_field": {"action", "label", "value"},
     "scroll": {"action", "direction", "pages"},
     "wait": {"action", "milliseconds"},
@@ -48,6 +49,11 @@ def validate_browser_steps(value: object) -> list[dict]:
             label = " ".join(str(raw.get("text") or "").split())
             if not label or len(label) > MAX_BROWSER_STEP_LABEL_CHARS:
                 raise ValueError("Link text must contain 1 to 160 characters.")
+            result.append({"action": action, "text": label})
+        elif action == "click_button":
+            label = " ".join(str(raw.get("text") or "").split())
+            if not label or len(label) > MAX_BROWSER_STEP_LABEL_CHARS:
+                raise ValueError("Button text must contain 1 to 160 characters.")
             result.append({"action": action, "text": label})
         elif action == "fill_field":
             label = " ".join(str(raw.get("label") or "").split())
