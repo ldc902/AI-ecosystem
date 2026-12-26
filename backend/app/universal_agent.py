@@ -12,7 +12,7 @@ import re
 CAPABILITY_DOMAINS = (
     ("research", ("research", "market", "competitor", "customer", "documentation", "search")),
     ("computer_use", ("computer use", "browser automation", "browser interaction", "web interface", "screen navigation", "user interface automation", "click links", "fill fields")),
-    ("analysis", ("analy", "evaluate", "evaluation", "assess", "assessment", "review", "critique", "audit", "validate", "feasibility", "due diligence", "planning", "forecast", "compare", "model", "strateg")),
+    ("analysis", ("analy", "evaluate", "evaluation", "assess", "assessment", "feasibility", "due diligence", "planning", "forecast", "compare", "model", "strateg")),
     ("engineering", ("code", "source code", "programming", "software", "software development", "website", "app", "apps", "application", "web app", "mobile app", "app development", "api", "apis", "debug", "build", "construct", "construction", "architecture", "deploy", "deployment")),
     ("games", ("game", "gameplay", "game engine", "multiplayer", "level design", "game mechanic", "sprite", "unity", "unreal", "godot")),
     ("integrations", ("plugin", "integration", "connector", "mcp", "openapi", "webhook", "oauth", "api integration", "api connection", "rest api", "rest apis", "external api", "external apis", "service connection")),
