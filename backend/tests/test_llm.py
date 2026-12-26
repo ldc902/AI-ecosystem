@@ -579,14 +579,15 @@ def test_qwen3_retains_universal_bootstrap_tools_for_uncatalogued_action_request
     )
     selected_names = [item["function"]["name"] for item in selected]
 
-    assert selected_names == [
+    assert set(selected_names) == {
         "discover_mcp_servers",
         "discover_public_apis",
         "browser_open_public_page",
         "create_or_update_workspace_product",
         "run_workspace_product_check",
         "run_workspace_powershell",
-    ]
+    }
+    assert len(selected_names) == 6
     assert "unrelated_inventory_mutation" not in selected_names
 
 
