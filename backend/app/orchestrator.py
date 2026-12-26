@@ -3084,7 +3084,7 @@ def _build_tool_failure_recovery_guidance(
         ))
     else:
         lines.extend((
-            "Inspect the exact exposed tool schema and the returned error. When the issue is a correctable input or format problem, fix the arguments and make a meaningfully different call. When the operation is unavailable or unsuitable, select another exposed capability or discover a suitable connected service; do not repeat the identical failed invocation.",
+            "Inspect the exact exposed tool schema and the returned error. When the issue is a correctable input or format problem, correct the arguments and make a meaningfully different call. When the operation is unavailable or unsuitable, select another exposed capability or discover a suitable connected service; do not repeat the identical failed invocation.",
             "For a failed write, first determine whether any side effect occurred. Use a read-only confirmation where available; retain existing task-intent, permission, approval, privacy, and budget requirements.",
         ))
     lines.append(
