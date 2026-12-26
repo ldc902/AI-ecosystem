@@ -5082,7 +5082,10 @@ def test_github_page_limit_accepts_100_from_provider_but_clamps_execution_to_50(
                 self.turn = 0
 
             async def complete_with_tools(self, **kwargs):
-                self.tools = kwargs["tools"]
+                if not self.tools:
+                    # Preserve the initial advertised schema; after execution,
+                    # refreshed capabilities may no longer include used tools.
+                    self.tools = list(kwargs["tools"])
                 if self.turn == 0:
                     self.turn += 1
                     call = {
