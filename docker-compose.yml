@@ -40,6 +40,36 @@ services:
       retries: 10
       start_period: 10s
 
+  media-editor:
+    build:
+      context: ./media
+    restart: unless-stopped
+    network_mode: none
+    init: true
+    read_only: true
+    user: "0:10001"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 2048m
+    cpus: 2.0
+    pids_limit: 96
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=1024m
+    volumes:
+      - media_jobs:/jobs
+    healthcheck:
+      test: ["CMD", "python", "-c", "from pathlib import Path; import time; p=Path('/jobs/media.heartbeat'); assert p.exists() and time.time()-p.stat().st_mtime < 12"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
   browser-proxy:
     build:
       context: ./browser-proxy
@@ -112,15 +142,21 @@ services:
       BROWSER_ENABLED: "true"
       BROWSER_JOBS_PATH: /browser_jobs
       BROWSER_TIMEOUT_SECONDS: "25"
+      MEDIA_EDITOR_ENABLED: "true"
+      MEDIA_EDITOR_JOBS_PATH: /media_jobs
+      MEDIA_EDITOR_TIMEOUT_SECONDS: "240"
     volumes:
       - sandbox_jobs:/sandbox_jobs
       - browser_jobs:/browser_jobs
+      - media_jobs:/media_jobs
     depends_on:
       db:
         condition: service_healthy
       sandbox:
         condition: service_healthy
       browser:
+        condition: service_healthy
+      media-editor:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "python", "-c", "import json, urllib.request; response = urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=5); payload = json.load(response); assert payload.get('status') == 'ok' and payload.get('database') == 'ok'"]
@@ -160,6 +196,7 @@ volumes:
   ollama_data:
   sandbox_jobs:
   browser_jobs:
+  media_jobs:
 
 networks:
   browser_private:

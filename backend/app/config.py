@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     browser_enabled: bool = False
     browser_jobs_path: str = "/browser_jobs"
     browser_timeout_seconds: int = Field(default=25, ge=5, le=25)
+    media_editor_enabled: bool = False
+    media_editor_jobs_path: str = "/media_jobs"
+    media_editor_timeout_seconds: int = Field(default=240, ge=30, le=360)
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
