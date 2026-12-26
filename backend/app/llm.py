@@ -382,8 +382,12 @@ _UNIVERSAL_BOOTSTRAP_TOOL_PRIORITY = (
     "discover_public_apis",
     "browser_open_public_page",
     "create_or_update_workspace_product",
+    "generate_workspace_image",
+    "generate_workspace_animation",
+    "generate_workspace_video",
     "run_workspace_product_check",
     "run_workspace_powershell",
+    "agent_private_repository_operation",
 )
 
 
@@ -449,6 +453,7 @@ def _compact_tool_definitions(
             score += 1_000
         scored.append((score, index, tool))
 
+    bootstrap_rank: dict[str, int] = {}
     if relevance_only:
         relevant = [
             item for item in scored
@@ -458,11 +463,14 @@ def _compact_tool_definitions(
         ]
         if not relevant and not used_names and _task_requires_execution_capability(prompt):
             # A lexical miss is not proof that the agent lacks a suitable tool.
-            # Keep a small, ordered set of general discovery/build/check operations
-            # so the model can create or discover a route for unfamiliar tasks.
+            # Preserve a cross-domain discovery/build/media/check set so the
+            # model can construct the capability route for unfamiliar wording.
             bootstrap = {
                 str((item[2].get("function") or {}).get("name") or ""): item
                 for item in scored
+            }
+            bootstrap_rank = {
+                name: rank for rank, name in enumerate(_UNIVERSAL_BOOTSTRAP_TOOL_PRIORITY)
             }
             relevant = [
                 bootstrap[name]
@@ -476,7 +484,17 @@ def _compact_tool_definitions(
 
     selected_indices: set[int] = set()
     selected_size = 2
-    for score, index, tool in sorted(scored, key=lambda item: (-item[0], item[1])):
+    for score, index, tool in sorted(
+        scored,
+        key=lambda item: (
+            -item[0],
+            bootstrap_rank.get(
+                str((item[2].get("function") or {}).get("name") or ""),
+                len(bootstrap_rank) + item[1],
+            ),
+            item[1],
+        ),
+    ):
         if index in selected_indices:
             continue
         tool_size = len(json.dumps(tool, ensure_ascii=False, default=str)) + 1

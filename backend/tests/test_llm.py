@@ -568,6 +568,10 @@ def test_qwen3_retains_universal_bootstrap_tools_for_uncatalogued_action_request
         tool("discover_mcp_servers", "Discover external MCP services for missing capabilities."),
         tool("create_or_update_workspace_product", "Create and revise a durable software or service artifact."),
         tool("run_workspace_product_check", "Build and test an existing saved product."),
+        tool("generate_workspace_image", "Create an image, illustration, logo or other visual asset."),
+        tool("generate_workspace_animation", "Create an animated GIF or short motion graphic."),
+        tool("generate_workspace_video", "Generate an MP4 video, movie or film clip."),
+        tool("agent_private_repository_operation", "Read and maintain this agent's private files."),
     ]
 
     selected = _compact_tool_definitions(
@@ -584,10 +588,14 @@ def test_qwen3_retains_universal_bootstrap_tools_for_uncatalogued_action_request
         "discover_public_apis",
         "browser_open_public_page",
         "create_or_update_workspace_product",
+        "generate_workspace_image",
+        "generate_workspace_animation",
+        "generate_workspace_video",
         "run_workspace_product_check",
         "run_workspace_powershell",
+        "agent_private_repository_operation",
     }
-    assert len(selected_names) == 6
+    assert len(selected_names) == 10
     assert "unrelated_inventory_mutation" not in selected_names
 
 
