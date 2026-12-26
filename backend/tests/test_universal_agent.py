@@ -120,6 +120,8 @@ def test_simple_text_tasks_bypass_tool_selection_and_use_kernel_planning():
         "Translate this sentence into French: Good morning.",
         "Draft a concise email asking to reschedule a meeting.",
         "Explain how to save a PDF document.",
+        "Write a short video script about teamwork.",
+        "Explain how to create a short movie.",
     )
     for task in text_tasks:
         assert task_requires_tool_execution(task) is False, task
@@ -130,6 +132,15 @@ def test_real_execution_research_and_artifact_requests_keep_tool_capabilities():
     tool_tasks = (
         "Research the latest pricing for this API.",
         "Could you search the web for three independent reviews?",
+        "Maintain private working files for this agent.",
+        "Create a short film with animated sequences.",
+        "Produce a movie trailer from this concept.",
+        "Build a tool that generates and edits videos.",
+        "Develop a plugin that connects this app to a service.",
+        "Create a playable game and save its source code.",
+        "Create a utility for researching technical documentation.",
+        "Could you help me create an image for this product?",
+        "Write a film script and then generate the video.",
         "Write a short report as a PDF file.",
         "Draw a simple flowchart for this process.",
         "Draft the update and then send it to the team.",

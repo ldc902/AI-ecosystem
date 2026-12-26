@@ -163,26 +163,28 @@ _EXPLANATORY_TEXT_REQUEST = re.compile(
     re.IGNORECASE,
 )
 _TOOL_ACTION_REQUEST = re.compile(
-    r"^(?:please\s+|kindly\s+|now\s+)?(?:research|search|browse|look\s+up|find|fetch|"
+    r"^(?:please\s+|kindly\s+|now\s+)?(?:research|search|browse|look\s+up|look\s+into|find|fetch|"
     r"retrieve|scrape|crawl|inspect|check|verify|download|upload|open|read|run|execute|compile|"
     r"build|implement|modify|edit|update|fix|debug|test|deploy|publish|connect|integrate|install|"
-    r"configure|send|submit|post|purchase|pay|transfer|book|reserve|delete|remove)\b|"
-    r"\b(?:i\s+want\s+you\s+to|i\s+need\s+you\s+to|please|help\s+me\s+to|go\s+ahead\s+and|"
-    r"can\s+you|could\s+you|would\s+you|will\s+you)\s+(?:please\s+)?(?:research|search|browse|look\s+up|find|fetch|retrieve|"
+    r"configure|send|submit|post|purchase|pay|transfer|book|reserve|delete|remove|maintain|manage)\b|"
+    r"\b(?:i\s+want\s+you\s+to|i\s+need\s+you\s+to|please|help\s+me(?:\s+to)?|go\s+ahead\s+and|"
+    r"can\s+you|could\s+you|would\s+you|will\s+you)\s+(?:please\s+)?(?:research|search|browse|look\s+up|look\s+into|find|fetch|retrieve|"
     r"scrape|crawl|inspect|check|verify|download|upload|open|read|run|execute|compile|build|"
     r"implement|modify|edit|update|fix|debug|test|deploy|publish|connect|integrate|install|"
-    r"configure|send|submit|post|purchase|pay|transfer|book|reserve|delete|remove)\b|"
-    r"\b(?:and\s+(?:then\s+)?)(?:run|execute|test|deploy|publish|send|submit|connect|integrate|"
-    r"upload|download|delete|remove|book|reserve)\b",
+    r"configure|send|submit|post|purchase|pay|transfer|book|reserve|delete|remove|maintain|manage)\b|"
+    r"\b(?:and\s+(?:then\s+)?|then\s+)(?:run|execute|test|deploy|publish|send|submit|connect|integrate|"
+    r"upload|download|delete|remove|book|reserve|maintain|manage)\b",
     re.IGNORECASE,
 )
 _ARTIFACT_CREATION_REQUEST = re.compile(
-    r"\b(?:create|generate|render|produce|design|draw|make|build|implement|save|export)\b"
-    r".{0,100}\b(?:images?|pictures?|illustrations?|logos?|videos?|animations?|audio|"
+    r"\b(?:create|generate|render|produce|design|draw|make|build|implement|develop|save|export)\b"
+    r".{0,120}\b(?:images?|pictures?|illustrations?|logos?|videos?|animations?|audio|"
     r"graphics?|charts?|diagrams?|flowcharts?|infographics?|drawings?|paintings?|"
+    r"movies?|films?|clips?|trailers?|documentaries?|reels?|shorts?|"
     r"websites?|apps?|web\s+apps?|mobile\s+apps?|applications?|games?|software|"
-    r"apis?|plugins?|integrations?|spreadsheets?|workbooks?|presentations?|slides?|slide\s+decks?|"
-    r"documents?|reports?|pdfs?|csvs?|scripts?|programs?|files?|folders?|products?|services?)\b",
+    r"apis?|plugins?|connectors?|tools?|agents?|platforms?|extensions?|modules?|components?|"
+    r"source\s+code|scripts?|programs?|utilities|spreadsheets?|workbooks?|presentations?|slides?|slide\s+decks?|"
+    r"documents?|reports?|pdfs?|csvs?|files?|folders?|products?|services?|courses?|workflows?|integrations?)\b",
     re.IGNORECASE,
 )
 _CURRENT_INFORMATION_REQUEST = re.compile(
@@ -198,6 +200,13 @@ _CURRENT_INFORMATION_REQUEST = re.compile(
 )
 _FILE_OUTPUT_REQUEST = re.compile(
     r"\b(?:as|into|to)\s+(?:a\s+|an\s+)?(?:pdf|file|spreadsheet|workbook|presentation|document|csv)\b",
+    re.IGNORECASE,
+)
+_CHAINED_ARTIFACT_ACTION = re.compile(
+    r"\b(?:and|then)\b.{0,80}\b(?:create|generate|render|produce|design|draw|make|build|implement|develop)\b"
+    r".{0,120}\b(?:images?|pictures?|illustrations?|logos?|videos?|animations?|audio|graphics?|"
+    r"movies?|films?|clips?|trailers?|games?|software|apis?|plugins?|tools?|agents?|apps?|"
+    r"websites?|source\s+code|scripts?|files?|products?|services?)\b",
     re.IGNORECASE,
 )
 
@@ -218,6 +227,7 @@ def task_requires_tool_execution(task: str) -> bool:
     has_current_information = bool(_CURRENT_INFORMATION_REQUEST.search(normalized))
     has_url = bool(re.search(r"https?://|\bwww\.", normalized, re.IGNORECASE))
     has_file_output = bool(_FILE_OUTPUT_REQUEST.search(normalized))
+    has_chained_artifact_action = bool(_CHAINED_ARTIFACT_ACTION.search(normalized))
     if _EXPLANATORY_TEXT_REQUEST.match(normalized):
         has_chained_side_effect = bool(re.search(
             r"\b(?:and|then)\s+(?:send|submit|post|purchase|pay|transfer|book|reserve|"
@@ -225,7 +235,13 @@ def task_requires_tool_execution(task: str) -> bool:
             normalized,
             re.IGNORECASE,
         ))
-        return bool(has_current_information or has_url or has_file_output or has_chained_side_effect)
+        return bool(
+            has_current_information
+            or has_url
+            or has_file_output
+            or has_chained_side_effect
+            or has_chained_artifact_action
+        )
     return bool(
         has_explicit_action
         or has_artifact_creation
