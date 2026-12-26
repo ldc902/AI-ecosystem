@@ -42,6 +42,7 @@ async def _execute_in_unprivileged_browser(job: dict) -> dict:
         "url": job["url"],
         "timeout_seconds": timeout,
         "max_text_chars": max(1_000, min(int(job.get("max_text_chars") or 30_000), 30_000)),
+        "steps": job.get("steps") or [],
     }
     process = await asyncio.create_subprocess_exec(
         sys.executable,
@@ -124,7 +125,8 @@ async def _handle_job(job_path: Path) -> None:
         job = json.loads(raw.decode("utf-8"))
         if (
             not isinstance(job, dict)
-            or set(job) != {"id", "action", "url", "timeout_seconds", "max_text_chars"}
+            or not {"id", "action", "url", "timeout_seconds", "max_text_chars"}.issubset(job)
+            or set(job) - {"id", "action", "url", "timeout_seconds", "max_text_chars", "steps"}
             or job.get("action") != "open_public_page"
         ):
             raise ValueError("Unsupported browser job.")
@@ -147,6 +149,8 @@ async def _handle_job(job_path: Path) -> None:
             "final_url": "",
             "text": "",
             "links": [],
+            "steps": [],
+            "controls": [],
             "error": str(exc)[:500],
         }
     job_id = str(job.get("id") or "") if isinstance(job, dict) else ""

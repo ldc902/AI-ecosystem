@@ -17,7 +17,60 @@ MAX_BROWSER_TEXT_CHARS = 30_000
 MAX_BROWSER_LINKS = 30
 MAX_BROWSER_RESULT_BYTES = 180_000
 MAX_BROWSER_JOB_BYTES = 8_000
+MAX_BROWSER_STEPS = 6
+MAX_BROWSER_STEP_LABEL_CHARS = 160
+MAX_BROWSER_STEP_VALUE_CHARS = 500
+MAX_BROWSER_CONTROLS = 20
 ALLOWED_BROWSER_STATUSES = {"passed", "failed", "rejected", "timed_out"}
+_BROWSER_STEP_KEYS = {
+    "click_link": {"action", "text"},
+    "fill_field": {"action", "label", "value"},
+    "scroll": {"action", "direction", "pages"},
+    "wait": {"action", "milliseconds"},
+}
+
+
+def validate_browser_steps(value: object) -> list[dict]:
+    """Validate bounded browser interactions that cannot submit forms."""
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > MAX_BROWSER_STEPS:
+        raise ValueError(f"Browser steps must be a list of at most {MAX_BROWSER_STEPS} actions.")
+    result: list[dict] = []
+    for index, raw in enumerate(value):
+        if not isinstance(raw, dict):
+            raise ValueError(f"Browser step {index + 1} must be an object.")
+        action = str(raw.get("action") or "").strip().casefold()
+        expected = _BROWSER_STEP_KEYS.get(action)
+        if expected is None or set(raw) != expected:
+            raise ValueError(f"Browser step {index + 1} has an unsupported action or fields.")
+        if action == "click_link":
+            label = " ".join(str(raw.get("text") or "").split())
+            if not label or len(label) > MAX_BROWSER_STEP_LABEL_CHARS:
+                raise ValueError("Link text must contain 1 to 160 characters.")
+            result.append({"action": action, "text": label})
+        elif action == "fill_field":
+            label = " ".join(str(raw.get("label") or "").split())
+            field_value = raw.get("value")
+            if not label or len(label) > MAX_BROWSER_STEP_LABEL_CHARS:
+                raise ValueError("Field label must contain 1 to 160 characters.")
+            if not isinstance(field_value, str) or len(field_value) > MAX_BROWSER_STEP_VALUE_CHARS:
+                raise ValueError("Field values must be text no longer than 500 characters.")
+            if chr(0) in field_value:
+                raise ValueError("Browser field values cannot contain NUL characters.")
+            result.append({"action": action, "label": label, "value": field_value})
+        elif action == "scroll":
+            direction = str(raw.get("direction") or "").strip().casefold()
+            pages = raw.get("pages")
+            if direction not in {"up", "down"} or type(pages) is not int or not 1 <= pages <= 3:
+                raise ValueError("Scroll steps require direction up/down and 1 to 3 pages.")
+            result.append({"action": action, "direction": direction, "pages": pages})
+        else:
+            milliseconds = raw.get("milliseconds")
+            if type(milliseconds) is not int or not 100 <= milliseconds <= 1500:
+                raise ValueError("Wait steps must be between 100 and 1500 milliseconds.")
+            result.append({"action": action, "milliseconds": milliseconds})
+    return result
 
 
 def _parse_browser_url(value: object) -> str:
@@ -119,7 +172,8 @@ def browser_operation_matches_task(query: str) -> bool:
         return False
     action = (
         "browse", "open", "visit", "inspect", "read", "review", "navigate",
-        "look at", "fetch", "load",
+        "look at", "fetch", "load", "click", "scroll", "fill", "interact",
+        "use the browser", "use a browser", "use computer",
     )
     target = (
         "website", "web site", "webpage", "web page", "url", "site",
@@ -133,8 +187,9 @@ async def open_public_browser_page(
     *,
     timeout_seconds: int | None = None,
     max_text_chars: int | None = None,
+    steps: object = None,
 ) -> dict:
-    """Render one public page in a disposable, isolated read-only browser."""
+    """Inspect public pages and perform bounded, non-submitting UI steps."""
     if not settings.browser_enabled:
         raise RuntimeError("The isolated public browser is disabled.")
     safe_url = await validate_public_https_url(url)
@@ -145,6 +200,7 @@ async def open_public_browser_page(
         raise ValueError("Browser limits must be integers.") from exc
     timeout = max(5, min(requested_timeout, int(settings.browser_timeout_seconds or 25), 25))
     text_limit = max(1_000, min(requested_text, MAX_BROWSER_TEXT_CHARS))
+    safe_steps = validate_browser_steps(steps)
 
     root = Path(settings.browser_jobs_path).resolve()
     inbox = root / "inbox"
@@ -159,6 +215,7 @@ async def open_public_browser_page(
         "url": safe_url,
         "timeout_seconds": timeout,
         "max_text_chars": text_limit,
+        "steps": safe_steps,
     }
     encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     if len(encoded) > MAX_BROWSER_JOB_BYTES:
@@ -220,6 +277,30 @@ async def open_public_browser_page(
                         continue
                     safe_links.append({"text": label, "url": validated_href})
                 result["links"] = safe_links
+                raw_steps = result.get("steps", [])
+                if not isinstance(raw_steps, list) or len(raw_steps) > MAX_BROWSER_STEPS:
+                    raise RuntimeError("The browser worker returned an invalid action history.")
+                result["steps"] = [
+                    {
+                        "action": str(item.get("action") or "")[:32],
+                        "status": str(item.get("status") or "")[:24],
+                        "detail": " ".join(str(item.get("detail") or "").split())[:240],
+                    }
+                    for item in raw_steps if isinstance(item, dict)
+                ]
+                raw_controls = result.get("controls", [])
+                if not isinstance(raw_controls, list) or len(raw_controls) > MAX_BROWSER_CONTROLS:
+                    raise RuntimeError("The browser worker returned an invalid control list.")
+                result["controls"] = [
+                    {
+                        "label": " ".join(str(item.get("label") or "").split())[:MAX_BROWSER_STEP_LABEL_CHARS],
+                        "type": str(item.get("type") or "")[:32],
+                        "tag": str(item.get("tag") or "")[:16],
+                        "placeholder": " ".join(str(item.get("placeholder") or "").split())[:160],
+                    }
+                    for item in raw_controls if isinstance(item, dict)
+                    and str(item.get("label") or "").strip()
+                ]
                 return result
             await asyncio.sleep(0.2)
         raise TimeoutError("The public browser did not return before the job deadline.")
