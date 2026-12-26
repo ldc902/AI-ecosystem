@@ -156,6 +156,7 @@ def test_simple_text_tasks_bypass_tool_selection_and_use_kernel_planning():
         "Draft a concise email asking to reschedule a meeting.",
         "Explain how to save a PDF document.",
         "Write a short video script about teamwork.",
+        "Write a short film script.",
         "Explain how to create a short movie.",
     )
     for task in text_tasks:
@@ -170,6 +171,8 @@ def test_real_execution_research_and_artifact_requests_keep_tool_capabilities():
         "Maintain private working files for this agent.",
         "Create a short film with animated sequences.",
         "Produce a movie trailer from this concept.",
+        "Write a tool that generates videos.",
+        "Write code for a small calculation utility.",
         "Build a tool that generates and edits videos.",
         "Develop a plugin that connects this app to a service.",
         "Create a playable game and save its source code.",

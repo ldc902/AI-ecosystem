@@ -80,11 +80,11 @@ UNIVERSAL_EXECUTION_PRINCIPLES = (
 )
 
 _PRODUCT_BUILD_INTENT = re.compile(
-    r"\b(?:build|create|develop|implement|construct|produce|design|prototype|ship|deliver|make)\b",
+    r"\b(?:build|create|develop|implement|construct|produce|design|prototype|ship|deliver|make|write|code)\b",
     re.IGNORECASE,
 )
 _PRODUCT_BUILD_ARTIFACT = re.compile(
-    r"\b(?:products?|services?|software|source\s+code|tools?|agents?|websites?|web apps?|"
+    r"\b(?:products?|services?|software|code|source\s+code|tools?|agents?|websites?|web apps?|"
     r"mobile apps?|applications?|apis?|saas|dashboards?|games?|plugins?|platforms?|"
     r"digital tools?|storefronts?|e-commerce|client portals?|microservices?|browser extensions?|"
     r"extensions?|modules?|components?|courses?|training programs?|workflows?|integrations?)\b",
@@ -109,7 +109,14 @@ def is_product_or_service_build_task(task: str) -> bool:
         return False
     if not _PRODUCT_BUILD_ARTIFACT.search(normalized):
         return False
-    # Researching or deciding whether to build something is not itself a build request.
+    # Explanations and feasibility questions are not themselves build requests.
+    if re.match(
+        r"^(?:what\b|why\b|how(?:\s+(?:to|do|does|can|could|would|should))?\b|"
+        r"explain\b|describe\b|tell\s+me\b)",
+        normalized,
+        re.IGNORECASE,
+    ):
+        return False
     if re.search(
         r"\b(?:whether to|whether we should|should we|evaluate whether|research whether)\b",
         normalized,
@@ -271,6 +278,7 @@ def task_requires_tool_execution(task: str) -> bool:
             has_current_information
             or has_url
             or has_file_output
+            or is_product_or_service_build_task(normalized)
             or has_chained_side_effect
             or has_chained_artifact_action
         )
