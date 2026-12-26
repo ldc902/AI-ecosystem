@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import subprocess
 import sys
 import uuid
@@ -19,6 +20,8 @@ MAX_TOTAL_SCENE_BYTES = 256_000_000
 MAX_SOUNDTRACK_BYTES = 64_000_000
 MAX_OUTPUT_BYTES = 128_000_000
 MAX_DURATION_SECONDS = 600
+MAX_SUBTITLE_CUES = 200
+MAX_SUBTITLE_DOCUMENT_BYTES = 128_000
 RESOLUTIONS = {"720p": (1280, 720), "1080p": (1920, 1080)}
 SOUNDTRACK_SUFFIXES = {".mp3", ".wav", ".aac", ".m4a", ".ogg", ".flac"}
 
@@ -135,12 +138,70 @@ def _scene_video_filter(
     )
 
 
+def _srt_time_seconds(value: str) -> float:
+    match = re.fullmatch(r"(\d{2,}):(\d{2}):(\d{2}),(\d{3})", value)
+    if match is None:
+        raise ValueError("A subtitle document contains an invalid SubRip timestamp.")
+    hours, minutes, seconds, milliseconds = (int(item) for item in match.groups())
+    if minutes > 59 or seconds > 59:
+        raise ValueError("A subtitle document contains an invalid timestamp component.")
+    return hours * 3600 + minutes * 60 + seconds + milliseconds / 1000
+
+
+def _validate_srt_document(
+    content: str,
+    *,
+    expected_count: int,
+    film_duration: float,
+) -> None:
+    if not isinstance(content, str) or len(content.encode("utf-8")) > MAX_SUBTITLE_DOCUMENT_BYTES:
+        raise ValueError("The staged subtitle document is missing or exceeds 128 KB.")
+    blocks = [item for item in re.split(r"\n\s*\n", content.replace("\r\n", "\n").strip()) if item]
+    if len(blocks) != expected_count or not 1 <= expected_count <= MAX_SUBTITLE_CUES:
+        raise ValueError("The staged subtitle cue count does not match the job request.")
+    previous_start = -1.0
+    for index, block in enumerate(blocks, start=1):
+        lines = block.splitlines()
+        if len(lines) != 3 or lines[0].strip() != str(index):
+            raise ValueError("The staged subtitle document has an invalid cue structure.")
+        times = re.fullmatch(r"(.+) --> (.+)", lines[1].strip())
+        if times is None:
+            raise ValueError("The staged subtitle document has an invalid cue time range.")
+        start = _srt_time_seconds(times.group(1))
+        end = _srt_time_seconds(times.group(2))
+        caption = lines[2]
+        if (
+            start < previous_start
+            or not 0 <= start < end
+            or end > film_duration + 0.02
+            or not caption
+            or len(caption) > 500
+            or any(char in caption for char in ("{", "}", "<", ">", chr(92)))
+            or any(ord(char) < 32 for char in caption)
+        ):
+            raise ValueError("A staged subtitle cue is out of order, out of range, or contains unsafe markup.")
+        previous_start = start
+
+
+def _subtitle_filter(job_id: str) -> str:
+    safe_id = str(uuid.UUID(str(job_id)))
+    return (
+        f"subtitles=filename=/jobs/assets/{safe_id}/captions.srt:"
+        "fontsdir=/usr/share/fonts/truetype/dejavu:charenc=UTF-8"
+    )
+
+
 def _validate_job(job: object) -> dict[str, Any]:
     required = {
-        "id", "action", "scene_count", "scene_ranges", "soundtrack_extension",
-        "resolution", "fps", "timeout_seconds",
+        "id", "action", "scene_count", "scene_ranges",
+        "soundtrack_extension", "resolution", "fps", "timeout_seconds",
     }
-    if not isinstance(job, dict) or set(job) != required or job.get("action") != "assemble_film":
+    subtitle_aware = required | {"subtitle_count"}
+    if (
+        not isinstance(job, dict)
+        or set(job) not in (required, subtitle_aware)
+        or job.get("action") != "assemble_film"
+    ):
         raise ValueError("Unsupported media assembly job.")
     job_id = str(job.get("id") or "")
     uuid.UUID(job_id)
@@ -148,6 +209,9 @@ def _validate_job(job: object) -> dict[str, Any]:
     if type(scene_count) is not int or not 2 <= scene_count <= MAX_SCENE_COUNT:
         raise ValueError("Film assembly requires 2 to 12 scene assets.")
     scene_ranges = _validate_scene_ranges(job.get("scene_ranges"), scene_count)
+    subtitle_count = job.get("subtitle_count", 0)
+    if type(subtitle_count) is not int or not 0 <= subtitle_count <= MAX_SUBTITLE_CUES:
+        raise ValueError("Subtitle count must be between 0 and 200.")
     resolution = str(job.get("resolution") or "")
     if resolution not in RESOLUTIONS:
         raise ValueError("Unsupported output resolution.")
@@ -164,6 +228,7 @@ def _validate_job(job: object) -> dict[str, Any]:
         "id": job_id,
         "scene_count": scene_count,
         "scene_ranges": scene_ranges,
+        "subtitle_count": subtitle_count,
         "resolution": resolution,
         "fps": fps,
         "timeout_seconds": timeout,
@@ -209,6 +274,18 @@ def assemble(job: dict[str, Any]) -> dict[str, Any]:
     if not 0 < total_duration <= MAX_DURATION_SECONDS:
         raise ValueError("Combined film duration exceeds 600 seconds.")
 
+    subtitle_path = None
+    if job["subtitle_count"]:
+        subtitle_path = asset_dir / "captions.srt"
+        if not subtitle_path.is_file() or subtitle_path.stat().st_size > MAX_SUBTITLE_DOCUMENT_BYTES:
+            raise ValueError("The staged subtitle file is missing or oversized.")
+        subtitle_content = subtitle_path.read_text(encoding="utf-8")
+        _validate_srt_document(
+            subtitle_content,
+            expected_count=job["subtitle_count"],
+            film_duration=total_duration,
+        )
+
     inputs: list[str] = []
     for path in scene_paths:
         inputs.extend(["-i", str(path)])
@@ -238,7 +315,11 @@ def assemble(job: dict[str, Any]) -> dict[str, Any]:
         )
     labels = "".join(f"[v{index}]" for index in range(job["scene_count"]))
     filters.append(f"{labels}concat=n={job['scene_count']}:v=1:a=0[outv]")
-    output_map = ["-map", "[outv]"]
+    video_output_label = "[outv]"
+    if subtitle_path is not None:
+        filters.append(f"[outv]{_subtitle_filter(job_id)}[captionedv]")
+        video_output_label = "[captionedv]"
+    output_map = ["-map", video_output_label]
     if soundtrack_path is not None:
         filters.append(f"[{job['scene_count']}:a:0]aresample=48000,apad[aout]")
         output_map.extend(["-map", "[aout]"])
@@ -290,6 +371,8 @@ def assemble(job: dict[str, Any]) -> dict[str, Any]:
         "video_codec": "h264",
         "size_bytes": output_path.stat().st_size,
         "scene_count": job["scene_count"],
+        "subtitles_burned_in": subtitle_path is not None,
+        "subtitle_count": job["subtitle_count"],
         "trimmed_scene_count": sum(
             start > 0 or end < source_duration
             for (start, end), source_duration in zip(scene_ranges, scene_source_durations)

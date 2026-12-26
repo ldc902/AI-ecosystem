@@ -25,6 +25,9 @@ MAX_SCENE_TOTAL_BYTES = 256_000_000
 MAX_SOUNDTRACK_BYTES = 64_000_000
 MAX_FILM_OUTPUT_BYTES = 128_000_000
 MAX_FILM_DURATION_SECONDS = 600
+MAX_SUBTITLE_CUES = 200
+MAX_SUBTITLE_TEXT_CHARS = 500
+MAX_SUBTITLE_DOCUMENT_BYTES = 128_000
 ALLOWED_RESOLUTIONS = {"720p": (1280, 720), "1080p": (1920, 1080)}
 ALLOWED_FPS = {24, 25, 30}
 ALLOWED_SOUNDTRACK_TYPES = {
@@ -87,6 +90,77 @@ def normalize_scene_ranges(
     return normalized
 
 
+def normalize_subtitle_cues(subtitles: list[dict] | None) -> list[dict]:
+    """Validate final-timeline subtitle cues and remove FFmpeg/ASS markup control characters."""
+    if subtitles is None:
+        return []
+    if not isinstance(subtitles, list) or len(subtitles) > MAX_SUBTITLE_CUES:
+        raise ValueError(f"Provide no more than {MAX_SUBTITLE_CUES} subtitle cues.")
+    normalized: list[dict] = []
+    previous_start = -1.0
+    for index, cue in enumerate(subtitles):
+        if not isinstance(cue, dict) or set(cue) != {"start_seconds", "end_seconds", "text"}:
+            raise ValueError(f"Subtitle cue {index + 1} must contain start_seconds, end_seconds, and text only.")
+        raw_start, raw_end, raw_text = (
+            cue.get("start_seconds"), cue.get("end_seconds"), cue.get("text")
+        )
+        if (
+            isinstance(raw_start, bool) or not isinstance(raw_start, (int, float))
+            or not math.isfinite(float(raw_start))
+            or isinstance(raw_end, bool) or not isinstance(raw_end, (int, float))
+            or not math.isfinite(float(raw_end))
+        ):
+            raise ValueError(f"Subtitle cue {index + 1} timestamps must be finite numbers.")
+        start, end = float(raw_start), float(raw_end)
+        if not 0 <= start < end <= MAX_FILM_DURATION_SECONDS:
+            raise ValueError(f"Subtitle cue {index + 1} must use a positive time range within 600 seconds.")
+        if int(round(start * 1000)) >= int(round(end * 1000)):
+            raise ValueError(f"Subtitle cue {index + 1} must retain a positive range at millisecond precision.")
+        if start < previous_start:
+            raise ValueError("Subtitle cues must be ordered by their start time.")
+        previous_start = start
+        if not isinstance(raw_text, str):
+            raise ValueError(f"Subtitle cue {index + 1} text must be a string.")
+        text = " ".join(raw_text.split())
+        # SRT is handed to libass as a fixed local file. Remove override and
+        # markup delimiters so model/user text cannot inject ASS styling.
+        text = (
+            text.replace("\\", "／")
+            .replace("{", "(").replace("}", ")")
+            .replace("<", "‹").replace(">", "›")
+        )
+        if not text or len(text) > MAX_SUBTITLE_TEXT_CHARS:
+            raise ValueError(
+                f"Subtitle cue {index + 1} text must contain 1 to {MAX_SUBTITLE_TEXT_CHARS} characters."
+            )
+        normalized.append({
+            "start_seconds": start,
+            "end_seconds": end,
+            "text": text,
+        })
+    return normalized
+
+
+def _srt_timestamp(seconds: float) -> str:
+    milliseconds = int(round(float(seconds) * 1000))
+    hours, remainder = divmod(milliseconds, 3_600_000)
+    minutes, remainder = divmod(remainder, 60_000)
+    whole_seconds, millis = divmod(remainder, 1000)
+    return f"{hours:02d}:{minutes:02d}:{whole_seconds:02d},{millis:03d}"
+
+
+def build_srt_document(subtitles: list[dict]) -> str:
+    """Render already-validated timed cues as a UTF-8 SubRip document."""
+    blocks = []
+    for index, cue in enumerate(subtitles, start=1):
+        blocks.append(
+            f"{index}\n"
+            f"{_srt_timestamp(cue['start_seconds'])} --> {_srt_timestamp(cue['end_seconds'])}\n"
+            f"{cue['text']}"
+        )
+    return ("\n\n".join(blocks) + "\n") if blocks else ""
+
+
 def _safe_output_name(value: object) -> str:
     name = str(value or "assembled-film.mp4").strip().split("/")[-1].split("\\")[-1]
     name = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-._") or "assembled-film"
@@ -116,6 +190,7 @@ async def assemble_workspace_film(
     scene_asset_ids: list[str],
     soundtrack_asset_id: str | None = None,
     scene_ranges: list[dict | None] | None = None,
+    subtitles: list[dict] | None = None,
     title: str = "Assembled film",
     resolution: str = "1080p",
     fps: int = 24,
@@ -143,6 +218,10 @@ async def assemble_workspace_film(
     if type(fps) is not int or fps not in ALLOWED_FPS:
         raise ValueError("Film frame rate must be 24, 25, or 30 FPS.")
     normalized_scene_ranges = normalize_scene_ranges(scene_ranges, len(normalized_ids))
+    normalized_subtitles = normalize_subtitle_cues(subtitles)
+    subtitle_document = build_srt_document(normalized_subtitles)
+    if len(subtitle_document.encode("utf-8")) > MAX_SUBTITLE_DOCUMENT_BYTES:
+        raise ValueError("The generated subtitle document exceeds 128 KB.")
 
     requested_ids = list(normalized_ids)
     if soundtrack_asset_id:
@@ -193,6 +272,7 @@ async def assemble_workspace_film(
         "action": "assemble_film",
         "scene_count": len(scene_bytes),
         "scene_ranges": normalized_scene_ranges,
+        "subtitle_count": len(normalized_subtitles),
         "soundtrack_extension": soundtrack_extension,
         "resolution": resolution,
         "fps": fps,
@@ -208,6 +288,10 @@ async def assemble_workspace_film(
         if soundtrack is not None and soundtrack_extension:
             path = job_dir / f"soundtrack{soundtrack_extension}"
             path.write_bytes(soundtrack)
+            path.chmod(0o660)
+        if subtitle_document:
+            path = job_dir / "captions.srt"
+            path.write_text(subtitle_document, encoding="utf-8", newline="\n")
             path.chmod(0o660)
 
         temporary = inbox / f".{job_id}.tmp"
@@ -235,6 +319,8 @@ async def assemble_workspace_film(
                     raise RuntimeError(f"Isolated video assembly failed: {diagnostic}")
                 if not output_path.is_file():
                     raise RuntimeError("The media editor did not create the requested MP4 output.")
+                if result.get("subtitles_burned_in") is not bool(normalized_subtitles):
+                    raise RuntimeError("The media editor subtitle verification did not match the submitted cues.")
                 if output_path.stat().st_size > MAX_FILM_OUTPUT_BYTES:
                     raise RuntimeError("The assembled MP4 exceeds the 128 MB output limit.")
                 output_data = await asyncio.to_thread(output_path.read_bytes)
@@ -268,6 +354,8 @@ async def assemble_workspace_film(
                     "scene_count": len(scene_bytes),
                     "trimmed_scene_count": int(result.get("trimmed_scene_count") or 0),
                     "scene_ranges": result.get("scene_ranges") or [],
+                    "subtitle_count": len(normalized_subtitles),
+                    "subtitles_burned_in": bool(result.get("subtitles_burned_in")),
                     "soundtrack_included": soundtrack is not None,
                     "duration_seconds": duration,
                     "width": int(result.get("width") or width),

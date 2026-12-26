@@ -6664,7 +6664,8 @@ class AgentOrchestrator:
                                 "First use list_workspace_assets to identify exact scene asset IDs; scene_asset_ids order is the final timeline order. "
                                 "Use this after creating separate video scenes for a short film, movie, documentary, trailer, or montage. "
                                 "Optionally supply a saved audio asset as soundtrack_asset_id. Optionally supply scene_ranges with one entry per scene to trim source footage by in/out times in seconds; use null for an untrimmed scene. The editor validates each range against the source clip, normalizes the selected footage, joins the scenes with clean cuts, optionally adds the soundtrack, and stores the verified H.264 MP4 as a new WorkspaceAsset. "
-                                "It does not invent scenes, add transitions, preserve source-clip audio, create subtitles, or publish the film. "
+                                "Optional subtitles are burned into the rendered video using timed cue text on the final film timeline. "
+                                "It does not invent scenes, add transitions, preserve source-clip audio, add graphic overlays, or publish the film. "
                                 "The editor runs in a network-disabled container and rejects missing, non-MP4, invalid, oversized, or overlong inputs. "
                                 "After assembly, inspect the returned asset ID and use its content endpoint for preview or later delivery."
                             ),
@@ -6696,6 +6697,21 @@ class AgentOrchestrator:
                                             "additionalProperties": False,
                                         },
                                         "description": "Optional per-scene source in/out points in seconds. Supply exactly one entry per scene asset; null preserves the full source clip. start_seconds defaults to 0; end_seconds defaults to the source clip end.",
+                                    },
+                                    "subtitles": {
+                                        "type": "array",
+                                        "maxItems": 200,
+                                        "items": {
+                                            "type": "object",
+                                            "properties": {
+                                                "start_seconds": {"type": "number", "minimum": 0, "maximum": 599.999},
+                                                "end_seconds": {"type": "number", "minimum": 0.001, "maximum": 600},
+                                                "text": {"type": "string", "minLength": 1, "maxLength": 500},
+                                            },
+                                            "required": ["start_seconds", "end_seconds", "text"],
+                                            "additionalProperties": False,
+                                        },
+                                        "description": "Optional timed subtitle cues, max 200. Times are seconds on the final assembled timeline (after scene trimming), not source-clip time. Cues must be chronological and end within the final film duration.",
                                     },
                                     "title": {"type": "string", "minLength": 1, "maxLength": 160},
                                     "resolution": {"type": "string", "enum": ["720p", "1080p"], "default": "1080p"},
@@ -13281,6 +13297,7 @@ class AgentOrchestrator:
                                                     "scene_asset_ids": arguments.get("scene_asset_ids"),
                                                     "soundtrack_asset_id": arguments.get("soundtrack_asset_id"),
                                                     "scene_ranges": arguments.get("scene_ranges"),
+                                                    "subtitles": arguments.get("subtitles"),
                                                     "title": str(arguments.get("title") or "Assembled film")[:160],
                                                     "resolution": str(arguments.get("resolution") or "1080p"),
                                                     "fps": arguments.get("fps", 24),
@@ -13312,7 +13329,9 @@ class AgentOrchestrator:
                                                         + str(tool_result.get("duration_seconds") or "unknown")
                                                         + " seconds; "
                                                         + str(tool_result.get("trimmed_scene_count") or 0)
-                                                        + " scene(s) trimmed."
+                                                        + " scene(s) trimmed; "
+                                                        + str(tool_result.get("subtitle_count") or 0)
+                                                        + " subtitle cue(s) burned in."
                                                     )
                                                 except Exception as media_error:
                                                     tool_result = {

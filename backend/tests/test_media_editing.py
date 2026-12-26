@@ -7,7 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from app.media_editing import normalize_scene_ranges
+from app.media_editing import (
+    build_srt_document,
+    normalize_scene_ranges,
+    normalize_subtitle_cues,
+)
 
 
 WORKER_PATH = Path(__file__).resolve().parents[2] / "media" / "execute.py"
@@ -23,6 +27,7 @@ def _job(scene_ranges):
         "action": "assemble_film",
         "scene_count": 2,
         "scene_ranges": scene_ranges,
+        "subtitle_count": 0,
         "soundtrack_extension": None,
         "resolution": "1080p",
         "fps": 24,
@@ -79,3 +84,87 @@ def test_worker_rejects_ranges_outside_source_duration_and_builds_trim_filter():
         _clip_range({"start_seconds": 5.0, "end_seconds": None}, 5.0)
     built = _scene_video_filter(1, selected, fps=24, width=1920, height=1080)
     assert built.startswith("[1:v:0]trim=start=1.500000:end=4.000000,fps=24,")
+
+
+
+def test_subtitle_cues_render_to_safe_srt_on_the_final_timeline():
+    cues = normalize_subtitle_cues([
+        {
+            "start_seconds": 0.2,
+            "end_seconds": 1.4,
+            "text": "<b>{unsafe}</b>\\N Hello   world",
+        }
+    ])
+    assert cues == [{
+        "start_seconds": 0.2,
+        "end_seconds": 1.4,
+        "text": "‹b›(unsafe)‹/b›／N Hello world",
+    }]
+    document = build_srt_document(cues)
+    assert document == (
+        "1\n"
+        "00:00:00,200 --> 00:00:01,400\n"
+        "‹b›(unsafe)‹/b›／N Hello world\n"
+    )
+    WORKER["_validate_srt_document"](
+        document,
+        expected_count=1,
+        film_duration=2.0,
+    )
+
+
+def test_subtitle_cues_reject_unordered_out_of_range_and_oversized_values():
+    with pytest.raises(ValueError, match="ordered"):
+        normalize_subtitle_cues([
+            {"start_seconds": 2, "end_seconds": 3, "text": "Later"},
+            {"start_seconds": 1, "end_seconds": 2, "text": "Earlier"},
+        ])
+    with pytest.raises(ValueError, match="positive time range"):
+        normalize_subtitle_cues([
+            {"start_seconds": 2, "end_seconds": 2, "text": "Empty"},
+        ])
+    with pytest.raises(ValueError, match="millisecond precision"):
+        normalize_subtitle_cues([
+            {"start_seconds": 0.0001, "end_seconds": 0.0002, "text": "Too short"},
+        ])
+    with pytest.raises(ValueError, match="characters"):
+        normalize_subtitle_cues([
+            {"start_seconds": 0, "end_seconds": 1, "text": "x" * 501},
+        ])
+    with pytest.raises(ValueError, match="no more than"):
+        normalize_subtitle_cues([
+            {"start_seconds": 0, "end_seconds": 1, "text": "x"}
+            for _ in range(201)
+        ])
+
+
+def test_worker_validates_subtitle_count_and_final_film_duration():
+    legacy_job = _job([None, None])
+    legacy_job.pop("subtitle_count")
+    assert _validate_job(legacy_job)["subtitle_count"] == 0
+    job = _job([None, None])
+    job["subtitle_count"] = 1
+    assert _validate_job(job)["subtitle_count"] == 1
+    bad_count = dict(job, subtitle_count=201)
+    with pytest.raises(ValueError, match="between 0 and 200"):
+        _validate_job(bad_count)
+    document = build_srt_document(normalize_subtitle_cues([
+        {"start_seconds": 1, "end_seconds": 2, "text": "A caption"},
+    ]))
+    with pytest.raises(ValueError, match="out of order, out of range"):
+        WORKER["_validate_srt_document"](
+            document,
+            expected_count=1,
+            film_duration=1.5,
+        )
+
+
+def test_worker_builds_a_fixed_local_subtitle_filter_path():
+    job_id = "e58fbf8a-49af-4f87-9055-ec59632f94fb"
+    value = WORKER["_subtitle_filter"](job_id)
+    assert value == (
+        f"subtitles=filename=/jobs/assets/{job_id}/captions.srt:"
+        "fontsdir=/usr/share/fonts/truetype/dejavu:charenc=UTF-8"
+    )
+    with pytest.raises(ValueError):
+        WORKER["_subtitle_filter"]("../../etc/passwd")

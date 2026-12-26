@@ -125,15 +125,17 @@ async def _handle_job(job_path: Path) -> None:
         if len(raw) > MAX_JOB_BYTES:
             raise ValueError("Media assembly request exceeded its size limit.")
         job = json.loads(raw.decode("utf-8"))
+        required_fields = {
+            "id", "action", "scene_count", "scene_ranges",
+            "soundtrack_extension", "resolution", "fps", "timeout_seconds",
+        }
         if (
             not isinstance(job, dict)
-            or set(job) != {
-                "id", "action", "scene_count", "scene_ranges", "soundtrack_extension",
-                "resolution", "fps", "timeout_seconds",
-            }
+            or set(job) not in (required_fields, required_fields | {"subtitle_count"})
             or job.get("action") != "assemble_film"
         ):
             raise ValueError("Unsupported media editor job.")
+        job.setdefault("subtitle_count", 0)
         job_id = str(job.get("id") or "")
         uuid.UUID(job_id)
         result = await _execute_unprivileged(job)

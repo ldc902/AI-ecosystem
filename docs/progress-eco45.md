@@ -32,11 +32,12 @@ The branch supports short MP4 generation through the configured fal.ai integrati
 - 2–12 stored MP4 scene assets are supplied in final playback order.
 - Optional per-scene `scene_ranges` provide source-footage in/out points in seconds, in final timeline order. Each range is validated against the probed source duration before rendering.
 - Selected footage is normalized to supported frame rates and 720p/1080p dimensions, then joined with hard cuts.
-- Source clips and soundtrack remain unchanged. The new output is validated and saved to shared Assets; the result reports how many scenes were trimmed.
+- Optional `subtitles` supply up to 200 timed cue entries on the final, post-trim film timeline. The isolated worker validates the SRT structure, cue ordering, markup characters, and cue end times before burning captions into the MP4 with FFmpeg/libass.
+- Subtitle text and the completed MP4 are bounded in size. The resulting MP4 is probed and stored as a new shared Asset; source clips and soundtrack remain unchanged.
 - The worker has no network access and applies bounded file sizes, duration, execution time, and an unprivileged FFmpeg process.
 - Assembly is distinct from short text-to-video generation.
 
-This is sequential clip assembly with per-scene in/out trimming, not a complete nonlinear editor: transitions, source-audio retention, overlays, subtitles, compositing, colour grading, and advanced sound mixing are not claimed.
+This is sequential clip assembly with per-scene in/out trimming and burned-in subtitles, not a complete nonlinear editor: transitions, source-audio retention, graphic overlays, compositing, colour grading, and advanced sound mixing are not claimed.
 
 ### Safe interaction with public page controls
 
@@ -62,7 +63,7 @@ This advances public web interaction; it is not a general desktop-control runtim
 
 ## Remaining capability work
 
-1. **Full video editing:** add source-footage trimming, clip-level in/out points, transitions, titles, overlays, subtitles, compositing, colour grading, and richer audio mixing.
+1. **Full video editing:** add transitions, animated titles, graphic overlays, compositing, colour grading, source-audio retention, and richer audio mixing.
 2. **Image-editing depth:** add masks/inpainting, multiple source images, and revision history after provider input validation and runtime tests support them.
 3. **Computer use:** implement and validate sandboxed computer interaction beyond public-page browser operations; do not imply unrestricted host desktop access.
 4. **Build-anything loop:** strengthen the full product lifecycle: inspect source, implement, test, repair, package, version, deploy when authorized, and verify the deployed result.
@@ -82,9 +83,9 @@ Run the focused backend suite from `backend/`:
 pytest tests/test_media_editing.py tests/test_openai_media.py tests/test_universal_agent.py tests/test_native_services.py tests/test_integration_permissions.py tests/test_orchestrator.py
 ```
 
-The provider request is mocked in tests. These tests do not make a paid OpenAI request or prove that a production OpenAI credential is enabled. The isolated media editor has focused tests in `tests/test_media_editing.py` for source-range validation, worker job validation, clip-duration bounds, and generated FFmpeg trim filters. Browser tests cover the standalone-button DOM safety gate and reject submit/form-contained buttons.
+The provider request is mocked in tests. These tests do not make a paid OpenAI request or prove that a production OpenAI credential is enabled. The isolated media editor has focused tests in `tests/test_media_editing.py` for source-range validation, subtitle/SRT normalization, timeline limits, worker job validation, and generated FFmpeg trim/subtitle filters. A dedicated CI media-container smoke test builds the actual FFmpeg image, burns a sample caption into a generated clip, and probes the resulting H.264 MP4. Browser tests cover the standalone-button DOM safety gate and reject submit/form-contained buttons.
 
-The latest GitHub Actions run for commit `3d40c79` completed with 995 backend tests passing and one failure in `test_tool_execution_failure_is_marked_partial_and_handed_to_downstream_agent`. The isolated public-browser and sandbox smoke tests passed; the pull-request frontend typecheck/build/runtime smoke test also passed. The remaining backend failure is in downstream review after an upstream tool-mode failure, not in the browser-control change. CI is not currently green.
+The latest GitHub Actions run for commit `dcb0880` completed with 1,005 backend tests passing and one failure in `test_tool_execution_failure_is_marked_partial_and_handed_to_downstream_agent`. The isolated public-browser and sandbox smoke tests passed. The remaining backend failure is in downstream review after an upstream tool-mode failure; the video-trimming tests passed. A dedicated subtitle-rendering container smoke test is included with this capability increment. CI is not currently green.
 
 ## Documentation housekeeping
 

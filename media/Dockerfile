@@ -3,7 +3,8 @@ FROM python:3.12-slim
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg \
+    && apt-get install -y --no-install-recommends ffmpeg libass9 fonts-dejavu-core \
+    && ffmpeg -hide_banner -filters 2>&1 | grep -q ' subtitles ' \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 workspace \
     && useradd --uid 10002 --gid 10001 --no-create-home --shell /usr/sbin/nologin media
