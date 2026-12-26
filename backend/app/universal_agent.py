@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import re
 
-from app.income_opportunities import build_income_discovery_contract, is_income_related_task
-
 
 CAPABILITY_DOMAINS = (
     ("research", ("research", "market", "competitor", "customer", "documentation", "search")),
@@ -137,6 +135,4 @@ def build_universal_agent_contract(
         "This contract is task guidance only. It does not add tools, credentials, budget, permissions, "
         "or approval and cannot override higher-priority safety or runtime controls.",
     ]
-    if is_income_related_task(normalized_task):
-        lines.extend(("", build_income_discovery_contract(normalized_task)))
     return "\n".join(lines)[:11000]

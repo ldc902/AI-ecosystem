@@ -85,7 +85,7 @@ def test_email_content_is_not_automatically_media_creation():
     assert "marketing" in authored_content_domains
 
 
-def test_business_goal_contract_covers_full_monetization_lifecycle():
+def test_business_goal_contract_keeps_generic_monetization_principles_in_universal_layer():
     contract = build_universal_agent_contract(
         "Find a profitable business opportunity and generate revenue.",
         allow_auto_spawn=True,
@@ -95,12 +95,12 @@ def test_business_goal_contract_covers_full_monetization_lifecycle():
         "not only starting a business",
         "risk-adjusted net income",
         "actual cash received",
-        "not authorization",
         "delegation",
     ):
         assert phrase in contract
     assert "decide whether delegation materially improves this task" in contract
-    assert "Autonomous income discovery and evaluation" in contract
+    # Income-discovery details are an optional orchestrator extension, not part of the universal core.
+    assert "Autonomous income discovery and evaluation" not in contract
 
 
 def test_empty_task_does_not_invent_a_capability_domain():
