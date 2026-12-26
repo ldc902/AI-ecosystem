@@ -250,6 +250,7 @@ def test_external_repository_reads_route_to_tools_but_ordinary_lists_remain_text
         "Show the branches in the GitHub repository acme/widget.",
         "List open pull requests in acme/widget.",
         "Could you inspect the repository files in acme/widget?",
+        "Inspect the GitHub repository acme/widget.",
     )
     for task in resource_tasks:
         assert task_requires_tool_execution(task) is True, task
