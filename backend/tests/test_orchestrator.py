@@ -130,7 +130,7 @@ def test_tool_failure_recovery_guidance_diagnoses_failure_without_bypassing_auth
     ) is False
     allowlist_block = {
         "status": "failed",
-        "error": "Tool 'send_email' is not in the current allowlist for this agent.",
+        "error": "Read-only tool preflight rejected a tool outside its single-tool allowlist.",
     }
     assert _tool_failure_is_hard_authority_or_policy_block(allowlist_block) is True
 
