@@ -14596,8 +14596,15 @@ def test_agent_can_read_its_own_product_check_history_and_match_exact_revisions(
             by_id = {item["action_id"]: item for item in output["checks"]}
             assert set(by_id) == {"check-old-revision", "check-current-revision"}
             assert by_id["check-current-revision"]["matches_current_revision"] is True
+            assert by_id["check-current-revision"]["verification_state"] == "current_passed"
+            assert by_id["check-current-revision"]["verified_for_current_revision"] is True
             assert by_id["check-old-revision"]["matches_current_revision"] is False
+            assert by_id["check-old-revision"]["verification_state"] == "stale"
+            assert by_id["check-old-revision"]["verified_for_current_revision"] is False
             assert by_id["check-current-revision"]["result_status"] == "passed"
+            assert output["verification_summary"]["current_revision_passed_count"] == 1
+            assert output["verification_summary"]["stale_count"] == 1
+            assert output["verification_summary"]["legacy_unknown_count"] == 0
             assert "OTHER_AGENT_PRIVATE_CHECK" not in json.dumps(output)
             return {
                 "tool_calls": [],
@@ -14616,7 +14623,11 @@ def test_agent_can_read_its_own_product_check_history_and_match_exact_revisions(
         agent, other_agent = _create_agents()[:2]
         agent.query = "Review the previous build and test results for my private product."
         old_files = {"src/index.js": "console.log('old');"}
-        current_files = {"src/index.js": "console.log('current');"}
+        # Existing saved products may predate the current new-write file-count cap.
+        current_files = {
+            "src/index.js": "console.log('current');",
+            **{f"legacy/module-{index}.txt": f"module {index}" for index in range(100)},
+        }
         product = WorkspaceProduct(
             id="check-history-private-product",
             name="Private Product",
@@ -14636,7 +14647,10 @@ def test_agent_can_read_its_own_product_check_history_and_match_exact_revisions(
         old_fingerprint = _workspace_product_revision_sha256(old_files)
         current_fingerprint = _workspace_product_revision_sha256(current_files)
 
-        def check_action(action_id, owner, target_product_id, fingerprint, created_at, status, stdout):
+        def check_action(
+            action_id, owner, target_product_id, fingerprint, created_at, status, stdout,
+            *, file_count=1,
+        ):
             return AgentToolAction(
                 id=action_id,
                 run_id=None,
@@ -14654,15 +14668,19 @@ def test_agent_can_read_its_own_product_check_history_and_match_exact_revisions(
                     "path": "src/index.js",
                     "artifact_revision_sha256": fingerprint,
                     "artifact_fingerprint_algorithm": "sha256-canonical-json-v1",
-                    "artifact_file_count": 1,
+                    "artifact_file_count": file_count,
                 },
                 status="executed" if status == "passed" else "failed",
                 result=json.dumps({
                     "product_id": target_product_id,
+                    "action": "node_check",
                     "status": status,
                     "exit_code": 0 if status == "passed" else 1,
                     "stdout": stdout,
                     "stderr": "",
+                    "artifact_revision_sha256": fingerprint,
+                    "artifact_fingerprint_algorithm": "sha256-canonical-json-v1",
+                    "artifact_file_count": file_count,
                 }),
                 created_at=created_at,
             )
@@ -14675,6 +14693,7 @@ def test_agent_can_read_its_own_product_check_history_and_match_exact_revisions(
             check_action(
                 "check-current-revision", agent, product.id, current_fingerprint,
                 datetime(2026, 12, 23, tzinfo=timezone.utc), "passed", "Current revision passed.",
+                file_count=len(current_files),
             ),
             check_action(
                 "check-other-agent-private", other_agent, other_product.id,

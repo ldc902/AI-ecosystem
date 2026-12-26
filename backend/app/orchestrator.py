@@ -179,8 +179,8 @@ from app.prospect_pipeline import (
 from app.products import (
     MAX_PRODUCT_FILES, MAX_PRODUCT_FILE_BYTES, MAX_PRODUCT_TOTAL_BYTES,
     decode_binary_product_file, is_binary_product_file, product_file_size,
-    product_check_matches_task, validate_product_description,
-    validate_product_files, validate_product_name,
+    classify_product_check_evidence, product_check_matches_task,
+    validate_product_description, validate_product_files, validate_product_name,
 )
 from app.sandbox import (
     git_operation_matches_task, git_stage_all_matches_task,
@@ -12142,7 +12142,11 @@ class AgentOrchestrator:
                                             requested_limit = int(arguments.get("limit") or 20)
                                             safe_limit = max(1, min(requested_limit, 50))
                                             current_revision_sha256 = _workspace_product_revision_sha256(
-                                                validate_product_files(product.files or {})
+                                                validate_product_files(
+                                                    product.files or {},
+                                                    enforce_file_count_limit=False,
+                                                    allow_empty=True,
+                                                )
                                             )
                                             candidate_actions = list((await session.scalars(
                                                 select(AgentToolAction)
@@ -12174,6 +12178,13 @@ class AgentOrchestrator:
                                                     except (TypeError, ValueError, json.JSONDecodeError):
                                                         saved_result = {}
                                                 revision_sha256 = recorded_arguments.get("artifact_revision_sha256")
+                                                evidence_classification = classify_product_check_evidence(
+                                                    product_id=product.id,
+                                                    current_revision_sha256=current_revision_sha256,
+                                                    audit_status=candidate.status,
+                                                    arguments=recorded_arguments,
+                                                    result=saved_result,
+                                                )
                                                 matching_actions.append({
                                                     "action_id": candidate.id,
                                                     "run_id": candidate.run_id,
@@ -12188,15 +12199,15 @@ class AgentOrchestrator:
                                                     "exit_code": saved_result.get("exit_code"),
                                                     "stdout_summary": str(saved_result.get("stdout") or "")[:1000],
                                                     "artifact_revision_sha256": revision_sha256,
+                                                    "artifact_fingerprint_algorithm": recorded_arguments.get("artifact_fingerprint_algorithm"),
                                                     "artifact_file_count": recorded_arguments.get("artifact_file_count"),
-                                                    "matches_current_revision": (
-                                                        revision_sha256 == current_revision_sha256
-                                                        if isinstance(revision_sha256, str) and revision_sha256
-                                                        else None
-                                                    ),
+                                                    **evidence_classification,
                                                 })
                                             has_more = len(matching_actions) > safe_limit
                                             history = matching_actions[:safe_limit]
+                                            verification_states = [
+                                                item.get("verification_state") for item in history
+                                            ]
                                             tool_result = {
                                                 "product": {
                                                     "id": product.id,
@@ -12206,6 +12217,20 @@ class AgentOrchestrator:
                                                 "fingerprint_algorithm": "sha256-canonical-json-v1",
                                                 "checks": history,
                                                 "check_count": len(history),
+                                                "verification_summary": {
+                                                    "returned_check_count": len(history),
+                                                    "current_revision_passed_count": verification_states.count("current_passed"),
+                                                    "current_revision_failed_count": verification_states.count("current_failed"),
+                                                    "current_revision_unverified_count": verification_states.count("current_unverified"),
+                                                    "stale_count": verification_states.count("stale"),
+                                                    "legacy_unknown_count": verification_states.count("legacy_unknown"),
+                                                    "invalid_evidence_count": verification_states.count("invalid_evidence"),
+                                                    "evidence_boundary": (
+                                                        "A check is verified for the current revision only when the action audit, "
+                                                        "product/action identity, fingerprint algorithm, artifact fingerprint, "
+                                                        "file count, sandbox result and zero exit code all agree."
+                                                    ),
+                                                },
                                                 "has_more": has_more,
                                                 "history_scan_limited": len(candidate_actions) == 500,
                                                 "legacy_checks_without_fingerprint": sum(

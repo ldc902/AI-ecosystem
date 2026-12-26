@@ -21,12 +21,87 @@ from app.products import (
     MAX_PRODUCT_TOTAL_BYTES,
     BINARY_PRODUCT_FILE_PREFIX,
     build_product_archive,
+    classify_product_check_evidence,
     decode_binary_product_file,
     is_binary_product_file,
     validate_product_description,
     validate_product_files,
     validate_product_name,
 )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected_state", "expected_match", "expected_verified"),
+    [
+        ({}, "current_passed", True, True),
+        ({"audit_status": "failed"}, "current_failed", True, False),
+        ({"result_status": "failed", "exit_code": 1}, "current_failed", True, False),
+        ({"result_status": "passed", "exit_code": 1}, "current_failed", True, False),
+        ({"result_status": "unavailable", "exit_code": None}, "current_unverified", True, False),
+        ({"fingerprint": "a" * 64}, "stale", False, False),
+        ({"fingerprint": None, "algorithm": None}, "legacy_unknown", None, False),
+        ({"algorithm": "sha256-unknown"}, "invalid_evidence", None, False),
+        ({"result_fingerprint": "b" * 64}, "invalid_evidence", True, False),
+        ({"result_file_count": 2}, "invalid_evidence", True, False),
+        ({"result_product_id": "another-product"}, "invalid_evidence", True, False),
+        ({"result_action": "python_tests"}, "invalid_evidence", True, False),
+    ],
+)
+def test_product_check_evidence_requires_matching_current_revision_and_consistent_receipt(
+    overrides, expected_state, expected_match, expected_verified
+):
+    arguments = {
+        "product_id": "product-1",
+        "action": "node_check",
+        "artifact_revision_sha256": "a" * 64,
+        "artifact_fingerprint_algorithm": "sha256-canonical-json-v1",
+        "artifact_file_count": 1,
+    }
+    result = {
+        "product_id": "product-1",
+        "action": "node_check",
+        "status": "passed",
+        "exit_code": 0,
+        "artifact_revision_sha256": "a" * 64,
+        "artifact_fingerprint_algorithm": "sha256-canonical-json-v1",
+        "artifact_file_count": 1,
+    }
+    audit_status = "executed"
+    if "audit_status" in overrides:
+        audit_status = overrides["audit_status"]
+    if "result_status" in overrides:
+        result["status"] = overrides["result_status"]
+    if "exit_code" in overrides:
+        result["exit_code"] = overrides["exit_code"]
+    if "fingerprint" in overrides:
+        arguments["artifact_revision_sha256"] = overrides["fingerprint"]
+    if "algorithm" in overrides:
+        arguments["artifact_fingerprint_algorithm"] = overrides["algorithm"]
+    if "result_fingerprint" in overrides:
+        result["artifact_revision_sha256"] = overrides["result_fingerprint"]
+    if "result_file_count" in overrides:
+        result["artifact_file_count"] = overrides["result_file_count"]
+    if "result_product_id" in overrides:
+        result["product_id"] = overrides["result_product_id"]
+    if "result_action" in overrides:
+        result["action"] = overrides["result_action"]
+    if "fingerprint" in overrides and overrides["fingerprint"] is None:
+        arguments.pop("artifact_revision_sha256")
+    if "algorithm" in overrides and overrides["algorithm"] is None:
+        arguments.pop("artifact_fingerprint_algorithm")
+
+    evidence = classify_product_check_evidence(
+        product_id="product-1",
+        current_revision_sha256="a" * 64,
+        audit_status=audit_status,
+        arguments=arguments,
+        result=result,
+    )
+    assert evidence == {
+        "verification_state": expected_state,
+        "matches_current_revision": expected_match,
+        "verified_for_current_revision": expected_verified,
+    }
 
 
 def test_product_file_tree_accepts_a_small_web_project():
