@@ -1491,6 +1491,7 @@ async def kernel_readiness(session: AsyncSession = Depends(get_session)):
     shared_repositories = None
     workflow_mode = None
     auto_spawn_enabled = None
+    value_delivery_counts = None
 
     if schema_current:
         enabled_agent_models = list((await session.scalars(
@@ -1603,6 +1604,61 @@ async def kernel_readiness(session: AsyncSession = Depends(get_session)):
             )
         ) or 0)
 
+        # Aggregate the entire value-delivery path without exposing product,
+        # prospect, buyer, invoice, or provider details.
+        value_delivery_row = (await session.execute(
+            select(
+                select(func.count(WorkspaceProduct.id))
+                .scalar_subquery()
+                .label("workspace_products"),
+                select(func.count(WorkspaceProductValidationEvidence.id))
+                .where(WorkspaceProductValidationEvidence.owner_confirmed.is_(True))
+                .scalar_subquery()
+                .label("buyer_validation_events"),
+                select(func.count(WorkspaceProductValidationEvidence.id))
+                .where(
+                    WorkspaceProductValidationEvidence.owner_confirmed.is_(True),
+                    WorkspaceProductValidationEvidence.outcome == "positive",
+                )
+                .scalar_subquery()
+                .label("positive_buyer_validation_events"),
+                select(func.count(WorkspaceProductChannelPerformanceSnapshot.id))
+                .where(WorkspaceProductChannelPerformanceSnapshot.owner_confirmed.is_(True))
+                .scalar_subquery()
+                .label("channel_measurements"),
+                select(func.count(WorkspaceProductProspectStageEvent.id))
+                .where(WorkspaceProductProspectStageEvent.owner_confirmed.is_(True))
+                .scalar_subquery()
+                .label("prospect_stage_events"),
+                select(func.count(WorkspaceProductCommercialPilot.id))
+                .where(
+                    WorkspaceProductCommercialPilot.owner_confirmed.is_(True),
+                    WorkspaceProductCommercialPilot.event_source == "owner_attestation",
+                )
+                .scalar_subquery()
+                .label("accepted_paid_pilots"),
+                select(func.count(IncomeLedgerEntry.id))
+                .where(
+                    IncomeLedgerEntry.status == "received",
+                    IncomeLedgerEntry.signature_verified.is_(True),
+                    IncomeLedgerEntry.actual_income_verified.is_(True),
+                )
+                .scalar_subquery()
+                .label("verified_income_receipts"),
+            )
+        )).one()
+        value_delivery_counts = {
+            "workspace_products_total": int(value_delivery_row.workspace_products or 0),
+            "buyer_validation_events_total": int(value_delivery_row.buyer_validation_events or 0),
+            "buyer_validation_positive_events_total": int(
+                value_delivery_row.positive_buyer_validation_events or 0
+            ),
+            "channel_measurements_total": int(value_delivery_row.channel_measurements or 0),
+            "prospect_stage_events_total": int(value_delivery_row.prospect_stage_events or 0),
+            "accepted_paid_pilots_total": int(value_delivery_row.accepted_paid_pilots or 0),
+            "verified_income_receipts_total": int(value_delivery_row.verified_income_receipts or 0),
+        }
+
         diagram = await session.get(WorkflowDiagram, "workspace")
         workflow_mode = getattr(diagram, "operating_mode", None) or "unsupervised"
         auto_spawn_enabled = (
@@ -1641,6 +1697,15 @@ async def kernel_readiness(session: AsyncSession = Depends(get_session)):
         income_economics_complete_leads=(
             income_economics_complete_leads if schema_current else None
         ),
+        **(value_delivery_counts if schema_current and value_delivery_counts is not None else {
+            "workspace_products_total": None,
+            "buyer_validation_events_total": None,
+            "buyer_validation_positive_events_total": None,
+            "channel_measurements_total": None,
+            "prospect_stage_events_total": None,
+            "accepted_paid_pilots_total": None,
+            "verified_income_receipts_total": None,
+        }),
     )
     return JSONResponse(
         status_code=200 if schema_current else 503,
