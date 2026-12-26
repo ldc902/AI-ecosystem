@@ -66,6 +66,18 @@ This advances public web interaction; it is not a general desktop-control runtim
 - **Commercial foundations:** opportunity discovery, business-model analysis, product validation, prospect/channel tracking, income ledger, and payment-event reconciliation are present.
 - **Communications and browser:** email and public-browser integrations exist. Their actual availability depends on credentials, grants, task intent and runtime configuration; browser access is not unrestricted desktop control.
 
+## Universal external-resource task routing — 2026-12-26
+
+The shared task router now recognizes direct read requests against external development resources and sends them through the tool-capable execution loop instead of falling back to ordinary text completion.
+
+Covered requests include repository and commit history inspection, branches, tags, pull requests, issues, releases, workflow runs, repository trees and files. The rule supports direct instructions and common “can/could/would/will you” variants. Explanatory requests and ordinary generated lists remain text-only, so a request such as “List three reasons why testing matters” does not trigger an external tool call.
+
+This closes a concrete dispatch gap found by the eco45 backend CI regression: “List recent commits from the public GitHub repository acme/widget” previously completed through the text-only path without exposing or invoking the GitHub repository operation. The change is in the shared universal-agent router, not a GitHub-only agent profile, and does not add tools, credentials, permissions, or write authority. Existing live tool inventory, task-intent, and per-agent authorization checks remain authoritative.
+
+Coverage added in backend/tests/test_universal_agent.py checks direct repository reads, model-planning routing, and negative cases for ordinary/explanatory lists. The existing orchestrator regression test_github_page_limit_accepts_100_from_provider_but_clamps_execution_to_50 exercises the end-to-end route and verifies the execution limit remains clamped.
+
+**Validation status:** GitHub Actions was started for the updated eco45 head; final backend test results are recorded after that run completes.
+
 ## Remaining capability work
 
 1. **Full video editing:** add transitions, animated titles, graphic overlays, compositing, colour grading, multi-scene source-audio mixing, and richer audio mixing.
