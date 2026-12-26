@@ -5079,12 +5079,12 @@ def test_github_page_limit_accepts_100_from_provider_but_clamps_execution_to_50(
         class PageLimitLLM:
             def __init__(self):
                 self.tools = []
+                self.tool_schemas_by_turn = []
                 self.turn = 0
 
             async def complete_with_tools(self, **kwargs):
+                self.tool_schemas_by_turn.append(list(kwargs["tools"]))
                 if not self.tools:
-                    # Preserve the initial advertised schema; after execution,
-                    # refreshed capabilities may no longer include used tools.
                     self.tools = list(kwargs["tools"])
                 if self.turn == 0:
                     self.turn += 1
@@ -5160,7 +5160,9 @@ def test_github_page_limit_accepts_100_from_provider_but_clamps_execution_to_50(
             )
             assert "history was inspected" in run.result
             github_tool = next(
-                item for item in llm.tools
+                item
+                for turn_tools in llm.tool_schemas_by_turn
+                for item in turn_tools
                 if item["function"]["name"] == "github_repository_operation"
             )
             limit_schema = github_tool["function"]["parameters"]["properties"]["limit"]
