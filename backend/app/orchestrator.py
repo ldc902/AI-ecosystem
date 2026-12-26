@@ -3074,7 +3074,7 @@ def _build_tool_failure_recovery_guidance(
     ]
     if blocked:
         lines.extend((
-            "This result indicates a permission, authentication, owner-approval, or dispatch boundary. Do not retry the blocked operation, change identities, or bypass the boundary. Continue independent work that does not require this access; explain the exact owner action needed for the blocked part.",
+            "This result indicates a permission, authentication, owner-approval, or dispatch boundary. Do not retry the blocked operation or change identities. Do not bypass the boundary. Continue independent work that does not require this access; explain the exact owner action needed for the blocked part.",
             "You may inspect read-only state or use a different operation only when it is independently authorized and does not circumvent the same boundary.",
         ))
     elif outcome_uncertain:
